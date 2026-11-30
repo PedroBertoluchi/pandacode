@@ -102,7 +102,7 @@ impl Store {
         let name = path
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| path_str.clone());
+            .unwrap_or_else(|| root_label(&path_str));
         self.db
             .execute(
                 "INSERT OR IGNORE INTO projects(id,name,path) VALUES (?1,?2,?3)",
@@ -779,5 +779,22 @@ impl Store {
             return Err("Stop the agent before changing its model or approval behavior.".into());
         }
         Ok(())
+    }
+}
+
+fn root_label(path: &str) -> String {
+    let bare = path.trim_start_matches(r"\\?\").trim_end_matches(['\\', '/']);
+    if bare.is_empty() { path.to_owned() } else { bare.to_owned() }
+}
+
+#[cfg(test)]
+mod root_label_tests {
+    use super::root_label;
+
+    #[test]
+    fn a_drive_root_is_named_by_its_letter() {
+        assert_eq!(root_label(r"\\?\P:\"), "P:");
+        assert_eq!(root_label(r"C:\"), "C:");
+        assert_eq!(root_label("/"), "/");
     }
 }
