@@ -1,0 +1,27 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+
+const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+
+const FORK_MARKERS = {
+  'src/main.ts': ['data-action="central"', 'data-action="schedules-panel"', 'renderCentral();', 'void loadLeadChildren();', 'contextControl.activity(event.sessionId)', "call<Project[]>('list_projects')"],
+  'src/settings-sections.ts': ['suggest right project open there'],
+  'src-tauri/src/web_server.rs': ['command == "schedules_windows"', '"central_ensure"', '"project_hint_folders"', '"feature_requests_list"', '"architect_lead_teams"', '"handoff_to_new_chat"'],
+};
+
+test('fork features survive an upstream merge', () => {
+  for (const [path, markers] of Object.entries(FORK_MARKERS)) {
+    const source = read(path);
+    for (const marker of markers) assert.ok(source.includes(marker), `${path} lost the fork marker ${marker}`);
+  }
+});
+
+test('fork specs run from playwright.fork.config.ts and stay out of the upstream configs', () => {
+  const specs = read('playwright.fork.config.ts').match(/'\*\*\/[^']+\.spec\.ts'/g) ?? [];
+  assert.ok(specs.length > 0);
+  for (const spec of specs) {
+    assert.ok(existsSync(new URL(`../tests/${spec.slice(4, -1)}`, import.meta.url)), `missing ${spec}`);
+    for (const config of ['playwright.config.ts', 'playwright.webkit.config.ts']) assert.ok(!read(config).includes(spec), `${config} lists the fork spec ${spec}`);
+  }
+});

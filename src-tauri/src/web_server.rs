@@ -1969,7 +1969,7 @@ struct InvokeCall {
 /// tab, whatever the frontend asks. `tray_seen` stays allowed, so a task opened in a tab
 /// clears its unseen badge in the menu bar.
 fn web_blocked_command(command: &str) -> bool {
-    const DESKTOP_ONLY: [&str; 37] = [
+    const DESKTOP_ONLY: [&str; 36] = [
         "notifications_show",
         "browser_open",
         "browser_inspect",
@@ -2006,10 +2006,9 @@ fn web_blocked_command(command: &str) -> bool {
         "crash_report_reveal",
         "open_support",
         "open_external_url",
-        "schedules_windows",
         "save_debug_bundle",
     ];
-    DESKTOP_ONLY.contains(&command) || ["overlay_", "plugin:"].iter().any(|prefix| command.starts_with(prefix))
+    DESKTOP_ONLY.contains(&command) || command == "schedules_windows" || ["overlay_", "plugin:"].iter().any(|prefix| command.starts_with(prefix))
 }
 
 /// Every command the main window registers (in `main_invoke_handler`) that was reviewed
@@ -2020,6 +2019,7 @@ fn web_blocked_command(command: &str) -> bool {
 /// unreviewed. `every_main_window_command_is_reviewed_for_web` resolves the renames and keeps
 /// the two lists covering every command.
 const WEB_ALLOWED_COMMANDS: &[&str] = &[
+    "architect_set_default_parallel", "architect_lead_teams", "sidebar_subagents", "project_hint_folders", "central_ensure", "task_context_stats", "handoff_to_new_chat", "feature_requests_list", "feature_request_update", "feature_request_dismiss", "feature_requests_enabled", "feature_requests_set_enabled",
     "bot_set_capabilities", "bot_assign_task", "bot_task_links",
     "voice_configuration", "voice_save_profile", "voice_select_profile", "voice_delete_profile",
     "voice_local_catalog", "voice_local_download", "voice_local_cancel_download", "voice_local_delete",
@@ -2068,15 +2068,15 @@ const WEB_ALLOWED_COMMANDS: &[&str] = &[
     "provider_save_mimo_key", "provider_remove_mimo_key", "provider_save_alibaba_key",
     "provider_remove_alibaba_key", "provider_save_deepseek_key", "provider_remove_deepseek_key",
     "provider_save_commandcode_key", "provider_remove_commandcode_key", "provider_set_mimo_endpoint",
-    "architect_profiles", "architect_set_lead_guidance", "architect_set_default_parallel", "architect_lead_teams", "sidebar_subagents", "architect_save_profile", "architect_delete_profile",
+    "architect_profiles", "architect_set_lead_guidance", "architect_save_profile", "architect_delete_profile",
     "architect_get", "architect_configure", "architect_set_council", "architect_council_accept",
     "architect_start", "architect_control", "architect_worker_messages", "architect_team_messages", "task_goal",
     "codex_command", "codex_jobs", "set_task_preference", "fork_codex_task", "fork_session_at_message",
     "get_message_content", "archive_codex_task", "export_task", "save_task_export", "export_debug_bundle", "start_harness_terminal",
-    "list_projects", "project_hint_folders", "add_project", "remove_project", "relink_project", "list_sessions", "pin_session",
+    "list_projects", "add_project", "remove_project", "relink_project", "list_sessions", "pin_session",
     "dismiss_error_messages", "reorder_sessions", "get_task", "create_session", "create_board_task",
     "update_task_details", "set_task_stage", "start_task", "configure_session", "set_reasoning_effort",
-    "update_session", "delete_session", "chat_create", "chat_cleanup", "central_ensure", "get_messages",
+    "update_session", "delete_session", "chat_create", "chat_cleanup", "get_messages",
     "turn_change_diff", "turn_change_summary", "list_subagents", "get_subagent", "send_message",
     "list_slash_commands", "recipes_list", "recipes_save", "recipes_delete", "recipes_dry_run",
     "provider_check_connection", "resolve_slash_command", "stop_session", "respond_approval",
@@ -2099,7 +2099,7 @@ const WEB_ALLOWED_COMMANDS: &[&str] = &[
     "cloud_disconnect", "cloud_set_inherit_environment", "cloud_setup_sandboxes", "cloud_instabox_images",
     "cloud_instabox_set_image", "cloud_machines", "cloud_create", "cloud_power", "cloud_frame", "cloud_input",
     "themes_list", "theme_import", "theme_install", "theme_remove", "token_saver_tools", "token_saver_install",
-    "task_token_usage", "task_context_stats", "handoff_to_new_chat", "skill_manager_list", "skill_manager_set", "skill_manager_reset",
+    "task_token_usage", "skill_manager_list", "skill_manager_set", "skill_manager_reset",
     "skill_manager_restore", "skill_manager_uninstall", "skill_manager_undo_uninstall", "skill_manager_preview",
     "skill_manager_add", "skill_manager_add_library", "skills_list", "skills_import_folder",
     "skills_import_github", "skills_activate", "skills_deactivate", "skills_deactivate_all", "skills_matrix",
@@ -2107,8 +2107,7 @@ const WEB_ALLOWED_COMMANDS: &[&str] = &[
     "describe_folder", "list_files", "manage_workspace_entry", "write_workspace_file", "workspace_file_stamp",
     "search_files", "search_text", "read_file", "read_document_file", "design_list", "design_read",
     "design_comments", "design_save_comments", "progress_list", "progress_media", "progress_thumb",
-    "progress_clear", "feature_requests_list", "feature_request_update", "feature_request_dismiss",
-    "feature_requests_enabled", "feature_requests_set_enabled", "workspace_image", "tool_image", "resolve_workspace_files", "prepare_file_preview",
+    "progress_clear", "workspace_image", "tool_image", "resolve_workspace_files", "prepare_file_preview",
     "get_run_script", "get_run_script_preview", "run_turn_checks", "start_run_script_terminal",
     "start_terminal", "write_terminal", "resize_terminal", "close_terminal", "get_terminal_activity",
     "read_terminal_output", "get_terminal_preferences", "get_metrics", "list_local_servers",
