@@ -889,20 +889,20 @@ mod tests {
         assert!(entry["url"].as_str().unwrap().ends_with("/mcp/title"));
         assert_eq!(entry["headers"], config["mcpServers"][SERVER_NAME]["headers"], "same token, same run scoping");
         let body = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
-        let header = |path: &str, token: &str| format!("POST {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", server.authority, body.len());
-        let (status, list) = raw(&server, header("/mcp/title", &server.token), body.clone()).await;
+        let header = |path: &str, token: &str, len: usize| format!("POST {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\n\r\n", server.authority);
+        let (status, list) = raw(&server, header("/mcp/title", &server.token, body.len()), body.clone()).await;
         assert_eq!(status, 200);
         let always_loaded = list["result"]["tools"].as_array().unwrap();
         assert_eq!(always_loaded.len(), 1);
         assert_eq!(always_loaded[0]["name"], crate::session_titles::TOOL);
         let bytes = serde_json::to_string(always_loaded).unwrap().len();
         assert!(bytes <= 400, "always-loaded schema bytes {bytes}");
-        let (_, full) = raw(&server, header("/mcp", &server.token), body.clone()).await;
+        let (_, full) = raw(&server, header("/mcp", &server.token, body.len()), body.clone()).await;
         assert_eq!(full["result"]["tools"].as_array().unwrap().len(), 41);
         let call = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pandacode_tool_1","arguments":{}}})).unwrap();
-        let (_, refused) = raw(&server, header("/mcp/title", &server.token).replace(&body.len().to_string(), &call.len().to_string()), call).await;
+        let (_, refused) = raw(&server, header("/mcp/title", &server.token, call.len()), call).await;
         assert_eq!(refused["error"]["code"], -32602, "the title entry must not reach other tools");
-        let (status, _) = raw(&server, header("/mcp/title", "wrong"), body).await;
+        let (status, _) = raw(&server, header("/mcp/title", "wrong", body.len()), body).await;
         assert_eq!(status, 401);
     }
     #[tokio::test]
