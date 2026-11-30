@@ -314,6 +314,16 @@ impl Store {
             .map_err(|e| e.to_string())?;
         rows.collect::<std::result::Result<_, _>>().map_err(|e| e.to_string())
     }
+    /// The newest `limit` saved agent replies of the session containing `fragment`, newest first (see
+    /// `tool_images_auth::replies_name_path`). The role is repeated as the partial index's WHERE clause.
+    pub fn replies_containing(&self, sid: &str, fragment: &str, limit: usize) -> Result<Vec<String>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT content FROM messages WHERE session_id=?1 AND role IN ('user','assistant') AND role='assistant' AND instr(content,?2)>0 ORDER BY id DESC LIMIT ?3",
+        ).map_err(|e| e.to_string())?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(params![sid, fragment, limit], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        rows.collect::<std::result::Result<_, _>>().map_err(|e| e.to_string())
+    }
     /// What the composer's Context control shows besides the token reading: how many times this
     /// thread's context was handed to another harness (the partial handoff index) or compacted by
     /// the harness (the `Compact context` tool rows both Claude Code and Codex record), and the

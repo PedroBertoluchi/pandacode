@@ -21,6 +21,14 @@
 .tool-image-card .tool-image-card-button img{position:static;width:auto;max-width:100%;height:auto;max-height:320px;object-fit:contain}
 .tool-image-card .tool-image-card-button.is-loaded .tool-image-placeholder{display:none}
 .tool-image-card .tool-image-placeholder{width:20px;height:20px}
+/* Previews of images a saved reply cites (src/reply-images.ts): fixed boxes, so a load never moves the transcript;
+   a path that cannot be shown leaves the row. */
+.reply-images{display:flex;flex-wrap:wrap;gap:8px;margin-block:8px 2px}
+.reply-images:not(:has(.reply-image:not(.is-missing))){display:none}
+.reply-images .reply-image{width:176px;height:120px;margin:0;border-radius:var(--ds-inner-radius);box-shadow:var(--ds-shadow-card)}
+.reply-images .reply-image img{object-fit:contain}
+.reply-images .reply-image .tool-image-placeholder{width:20px;height:20px}
+.reply-images .reply-image.is-missing{display:none}
 .tool-image-card-caption{min-width:0;max-width:100%;font-size:var(--type-meta);color:var(--muted)}
 
 /* Viewer: the dialog stays transparent and untransformed; the plate carries the glass. */
@@ -81,7 +89,10 @@ html[data-theme="dark"] .tool-image-viewer-plate{backdrop-filter:blur(54px) satu
 .tool-image-viewer-zoom[hidden]{display:none}
 /* Inset, so the scrolling stage never clips the ring. */
 .tool-image-viewer-zoom:focus-visible{outline-offset:-2px}
-.tool-image-viewer.is-actual .tool-image-viewer-zoom{cursor:zoom-out}
+/* Zoomed (click, or the wheel): drag pans, a click fits again; past actual size the pixels stay sharp. */
+.tool-image-viewer.is-actual .tool-image-viewer-zoom{cursor:grab}
+.tool-image-viewer.is-dragging .tool-image-viewer-zoom{cursor:grabbing}
+.tool-image-viewer.is-pixelated .tool-image-viewer-image{image-rendering:pixelated}
 /* Already at actual size while fitted: nothing to zoom. */
 /* Overrides the app-wide `button:disabled` fade, which would dim the image inside to 45%. */
 .tool-image-viewer-zoom:disabled{opacity:1;cursor:default}

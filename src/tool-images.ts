@@ -4,8 +4,8 @@ import { basename } from './tool-text.ts';
 /* Images an agent looked at, shown in its tool rows: a chip-sized thumbnail beside the
  * file name (`Viewed [thumb] name.png`), a larger card inside an expanded row, and a
  * viewer (tool-image-viewer.ts) that opens the image fit to the window. The image bytes come from
- * the `tool_image` IPC, which only serves paths that session's tool records mention (relative ones from the
- * task's checkout). Network paths (`\\host\share`, `//host/share`) are never requested. */
+ * the `tool_image` IPC, which only serves paths that session's tool records or saved agent replies mention
+ * (relative ones from the task's checkout; reply previews come from reply-images.ts). Network paths (`\\host\share`, `//host/share`) are never requested. */
 
 /** `maxEdge` asks for the image downscaled to at most that many pixels on its longest side; without it the whole
  * image comes back (the viewer). */

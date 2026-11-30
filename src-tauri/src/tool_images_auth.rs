@@ -10,9 +10,13 @@
 //! output of an image-producing program (`shell`, e.g. `screencapture <path>`).
 //! Only a `completed` record whose output is not a denial, block or interrupt
 //! marker (`REFUSAL_MARKERS`) counts at all.
-//! Free text never authorizes, so a page an agent read cannot name a local file,
-//! and text snapshots of a page (`browser_snapshot`, accessibility trees) never
-//! authorize from their output at all.
+//! Free text in tool records never authorizes, so a page an agent read cannot name
+//! a local file, and text snapshots of a page (`browser_snapshot`, accessibility
+//! trees) never authorize from their output at all. The agent's own saved replies
+//! (`role='assistant'`) do: a reply citing `C:/proof/shot.png` shows that image
+//! inline. This is a deliberate trade: an image the harness refused to let the
+//! agent read can still be shown if the agent names it, but only to the local
+//! user, as a size- and type-checked image that never leaves the webview.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -30,6 +34,8 @@ const CANDIDATE_BATCH: usize = 64;
 /// Most candidate records parsed per lookup, so an image-heavy thread still finds
 /// older images without an unbounded scan.
 const CANDIDATE_SCAN_LIMIT: usize = 2_000;
+/// Most saved agent replies containing the file name read per lookup, newest first.
+const REPLY_SCAN_LIMIT: usize = 200;
 /// Tool record inputs are sometimes JSON text holding JSON; nesting deeper than
 /// this is not unwrapped.
 const NESTED_JSON_DEPTH: usize = 4;
@@ -194,6 +200,14 @@ pub fn session_viewed(store: &Mutex<Store>, sid: &str, key: &str, spellings: &[S
             break;
         }
     }
+    let replies = {
+        let store = store.lock().map_err(|e| e.to_string())?;
+        store.replies_containing(sid, &fragment, REPLY_SCAN_LIMIT)?
+    };
+    if replies_name_path(&replies, spellings, cfg!(windows)) {
+        remember_viewed(sid, key);
+        return Ok(true);
+    }
     if let Ok(mut cache) = MISSED.lock() {
         cache.remember(sid, &missed, Instant::now());
     }
@@ -244,6 +258,17 @@ pub fn records_name_path(records: &[String], spellings: &[String], windows: bool
         let Ok(value) = serde_json::from_str::<Value>(content) else { return false };
         let texts = image_texts(&value);
         spellings.iter().any(|path| texts.name(path, slashes))
+    })
+}
+
+/// True when one of the agent's saved replies names a spelling of the path as a
+/// whole path (`text_mentions_path`). With `windows`, `\\` and `/` are the same separator.
+pub fn replies_name_path(replies: &[String], spellings: &[String], windows: bool) -> bool {
+    let slashes = |s: &str| if windows { s.replace('\\', "/") } else { s.to_owned() };
+    let spellings: Vec<String> = spellings.iter().filter(|s| !s.is_empty()).map(|s| slashes(s)).collect();
+    replies.iter().any(|reply| {
+        let reply = slashes(reply);
+        spellings.iter().any(|path| text_mentions_path(&reply, path))
     })
 }
 
@@ -733,6 +758,27 @@ mod tests {
         assert!(session_viewed(&store, &session.id, path, &path_spellings(path)).unwrap());
         let other = "/tmp/other-paged.png";
         assert!(!session_viewed(&store, &session.id, other, &path_spellings(other)).unwrap());
+    }
+
+    #[test]
+    fn tool_image_agent_replies_authorize_whole_paths() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let project = store.add_project(&std::env::temp_dir()).unwrap();
+        let session = store.create_session(&project.id, "claude", "sonnet", "auto").unwrap();
+        let other = store.create_session(&project.id, "claude", "sonnet", "auto").unwrap();
+        store.message(&session.id, "assistant", "Prova: `/proof/feats/badge.png` and /proof/b.png.").unwrap();
+        store.message(&session.id, "user", "/proof/typed.png").unwrap();
+        store.message(&session.id, "tool", &named("WebFetch", Value::Null, "/proof/fetched.png")).unwrap();
+        let store = Mutex::new(store);
+        let viewed = |sid: &str, path: &str| session_viewed(&store, sid, path, &path_spellings(path)).unwrap();
+        assert!(viewed(&session.id, "/proof/feats/badge.png"));
+        assert!(viewed(&session.id, "/proof/b.png"));
+        assert!(!viewed(&session.id, "/proof/typed.png"), "user text is not the agent's reply");
+        assert!(!viewed(&session.id, "/proof/fetched.png"), "page text an agent read never authorizes");
+        assert!(!viewed(&session.id, "/feats/badge.png"), "the tail of a longer path is not named");
+        assert!(!viewed(&other.id, "/proof/b.png"), "another task's reply does not count");
+        assert!(replies_name_path(&["Prova: C:\\proof\\shot.png".to_owned()], &["C:/proof/shot.png".to_owned()], true));
+        assert!(!replies_name_path(&["Prova: C:\\proof\\shot.png".to_owned()], &["C:/proof/shot.png".to_owned()], false));
     }
 
     #[test]
