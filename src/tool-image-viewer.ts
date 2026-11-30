@@ -136,6 +136,7 @@ function setActual(viewer: Viewer, actual: boolean): void {
   dialog.classList.toggle('is-actual', actual);
   dialog.classList.remove('is-pixelated');
   viewer.scale = 1;
+  viewer.dragged = false;
   const sized = actual && image.naturalWidth > 0;
   image.style.width = sized ? `${image.naturalWidth}px` : '';
   image.style.height = sized ? `${image.naturalHeight}px` : '';

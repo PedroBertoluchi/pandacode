@@ -14,7 +14,9 @@
 //! a local file, and text snapshots of a page (`browser_snapshot`, accessibility
 //! trees) never authorize from their output at all. The agent's own saved replies
 //! (`role='assistant'`) do: a reply citing `C:/proof/shot.png` shows that image
-//! inline, and the agent could already have opened the file itself.
+//! inline. This is a deliberate trade: an image the harness refused to let the
+//! agent read can still be shown if the agent names it, but only to the local
+//! user, as a size- and type-checked image that never leaves the webview.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
