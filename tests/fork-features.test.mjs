@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
 const FORK_MARKERS = {
-  'src/main.ts': ['data-action="central"', 'data-action="schedules-panel"', 'renderCentral();', 'void loadLeadChildren();', 'contextControl.activity(event.sessionId)', "call<Project[]>('list_projects')"],
+  'src/main.ts': ['data-action="central"', 'data-action="schedules-panel"', 'renderCentral();\n  if (state.sessions.length) void loadLeadChildren();', "if (event.kind === 'text' || event.kind === 'usage' || event.kind === 'tool' || (event.kind as string) === 'thinking') contextControl.activity(event.sessionId);", 'projects.length !== state.projects.length'],
   'src/settings-sections.ts': ['suggest right project open there'],
   'src-tauri/src/web_server.rs': ['command == "schedules_windows"', '"central_ensure"', '"project_hint_folders"', '"feature_requests_list"', '"architect_lead_teams"', '"handoff_to_new_chat"'],
 };
