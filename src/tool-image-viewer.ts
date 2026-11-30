@@ -67,7 +67,7 @@ function viewerHtml(launcherless: boolean): string {
     <button type="button" class="ds-btn tool-image-viewer-action" data-tool-image-action="copy" aria-label="${COPY_LABEL}" title="${COPY_LABEL}">${icon('copy')}<span class="tool-image-viewer-copy-label" data-alt="${COPIED_LABEL}"><span>${COPY_LABEL}</span></span></button></div>
     <div class="tool-image-viewer-controls"><div class="tool-image-viewer-nav" hidden>${nav('prev', 'Previous', '←')}<span class="tool-image-viewer-count" aria-live="polite"></span>${nav('next', 'Next', '→')}</div>
     <button type="button" class="tool-image-viewer-close" data-tool-image-action="close" aria-label="Close image" title="Close (Esc)">${icon('close')}</button></div></header>
-    <div class="tool-image-viewer-stage"><button type="button" class="tool-image-viewer-zoom" data-tool-image-action="zoom" aria-pressed="false" aria-label="${FIT_LABEL}" title="${FIT_LABEL}"><img class="tool-image-viewer-image" alt="" hidden></button>
+    <div class="tool-image-viewer-stage"><button type="button" class="tool-image-viewer-zoom" data-tool-image-action="zoom" aria-pressed="false" aria-label="${FIT_LABEL}" title="${FIT_LABEL}"><img class="tool-image-viewer-image" alt="" draggable="false" hidden></button>
       <p class="tool-image-viewer-missing" hidden>${escape(MISSING_TITLE)}</p></div></div>`;
 }
 
@@ -88,6 +88,9 @@ type Viewer = {
   readonly copyLabel: HTMLElement;
   /** The shown item, the token of its load (a stale load is dropped) and the Copy feedback timer. */
   index: number;
+  /** Zoom past fit, as a multiple of the natural size (1 = actual size); `dragged` swallows the click ending a pan. */
+  scale: number;
+  dragged: boolean;
   shownToken: number;
   copyTimer: number;
 };
@@ -121,14 +124,23 @@ function createViewer(items: readonly ViewerItem[], clicked: ViewerItem, load: T
     size: find('.tool-image-viewer-size'),
     copyLabel: find('.tool-image-viewer-copy-label'),
     index: Math.max(0, items.findIndex(item => sameItem(item, clicked))),
+    scale: 1,
+    dragged: false,
     shownToken: 0,
     copyTimer: 0,
   };
 }
 
 function setActual(viewer: Viewer, actual: boolean): void {
-  const { dialog, zoom, stage } = viewer;
+  const { dialog, zoom, stage, image } = viewer;
   dialog.classList.toggle('is-actual', actual);
+  dialog.classList.remove('is-pixelated');
+  viewer.scale = 1;
+  const sized = actual && image.naturalWidth > 0;
+  image.style.width = sized ? `${image.naturalWidth}px` : '';
+  image.style.height = sized ? `${image.naturalHeight}px` : '';
+  // A small image zoomed by the wheel goes back to fit with a click, so the button works while zoomed.
+  if (actual) { zoom.disabled = false; zoom.classList.remove('is-fit'); }
   zoom.setAttribute('aria-pressed', String(actual));
   zoom.setAttribute('aria-label', actual ? ACTUAL_LABEL : FIT_LABEL);
   zoom.title = actual ? ACTUAL_LABEL : FIT_LABEL;
@@ -149,6 +161,56 @@ function updateZoomable(viewer: Viewer): void {
   zoom.setAttribute('aria-label', fits ? FITS_LABEL : FIT_LABEL);
   zoom.title = fits ? '' : FIT_LABEL;
   keepFocus(viewer);
+}
+
+const MAX_SCALE = 16;
+
+/** Zoom to `scale` × the natural size keeping the image point under (x, y) in place; at or below the fitted size the
+ *  image fits again. Past actual size the pixels stay sharp (game and UI captures). */
+function zoomAt(viewer: Viewer, scale: number, x: number, y: number): void {
+  const { dialog, image, stage } = viewer;
+  if (image.hidden || !image.naturalWidth) return;
+  const fit = Math.min(1, stage.clientWidth / image.naturalWidth, stage.clientHeight / image.naturalHeight);
+  if (scale <= fit) { if (dialog.classList.contains('is-actual')) setActual(viewer, false); return; }
+  const before = image.getBoundingClientRect();
+  const fx = (x - before.left) / before.width, fy = (y - before.top) / before.height;
+  if (!dialog.classList.contains('is-actual')) setActual(viewer, true);
+  viewer.scale = Math.min(scale, MAX_SCALE);
+  image.style.width = `${image.naturalWidth * viewer.scale}px`;
+  image.style.height = `${image.naturalHeight * viewer.scale}px`;
+  dialog.classList.toggle('is-pixelated', viewer.scale > 1);
+  const after = image.getBoundingClientRect();
+  stage.scrollLeft += after.left + fx * after.width - x;
+  stage.scrollTop += after.top + fy * after.height - y;
+}
+
+function onStageWheel(viewer: Viewer, event: WheelEvent): void {
+  const { dialog, image } = viewer;
+  if (image.hidden || !image.naturalWidth) return;
+  event.preventDefault();
+  const current = dialog.classList.contains('is-actual') ? viewer.scale : image.clientWidth / image.naturalWidth;
+  zoomAt(viewer, current * Math.exp(-event.deltaY * 0.002), event.clientX, event.clientY);
+}
+
+/** Dragging a zoomed image pans it; a press that moves under 4px stays a click (back to fit). */
+function onStagePointer(viewer: Viewer, down: PointerEvent): void {
+  const { dialog, stage } = viewer;
+  if (down.button !== 0 || !dialog.classList.contains('is-actual')) return;
+  const start = { x: down.clientX, y: down.clientY, left: stage.scrollLeft, top: stage.scrollTop };
+  viewer.dragged = false;
+  const move = (event: PointerEvent) => {
+    const dx = event.clientX - start.x, dy = event.clientY - start.y;
+    if (!viewer.dragged && Math.hypot(dx, dy) < 4) return;
+    if (!viewer.dragged) { viewer.dragged = true; stage.setPointerCapture(down.pointerId); dialog.classList.add('is-dragging'); }
+    stage.scrollLeft = start.left - dx; stage.scrollTop = start.top - dy;
+  };
+  const end = () => {
+    stage.removeEventListener('pointermove', move); stage.removeEventListener('pointerup', end); stage.removeEventListener('pointercancel', end);
+    dialog.classList.remove('is-dragging');
+  };
+  stage.addEventListener('pointermove', move);
+  stage.addEventListener('pointerup', end);
+  stage.addEventListener('pointercancel', end);
 }
 
 /** Name, path, count and step/reveal buttons for the shown item. */
@@ -277,6 +339,7 @@ function onViewerKey(viewer: Viewer, event: KeyboardEvent): void {
 }
 
 function onViewerClick(viewer: Viewer, event: MouseEvent): void {
+  if (viewer.dragged) { viewer.dragged = false; return; }
   const name = (event.target as Element).closest<HTMLElement>('[data-tool-image-action]')?.dataset.toolImageAction;
   if (event.target === viewer.dialog || name === 'close') { closeViewer(viewer); return; }
   if (name === 'prev' || name === 'next') step(viewer, name === 'prev' ? -1 : 1);
@@ -298,6 +361,8 @@ function wireViewer(viewer: Viewer): void {
   dialog.addEventListener('close', () => closeViewer(viewer));
   dialog.addEventListener('keydown', event => onViewerKey(viewer, event));
   dialog.addEventListener('click', event => onViewerClick(viewer, event));
+  viewer.stage.addEventListener('wheel', event => onStageWheel(viewer, event), { passive: false });
+  viewer.stage.addEventListener('pointerdown', event => onStagePointer(viewer, event));
 }
 
 /** Open the image a `[data-tool-image]` button points at, fit to the window, among the images in `scope`. */
@@ -348,8 +413,10 @@ export function attachToolImages(container: HTMLElement, sessionId: () => string
     frame = requestAnimationFrame(() => { frame = 0; const id = sessionId(); if (id) hydrateToolImages(container, id, load); });
   };
   const mutations = new MutationObserver(hydrate);
+  // Marks a container whose thumbnails load, so saved replies inside it add previews of the images they cite (reply-images.ts).
+  container.dataset.toolImages = '';
   mutations.observe(container, { childList: true, subtree: true });
   const releaseClicks = installToolImageClicks(container, sessionId, load, surface);
   hydrate();
-  return () => { mutations.disconnect(); cancelAnimationFrame(frame); frame = 0; releaseClicks(); };
+  return () => { mutations.disconnect(); cancelAnimationFrame(frame); frame = 0; releaseClicks(); delete container.dataset.toolImages; };
 }
