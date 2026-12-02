@@ -27,6 +27,7 @@ mod browser;
 mod child_env;
 mod checks;
 mod code_search;
+mod commit_message;
 mod connections;
 mod crash_guard;
 mod command_operations;
@@ -62,6 +63,7 @@ mod goal_state;
 mod goal_workflow_tests;
 mod integrations;
 mod jev;
+mod pandaos;
 mod jev_decisions;
 mod local_servers;
 mod local_signing;
@@ -80,6 +82,7 @@ mod session_titles;
 mod slash_commands;
 mod recipes;
 mod schedules;
+mod stale_resume;
 mod storage;
 #[cfg(test)]
 mod storage_bench;
@@ -103,6 +106,7 @@ mod headless;
 mod web_server;
 mod quit_guard;
 mod headless_bots;
+mod headless_grants;
 
 pub use usage_keychain::handle_usage_keychain_helper;
 pub use cloud_agents::handle_cloud_bridge;
@@ -115,7 +119,7 @@ use providers::{AgentEvent, RunConfig, RunInput};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU8, Ordering},
         Arc, Mutex,
@@ -167,6 +171,8 @@ struct RunningAgent {
     team_maintenance: bool,
     /// A team worker's launch: only its stops are kept for the team's settle (`worker_approvals`).
     team_worker: bool,
+    /// A locked PandaOS install run's target, re-verified against the chat before each Approve.
+    install_target: Option<pandaos::InstallTarget>,
 }
 impl RunningAgent {
     fn new(input: UnboundedSender<RunInput>, stopped: Arc<AtomicBool>) -> Self {
@@ -176,6 +182,7 @@ impl RunningAgent {
             run_id: uuid::Uuid::new_v4().to_string(),
             team_maintenance: false,
             team_worker: false,
+            install_target: None,
             approvals: Arc::new(Mutex::new(HashSet::new())),
             pending_requests: Arc::new(Mutex::new(HashMap::new())),
             started_at_ms: storage::now(),
@@ -218,9 +225,13 @@ impl RunningAgent {
             .ok_or("This approval belongs to an earlier run.")?
             .to_string();
         let store = store.lock().map_err(|error| error.to_string())?;
+        // An install run's consent is bound to the target it started with: if the chat's lock
+        // no longer reads the same (or cannot be read), the request is declined, not approved.
+        let refused = approved && self.install_target.is_some()
+            && pandaos::install_target(&store, session_id).ok().flatten() != self.install_target;
         self.send(RunInput::Approval {
             request_id: original_id,
-            approved,
+            approved: approved && !refused,
         })
         .map_err(|_| "Agent has stopped.".to_string())?;
         remove_pending_request(&mut approvals, Some(&mut pending_requests), &request_id);
@@ -231,7 +242,11 @@ impl RunningAgent {
             } else {
                 "waiting"
             },
-        )
+        )?;
+        if refused {
+            return Err(INSTALL_TARGET_CHANGED.into());
+        }
+        Ok(())
     }
 
     fn send(
@@ -383,6 +398,8 @@ mod pending_request_tests;
 
 #[cfg(test)]
 mod concurrent_task_tests;
+#[cfg(test)]
+mod retry_tests;
 
 /// A provider can finish while the database is temporarily unable to write its
 /// final status. The process registry remains authoritative for whether work is
@@ -1307,7 +1324,16 @@ async fn configure_window_appearance(
     reduced_transparency: bool,
     increased_contrast: bool,
     dark_mode: Option<bool>,
+    solid_surfaces: Option<bool>,
 ) -> Result<appearance::Appearance> {
+    // Settings → Solid surfaces, kept natively so the next launch starts solid (#556).
+    if let Some(enabled) = solid_surfaces {
+        if let Err(error) = appearance::store_solid(enabled) {
+            eprintln!("Could not store Solid surfaces: {error}");
+        }
+        #[cfg(target_os = "macos")]
+        app_menu::sync_solid(window.app_handle(), enabled);
+    }
     appearance::configure(
         window,
         reduced_transparency,
@@ -1430,6 +1456,9 @@ async fn configure_session(
     model: String,
     project_id: Option<String>,
 ) -> Result<Session> {
+    pandaos::enforce_install_provider_lock(&provider, || {
+        state.store.lock().map_err(|e| e.to_string())?.is_pandaos_install_locked(&session_id)
+    })?;
     if project_id.is_none() {
         remote::catalog::check_mirror(&app, &state, &session_id, &provider, &model)?;
         remote::route(&app, &state, &session_id, "task.configure", serde_json::json!({"provider": provider, "model": model})).await?;
@@ -1466,6 +1495,59 @@ async fn set_reasoning_effort(
         .set_reasoning_effort(&session_id, reasoning_effort.as_deref())
 }
 #[tauri::command]
+async fn pandaos_create_install_chat(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    provider: String,
+    model: String,
+    title: Option<String>,
+    host: String,
+    operation: String,
+) -> Result<Session> {
+    let store = state.store.clone();
+    let chat = blocking(move || {
+        let store = store.lock().map_err(|e| e.to_string())?;
+        create_pandaos_install_chat(&store, &chats::root(), &provider, &model, title, &host, &operation)
+    }).await?;
+    let _ = app.emit("sessions-changed", ());
+    Ok(chat)
+}
+
+fn create_pandaos_install_chat(
+    store: &Store,
+    root: &Path,
+    provider: &str,
+    model: &str,
+    title: Option<String>,
+    host: &str,
+    operation: &str,
+) -> Result<Session> {
+    pandaos::validate_install_operation(operation)?;
+    pandaos::enforce_install_provider_lock(provider, || Ok(true))?;
+    let id = storage::id();
+    let folder = root.join(format!("chat-{}", &id[..8]));
+    std::fs::create_dir_all(root).map_err(|e| format!("Could not create the chat's folder: {e}"))?;
+    std::fs::create_dir(&folder).map_err(|e| format!("Could not create the chat's folder: {e}"))?;
+    let result = (|| {
+        let transaction = store.db.unchecked_transaction().map_err(|e| e.to_string())?;
+        let project = store.add_project(&folder)?;
+        transaction.execute("UPDATE projects SET name='Chat' WHERE id=?1", [&project.id]).map_err(|e| e.to_string())?;
+        let task = store.create_session(&project.id, provider, model, "ask")?;
+        if title.is_some() {
+            store.update(&task.id, title, None, None, None)?;
+        }
+        store.mark_pandaos_install_locked(&task.id, host, operation)?;
+        let task = store.session(&task.id)?;
+        transaction.commit().map_err(|e| e.to_string())?;
+        Ok(task)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir(&folder);
+    }
+    result
+}
+
+#[tauri::command]
 async fn update_session(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -1475,6 +1557,9 @@ async fn update_session(
     model: Option<String>,
     mode: Option<String>,
 ) -> Result<()> {
+    pandaos::enforce_install_mode_lock(mode.as_deref(), || {
+        state.store.lock().map_err(|e| e.to_string())?.is_pandaos_install_locked(&session_id)
+    })?;
     // A mirror's permissions are its host's; the local row follows below.
     if let Some(mode) = &mode {
         remote::route(&app, &state, &session_id, "task.configure", serde_json::json!({"mode": mode})).await?;
@@ -1708,6 +1793,26 @@ fn attach_message_id(activity: &mut AgentEvent, id: i64) {
     }
 }
 
+/// The saved content of a classified failure: the error row's text with the failure class (and,
+/// for a login, the harness's sign-in command) around it, so `retry_last_turn` and a reloaded
+/// thread read the same actions off the row. `None` leaves the row plain text.
+fn turn_failure_content(activity: &AgentEvent) -> Option<String> {
+    if activity.kind != "error" {
+        return None;
+    }
+    let failure = activity.data.as_ref()?["failure"].as_str()?;
+    let mut envelope = serde_json::json!({
+        "type": "turn_failure",
+        "version": 1,
+        "failure": failure,
+        "text": activity.text,
+    });
+    if let Some(login) = activity.data.as_ref().and_then(|data| data["loginCommand"].as_str()) {
+        envelope["loginCommand"] = login.into();
+    }
+    Some(envelope.to_string())
+}
+
 fn flush_assistant(db: &Store, sid: &str, assistant: &Mutex<String>) -> Result<()> {
     let mut text = assistant.lock().map_err(|error| error.to_string())?;
     if !text.is_empty() {
@@ -1842,7 +1947,11 @@ fn save_agent_activity(
                 .and_then(|content| db.tool_message(&activity.session_id, &tool.id, &content))
             } else {
                 bounded_tail(&mut activity.text, 8192);
-                db.insert_message(&activity.session_id, &activity.kind, &activity.text)
+                // A classified failure is saved as its envelope (the way tool rows carry
+                // `tool_activity`), so a reloaded thread still knows the failure's class and
+                // login command; any other row stays plain text.
+                let content = turn_failure_content(activity).unwrap_or_else(|| activity.text.clone());
+                db.insert_message(&activity.session_id, &activity.kind, &content)
                     .map(|id| {
                         // The window dismisses a live error by its saved row (dismiss_error_messages);
                         // an error never saved carries no id.
@@ -1961,6 +2070,7 @@ async fn prepare_command(
     let (provider, cwd, original) = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let task = store.session(session_id)?;
+        check_pandaos_install_run(&store, &task)?;
         let original = text
             .unwrap_or_else(|| {
                 if task.task_description.trim().is_empty() {
@@ -2025,6 +2135,14 @@ pub(crate) enum SendTarget {
     Local,
 }
 
+const INSTALL_TARGET_CHANGED: &str = "PandaOS install approval declined: this chat's install target no longer matches the one this run started with.";
+
+fn check_pandaos_install_run(store: &Store, task: &Session) -> Result<()> {
+    let locked = store.is_pandaos_install_locked(&task.id)?;
+    pandaos::enforce_install_mode_lock(Some(&task.mode), || Ok(locked))?;
+    pandaos::enforce_install_provider_lock(&task.provider, || Ok(locked))
+}
+
 pub(crate) fn send_target(store: &Store, session_id: &str) -> Result<SendTarget> {
     if remote::mirror::of(store, session_id)?.is_some() {
         return Ok(SendTarget::Mirror);
@@ -2060,6 +2178,7 @@ pub(crate) async fn send_prompt(
     let (target, project_id) = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let task = store.session(&session_id)?;
+        check_pandaos_install_run(&store, &task)?;
         (send_target(&store, &session_id)?, task.project_id)
     };
     if target == SendTarget::Team {
@@ -2089,6 +2208,63 @@ pub(crate) async fn send_prompt(
         Some(project_id),
     )
     .await
+}
+
+/// Runs a task's last failed turn again (`retry_turn` chooses between resuming the saved
+/// harness session with a continue prompt and resending the original message). The turn's
+/// saved prompt row is reused, so the thread keeps one row for the turn; the queue hold a
+/// failed run leaves is released the way a normal send releases it.
+#[tauri::command]
+async fn retry_last_turn(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<()> {
+    let retry = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        match send_target(&store, &session_id)? {
+            // A team's lead turns retry through the architect (`retry_lead`); a mirror's turn
+            // runs on the computer that holds its conversation.
+            SendTarget::Team => return Err("A team's turns are retried by its architect. Use the team controls.".into()),
+            SendTarget::Mirror => return Err("Resume this task from the computer that runs it.".into()),
+            SendTarget::Local => {}
+        }
+        let task = store.session(&session_id)?;
+        let failed = store.last_failed_turn(&session_id)?.ok_or("Nothing to retry.")?;
+        // A user turn sent after the failure means the thread has moved on: nothing to retry.
+        if store.has_message_after(&session_id, failed.error_id, "user")? {
+            return Err("The last turn did not fail.".into());
+        }
+        let (prompt, resume) = retry_turn(task.resume_id.as_deref(), &failed.text);
+        RetryTurn { message_id: failed.message_id, text: failed.text.clone(), prompt, resume }
+    };
+    // A failed command turn resolves its command again, exactly as a normal send would.
+    let command = prepare_command(&state, &session_id, Some(&retry.text)).await?;
+    launch_operation_admitted(
+        app.clone(),
+        state,
+        session_id.clone(),
+        None,
+        None,
+        OperationAdmission {
+            expected_project: None,
+            goal: None,
+            team: None,
+            cloud_attach: false,
+            kind: None,
+            command,
+            retry: Some(retry),
+        },
+    )
+    .await?;
+    // Released only once the run was accepted, so a refusal keeps the hold it explains.
+    let seq = message_queue::set_queue_hold_state(&session_id, false, None);
+    let _ = app.emit(
+        "queue-changed",
+        serde_json::json!({ "sessionId": session_id, "held": false, "holdSeq": seq }),
+    );
+    crate::headless::queue_changed(&app, &session_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -2126,6 +2302,36 @@ struct RunAdmission<'a> {
     cloud_attach: bool,
     /// An app-origin turn PandaCode itself starts (`launch_app_turn`).
     kind: Option<architect::internal_turns::CoordinationKind>,
+    /// A failed turn run again (`retry_last_turn`): its saved prompt row is reused.
+    retry: Option<RetryTurn>,
+}
+
+/// A failed turn to run again (`retry_last_turn`): the run reuses the turn's saved prompt row,
+/// so the thread keeps one row for the turn. What the harness receives is `prompt` — the
+/// original message again, or a resume-continue prompt when the session already exists — unless
+/// the turn was a command, which resolves again like a normal send.
+#[derive(Clone, Debug)]
+pub(crate) struct RetryTurn {
+    /// The saved user row of the failed turn.
+    pub(crate) message_id: i64,
+    /// The row's text (what a command retry compares against).
+    pub(crate) text: String,
+    /// What a plain retry sends to the harness.
+    pub(crate) prompt: String,
+    /// A saved harness session must resume (`retry_turn`); a missing one fails instead of
+    /// opening an empty fresh session that never saw the failed turn.
+    pub(crate) resume: bool,
+}
+
+/// What a retry of a failed turn sends to the harness: with a saved harness session it resumes
+/// it and asks to continue (the way an account-pool rotation does); with no session ever
+/// established it sends the original message again. The second value is whether the prompt must
+/// not fall through to a fresh session: a fresh one would never have the turn's context.
+fn retry_turn(resume_id: Option<&str>, saved_text: &str) -> (String, bool) {
+    match resume_id.filter(|id| !id.trim().is_empty()) {
+        Some(_) => ("Continue where you left off.".to_string(), true),
+        None => (saved_text.to_string(), false),
+    }
 }
 
 struct PreparedRun {
@@ -2193,6 +2399,7 @@ fn prepare_task_run_in_project(
         architect::validate_admission(&store, &session_id, admission.team.as_ref())?;
     }
     let session = reconcile_inactive_task(&store, &agents, store.session(&session_id)?);
+    check_pandaos_install_run(&store, &session)?;
     if admission.cloud_attach {
         return prepare_cloud_attach(&store, &mut agents, session, tx, stopped);
     }
@@ -2223,8 +2430,11 @@ fn prepare_task_run_in_project(
     };
     // Resolve the saved task details under the same lock as the execution
     // claim, so Start cannot race a details edit or completion action.
-    let text = text
-        .unwrap_or_else(|| {
+    // A retry reuses the failed turn's saved prompt row: what this run sends is its own prompt.
+    let text = if admission.retry.is_some() {
+        String::new()
+    } else {
+        text.unwrap_or_else(|| {
             if session.task_description.trim().is_empty() {
                 session.title.clone()
             } else {
@@ -2232,21 +2442,30 @@ fn prepare_task_run_in_project(
             }
         })
         .trim()
-        .to_string();
-    if text.is_empty() {
-        return Err("Write a message first.".into());
-    }
-    if text.len() > MESSAGE_LIMIT {
-        return Err("Message and attached context must be under 16 MiB.".into());
+        .to_string()
+    };
+    if admission.retry.is_none() {
+        if text.is_empty() {
+            return Err("Write a message first.".into());
+        }
+        if text.len() > MESSAGE_LIMIT {
+            return Err("Message and attached context must be under 16 MiB.".into());
+        }
     }
     let cwd = store.workspace_root(&session.project_id, Some(&session_id))?;
     // Discovery awaits outside the locks. Recheck the exact command and checkout
     // when claiming the task so changing its harness/project cannot run stale metadata.
-    let (prompt, skill, maintenance) = match admission.command {
+    let (prompt, skill, maintenance) = if let Some(retry) = admission.retry.as_ref().filter(|_| admission.command.is_none()) {
+        (retry.prompt.clone(), None, false)
+    } else {
+        match admission.command {
         Some(command) => {
+            // A retried command compares against the failed turn's saved text, not this
+            // run's empty prompt row.
+            let original = admission.retry.as_ref().map(|retry| retry.text.as_str()).unwrap_or(text.as_str());
             if command.provider != session.provider
                 || command.cwd != cwd
-                || command.original != text
+                || command.original != original
             {
                 return Err("The task changed while commands were loading. Try again.".into());
             }
@@ -2262,14 +2481,15 @@ fn prepare_task_run_in_project(
                 command.resolution.maintenance,
             )
         }
-        None if admission.goal.is_none()
-            && admission.team.is_none()
-            && admission.kind.is_none()
-            && slash_commands::split_command(&text).is_some() =>
-        {
-            return Err("The task command changed. Try again to load its commands.".into());
+            None if admission.goal.is_none()
+                && admission.team.is_none()
+                && admission.kind.is_none()
+                && slash_commands::split_command(&text).is_some() =>
+            {
+                return Err("The task command changed. Try again to load its commands.".into());
+            }
+            None => (text.clone(), None, false),
         }
-        None => (text.clone(), None, false),
     };
     let needs_context = context_recovery::pending(&store, &session)?;
     let goal_control = matches!(
@@ -2295,7 +2515,12 @@ fn prepare_task_run_in_project(
         context_recovery::prepare(&store, &session, &prompt)?
     };
     let turn_started = std::time::Instant::now();
-    let turn_message_id = if admission.goal.is_some() {
+    let turn_message_id = if let Some(retry) = admission.retry.as_ref() {
+        // The saved prompt row of the failed turn is reused: the claim changes the task's
+        // status and re-runs that row, saving no new one.
+        store.retry_task_turn(&session_id, retry.message_id)?;
+        retry.message_id
+    } else if admission.goal.is_some() {
         if matches!(admission.goal, Some(goal_state::GoalRequest::Set { .. })) {
             store.begin_task_turn(&session_id, &text)?
         } else {
@@ -2337,6 +2562,7 @@ fn prepare_task_run_in_project(
         error
     };
     let prompt = architect::prompt(&store, &session_id, &prompt, admission.team.as_ref()).map_err(restore)?;
+    let install_lock = pandaos::install_target(&store, &session_id).map_err(restore)?;
     let config = RunConfig {
         session_id: session_id.clone(),
         provider: session.provider,
@@ -2351,12 +2577,18 @@ fn prepare_task_run_in_project(
         skill,
         goal: admission.goal,
         codex_settings: session.codex_settings,
-        no_fresh_resume_fallback: false,
+        // A resume-continue retry must not fall through to a fresh session (`retry_turn`).
+        no_fresh_resume_fallback: admission.retry.as_ref().is_some_and(|retry| retry.resume),
+        // A team's turns retry on their own (`retry_lead`, worker replacement); a plain turn
+        // retries itself transiently (`providers::retry_transient`).
+        auto_retry: admission.team.is_none(),
+        install_lock,
     };
     // Read before `mark_started`, and restored like it, so a failure leaves no started mark.
     let team_worker = worker_launch(&store, admission.team.as_ref(), &session_id).map_err(restore)?;
     architect::mark_started(&store, &session_id, admission.team.as_ref(), turn_message_id).map_err(restore)?;
     let mut agent = RunningAgent::new(tx, stopped.clone());
+    agent.install_target = config.install_lock.clone();
     agent.team_maintenance = team_maintenance;
     agent.team_worker = team_worker;
     let agent_is_worker = agent.team_worker;
@@ -2400,6 +2632,7 @@ fn prepare_cloud_attach(
     let cwd = store.workspace_root(&session.project_id, Some(&session_id))?;
     store.db.execute("DELETE FROM messages WHERE session_id=?1 AND id>?2", rusqlite::params![session_id, cloud.turn_message]).map_err(|e| e.to_string())?;
     store.reattach_turn(&session_id)?;
+    let install_lock = pandaos::install_target(store, &session_id)?;
     let config = RunConfig {
         session_id: session_id.clone(),
         provider: session.provider,
@@ -2415,8 +2648,11 @@ fn prepare_cloud_attach(
         goal: None,
         codex_settings: session.codex_settings,
         no_fresh_resume_fallback: false,
+        install_lock,
+        auto_retry: false,
     };
     let mut agent = RunningAgent::new(tx, stopped);
+    agent.install_target = config.install_lock.clone();
     // A re-attached run has no team admission: whether it is a worker's comes from the store.
     agent.team_worker = worker_launch(store, None, &session_id)?;
     let prepared = PreparedRun {
@@ -2454,6 +2690,7 @@ pub(crate) async fn attach_cloud_run(app: tauri::AppHandle, session_id: String) 
             cloud_attach: true,
             kind: None,
             command: None,
+            retry: None,
         },
     )
     .await
@@ -2481,6 +2718,7 @@ pub(crate) async fn launch_app_turn(
             cloud_attach: false,
             kind: Some(kind),
             command: None,
+            retry: None,
         },
     )
     .await
@@ -2538,6 +2776,7 @@ async fn launch_operation(
             cloud_attach: false,
             kind: None,
             command: None,
+            retry: None,
         },
     )
     .await
@@ -2564,6 +2803,7 @@ pub(crate) fn launch_team_task<'a>(
             cloud_attach: false,
             kind: None,
             command: None,
+            retry: None,
         },
     ))
 }
@@ -2591,6 +2831,7 @@ pub(crate) fn launch_team_maintenance<'a>(
             cloud_attach: false,
             kind: None,
             command: Some(command),
+            retry: None,
         },
     ))
 }
@@ -2603,6 +2844,8 @@ struct OperationAdmission {
     kind: Option<architect::internal_turns::CoordinationKind>,
     /// Already resolved by the caller, so it is not looked up again.
     command: Option<PreparedCommand>,
+    /// A failed turn run again (`retry_last_turn`): no new prompt row is saved.
+    retry: Option<RetryTurn>,
 }
 
 async fn launch_operation_admitted(
@@ -2620,13 +2863,19 @@ async fn launch_operation_admitted(
         cloud_attach,
         kind,
         command: prepared,
+        retry,
     } = admission;
     if state.shutdown.load(Ordering::SeqCst) != 0 {
         return Err("PandaCode is shutting down.".into());
     }
     let command = if prepared.is_some() {
         prepared
-    } else if goal.is_none() && team_admission.is_none() && !cloud_attach && kind.is_none() {
+    } else if goal.is_none()
+        && team_admission.is_none()
+        && !cloud_attach
+        && kind.is_none()
+        && retry.is_none()
+    {
         prepare_command(&state, &session_id, text.as_deref()).await?
     } else {
         None
@@ -2644,7 +2893,7 @@ async fn launch_operation_admitted(
         .app_cache_dir()
         .map_err(|e| e.to_string())?
         .join("browser-captures");
-    let images = image_ids
+    let mut images = image_ids
         .into_iter()
         .map(|id| {
             let parsed = uuid::Uuid::parse_str(&id)
@@ -2661,6 +2910,23 @@ async fn launch_operation_admitted(
             Ok(path)
         })
         .collect::<Result<Vec<_>>>()?;
+    // A retried turn that has no harness session to resume sends the original message again
+    // (`retry_turn`), so its screenshot attachments go with it: read off the reused prompt
+    // row's durable copies (`attachments::durable_prompt_images`). A resumed session already
+    // received them (as a pool rotation does, `pool::continue_on_rotated_account`), and the
+    // row keeps its original links, so this adds nothing to `attachment_ids` — no re-linking.
+    if let Some(retry) = retry.as_ref().filter(|retry| !retry.resume) {
+        match app.path().app_data_dir().map_err(|e| e.to_string()).and_then(|app_data_dir| {
+            state.store.lock().map(|db| {
+                crate::attachments::durable_prompt_images(&db.db, &app_data_dir, &session_id, retry.message_id)
+            }).map_err(|e| e.to_string())
+        }) {
+            Ok(mut linked) => images.append(&mut linked),
+            Err(error) => {
+                eprintln!("PandaCode: could not read a retried turn's attachments: {error}")
+            }
+        }
+    }
     let (tx, rx) = unbounded_channel();
     // The run's own input, for a team worker request that must stop this run and no other.
     let own_input = tx.downgrade();
@@ -2693,6 +2959,7 @@ async fn launch_operation_admitted(
             team: team_admission,
             cloud_attach,
             kind,
+            retry,
         },
     )?;
     if !cloud_attach && turn_message_id > 0 && (!attachment_ids.is_empty() || attachment_text.contains("(moodboard ID: ")) {
@@ -2801,6 +3068,12 @@ async fn launch_operation_admitted(
         let coalescer_sink = coalescer.clone();
         let newly_limited = Arc::new(AtomicBool::new(false));
         let limited_sink = newly_limited.clone();
+        // A saved session the harness refused (`stale_resume`): the IDs this run started from
+        // or reported, cleared at its end, and the raw error replaced with a clear one.
+        let resumed = (config.provider.clone(), config.resume_id.clone());
+        let resumed_sink = resumed.clone();
+        let reported_session = Arc::new(Mutex::new(None::<String>));
+        let reported_sink = reported_session.clone();
         let sink: providers::Sink = Arc::new(move |mut e: AgentEvent| {
             if cloud && app_sink.state::<AppState>().shutdown.load(Ordering::SeqCst) != 0 {
                 return;
@@ -2817,6 +3090,12 @@ async fn launch_operation_admitted(
             }
             if e.kind == "limited" {
                 limited_sink.store(true, Ordering::SeqCst);
+            }
+            if e.kind == "session" {
+                *reported_sink.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(e.text.clone());
+            } else if e.kind == "error" && stale_resume::refused(&resumed_sink.0, resumed_sink.1.as_deref(), &e.text) {
+                eprintln!("Claude Code refused the saved session: {}", e.text);
+                e.text = stale_resume::MESSAGE.into();
             }
             let usage = if e.kind == "usage" {
                 let Some(usage) = e.data.as_ref().and_then(ContextUsage::from_value) else {
@@ -3108,8 +3387,11 @@ async fn launch_operation_admitted(
         // says nothing, and PandaCode's own failures before the harness (validation, attachments,
         // connections, team tools) are not the model's.
         // A worker PandaCode stopped for an unresolvable request is not the model's failure either.
+        // A saved session the harness no longer has is PandaCode's stale state, not the model's.
+        let refused_resume = !was_stopped
+            && result.as_ref().err().is_some_and(|error| stale_resume::refused(&resumed.0, resumed.1.as_deref(), error));
         let provider_error = match &result {
-            Err(error) if !was_stopped && unresolved.is_none() && reached_harness.load(Ordering::SeqCst) => Some(error.to_string()),
+            Err(error) if !was_stopped && !refused_resume && unresolved.is_none() && reached_harness.load(Ordering::SeqCst) => Some(error.to_string()),
             _ => None,
         };
         // Decided once here and handed to the team (`RunEnd::Harness`), so both agree.
@@ -3124,6 +3406,13 @@ async fn launch_operation_admitted(
             }
         } else if successful {
             model_health::record_success(&ran.0, &ran.1);
+        }
+        if refused_resume {
+            let reported = reported_session.lock().ok().and_then(|id| id.clone());
+            let ids: Vec<&str> = resumed.1.as_deref().into_iter().chain(reported.as_deref()).collect();
+            if let Err(error) = store.lock().map_err(|e| e.to_string()).and_then(|db| stale_resume::recover(&db, &session_id, &ids)) {
+                eprintln!("Could not clear a refused saved session: {error}");
+            }
         }
         let mut children = subagents.lock().ok();
         let mut is_bot = false;
@@ -3311,6 +3600,8 @@ async fn launch_operation_admitted(
         if let Some(registry) = registry.as_ref() {
             let end = match (&unresolved, &provider_error) {
                 (Some(reason), _) => architect::RunEnd::Unresolved(reason),
+                // Neither a failover nor a health record: the team sees the clear reason.
+                (None, None) if refused_resume => architect::RunEnd::Unresolved(stale_resume::MESSAGE),
                 (None, Some(error)) => architect::RunEnd::Harness { error: error.as_str(), effort_relaunch: Some(effort_relaunch) },
                 (None, None) => architect::RunEnd::Clean,
             };
@@ -3454,6 +3745,11 @@ fn forget_provider_details(force: bool) {
         providers::acp_catalog::invalidate("zcode");
         providers::acp_catalog::invalidate("hermes");
         providers::acp_catalog::invalidate("cursor");
+        providers::acp_catalog::invalidate("goose");
+        providers::acp_catalog::invalidate("qwen");
+        providers::acp_catalog::invalidate("letta");
+        providers::acp_catalog::invalidate("fx");
+        providers::acp_catalog::invalidate("vibe");
         providers::forget_versions();
     }
 }
@@ -3745,6 +4041,29 @@ async fn git_diff(
     blocking(move || workspace::git_diff(&root, path, staged.unwrap_or(false), workspace::Trust::Desktop)).await
 }
 #[tauri::command]
+async fn git_compare(
+    state: State<'_, AppState>,
+    project_id: String,
+    session_id: Option<String>,
+    base: String,
+    commit: Option<String>,
+) -> Result<workspace::GitCompare> {
+    let root = state.root(&project_id, session_id.as_deref())?;
+    blocking(move || workspace::git_compare(&root, &base, commit.as_deref(), workspace::Trust::Desktop)).await
+}
+#[tauri::command]
+async fn git_compare_diff(
+    state: State<'_, AppState>,
+    project_id: String,
+    session_id: Option<String>,
+    base: String,
+    commit: Option<String>,
+    path: String,
+) -> Result<String> {
+    let root = state.root(&project_id, session_id.as_deref())?;
+    blocking(move || workspace::git_compare_diff(&root, &base, commit.as_deref(), &path, workspace::Trust::Desktop)).await
+}
+#[tauri::command]
 async fn git_stage(
     state: State<'_, AppState>,
     project_id: String,
@@ -3768,6 +4087,20 @@ async fn git_commit(
 ) -> Result<String> {
     let root = state.root(&project_id, session_id.as_deref())?;
     blocking(move || workspace::git_commit(&root, message, workspace::Trust::Desktop)).await
+}
+/// A commit message written by the chosen agent: one read-only run of its CLI,
+/// which never commits anything itself (see `commit_message`).
+#[tauri::command]
+async fn commit_message_generate(
+    state: State<'_, AppState>,
+    project_id: String,
+    session_id: Option<String>,
+    provider: String,
+    model: String,
+    staged: Option<bool>,
+) -> Result<String> {
+    let root = state.root(&project_id, session_id.as_deref())?;
+    blocking(move || commit_message::generate(&root, &provider, &model, staged.unwrap_or(true))).await
 }
 fn create_worktree_task(
     store: &Arc<Mutex<Store>>,
@@ -4585,6 +4918,21 @@ async fn start_run_script_terminal(
         terminal::start_script(app.clone(), terms, &root, cols, rows)
     }).await
 }
+#[tauri::command(rename = "start_harness_terminal")]
+async fn start_checked_harness_terminal(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<String> {
+    {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        check_pandaos_install_run(&store, &store.session(&session_id)?)?;
+    }
+    task_controls::start_harness_terminal(app, state, session_id, cols, rows).await
+}
+
 #[tauri::command]
 async fn start_terminal(
     app: tauri::AppHandle,
@@ -4642,7 +4990,17 @@ async fn write_terminal(
     data: String,
 ) -> Result<()> {
     let terms = state.terminals.clone();
-    blocking(move || terminal::write(&terms, &terminal_id, &data)).await
+    let store = state.store.clone();
+    blocking(move || {
+        if let Some(session_id) = terminal::output_list().into_iter()
+            .find(|info| info.id == terminal_id && info.kind == "harness" && info.running)
+            .and_then(|info| info.session_id)
+        {
+            let store = store.lock().map_err(|e| e.to_string())?;
+            check_pandaos_install_run(&store, &store.session(&session_id)?)?;
+        }
+        terminal::write(&terms, &terminal_id, &data)
+    }).await
 }
 #[tauri::command]
 async fn resize_terminal(
@@ -4815,6 +5173,10 @@ fn setup_common(app: &tauri::App) -> crate::Result<PathBuf> {
     providers::sweep_cline_mcp_settings(&dir);
     provider_settings::setup(&dir)?;
     connections::setup(&dir)?;
+    // A damaged pandaos.json must not block startup; the PandaOS settings report it instead.
+    if let Err(error) = pandaos::setup(&dir) {
+        eprintln!("PandaOS targets are unavailable: {error}");
+    }
     account_pool::setup(&dir);
     model_routing::setup(&dir);
     model_health::setup(&dir);
@@ -4955,6 +5317,8 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         app.state::<file_preview::FilePreviews>().shutdown();
         // VMs PandaCode started release their memory when it quits.
         app.state::<vm::Vms>().shutdown();
+        // A PandaOS relay's SSH tunnel would outlive the app otherwise.
+        remote::tunnel::kill_all();
         cloud::aws_screen::close(None);
         providers::shutdown_all();
         // An update relaunch: reopen the bundle after this process is gone and without
@@ -5091,6 +5455,17 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         remote::remote_devices,
         remote::remote_revoke_device,
         remote::remote_targets,
+        remote::relay_connect::remote_relay_connect_start,
+        remote::relay_connect::remote_relay_connect_finish,
+        remote::relay_connect::remote_relay_connect_cancel,
+        remote::relay_connect::remote_relay_reset,
+        remote::host_key::remote_relay_host_key_scan,
+        remote::host_key::remote_relay_host_key_trust,
+        remote::host_key::remote_relay_host_key_replace,
+        remote::server_setup::remote_relay_setup_key,
+        remote::server_setup::remote_relay_setup_install,
+        remote::server_setup::remote_relay_setup_relay,
+        remote::server_setup::remote_relay_setup_grant,
         remote::mirror::remote_start_task,
         remote::orchestrate::links::orchestration_status,
         remote::orchestrate::links::orchestration_set_enabled,
@@ -5125,6 +5500,12 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         connections::connection_pool_set,
         connections::connection_new_account,
         connections::connection_pool_member_set,
+        pandaos_create_install_chat,
+        pandaos::pandaos_load,
+        pandaos::pandaos_save_target,
+        pandaos::pandaos_delete_target,
+        pandaos::pandaos_probe_ssh,
+        pandaos::pandaos_probe_boat,
         account_pool::account_pool_status,
         account_pool::account_pool_clear,
         account_sign_in::account_sign_in_start,
@@ -5256,7 +5637,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         task_controls::save_task_export,
         task_controls::export_debug_bundle,
         task_controls::save_debug_bundle,
-        task_controls::start_harness_terminal,
+        start_checked_harness_terminal,
         list_projects,
         project_hint_folders,
         add_project,
@@ -5287,6 +5668,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         sidebar_subagents,
         get_subagent,
         send_message,
+        retry_last_turn,
         list_slash_commands,
         recipes_list,
         recipes_save,
@@ -5307,6 +5689,8 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         list_provider_models,
         git_status,
         git_diff,
+        git_compare,
+        git_compare_diff,
         jj_status,
         jj_diff,
         jj_describe,
@@ -5315,6 +5699,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         jj_log,
         git_stage,
         git_commit,
+        commit_message_generate,
         git_branches,
         git_switch_branch,
         git_push,

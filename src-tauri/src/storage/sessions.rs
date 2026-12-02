@@ -487,6 +487,10 @@ impl Store {
             "commandcode",
             "cline",
             "kilo",
+            "goose",
+            "qwen",
+            "letta",
+            "fx",
             "omp",
             "github-copilot",
             "muse",
@@ -494,6 +498,7 @@ impl Store {
             "zcode",
             "hermes",
             "cursor",
+            "vibe",
         ]
         .contains(&provider)
         {
@@ -634,6 +639,7 @@ impl Store {
         model: &str,
         project_id: Option<&str>,
     ) -> Result<Session> {
+        crate::pandaos::enforce_install_provider_lock(provider, || self.is_pandaos_install_locked(sid))?;
         crate::architect::check_manual(self, sid)?;
         if ![
             "claude",
@@ -650,6 +656,10 @@ impl Store {
             "commandcode",
             "cline",
             "kilo",
+            "goose",
+            "qwen",
+            "letta",
+            "fx",
             "omp",
             "github-copilot",
             "muse",
@@ -657,6 +667,7 @@ impl Store {
             "zcode",
             "hermes",
             "cursor",
+            "vibe",
         ]
         .contains(&provider)
         {
@@ -750,6 +761,7 @@ impl Store {
         model: Option<String>,
         mode: Option<String>,
     ) -> Result<()> {
+        crate::pandaos::enforce_install_mode_lock(mode.as_deref(), || self.is_pandaos_install_locked(sid))?;
         crate::architect::check_manual(self, sid)?;
         let status: String = self.session_columns("SELECT status FROM sessions WHERE id=?1", sid, |r| r.get(0))?;
         if title

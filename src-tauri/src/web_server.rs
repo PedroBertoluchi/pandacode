@@ -1858,7 +1858,7 @@ async fn connection(mut stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>
                 if !body {
                     return;
                 }
-                let mut response = invoke(&request, &shared).await;
+                let mut response = invoke(&request, ip, &shared).await;
                 response.no_store = true;
                 response
             }
@@ -2020,6 +2020,13 @@ fn web_blocked_command(command: &str) -> bool {
 /// the two lists covering every command.
 const WEB_ALLOWED_COMMANDS: &[&str] = &[
     "architect_set_default_parallel", "architect_lead_teams", "sidebar_subagents", "project_hint_folders", "central_ensure", "task_context_stats", "handoff_to_new_chat", "feature_requests_list", "feature_request_update", "feature_request_dismiss", "feature_requests_enabled", "feature_requests_set_enabled",
+    // PandaOS Connect: the same host-side relay pairing, server setup and SSH probes the desktop
+    // Settings dialog runs; a signed-in tab can already start harness terminals on this host.
+    "remote_relay_connect_start", "remote_relay_connect_finish", "remote_relay_connect_cancel",
+    "remote_relay_reset", "remote_relay_host_key_scan", "remote_relay_host_key_trust",
+    "remote_relay_host_key_replace", "remote_relay_setup_key", "remote_relay_setup_install",
+    "remote_relay_setup_relay", "remote_relay_setup_grant", "pandaos_create_install_chat", "pandaos_load",
+    "pandaos_save_target", "pandaos_delete_target", "pandaos_probe_ssh", "pandaos_probe_boat",
     "bot_set_capabilities", "bot_assign_task", "bot_task_links",
     "voice_configuration", "voice_save_profile", "voice_select_profile", "voice_delete_profile",
     "voice_local_catalog", "voice_local_download", "voice_local_cancel_download", "voice_local_delete",
@@ -2078,11 +2085,14 @@ const WEB_ALLOWED_COMMANDS: &[&str] = &[
     "update_task_details", "set_task_stage", "start_task", "configure_session", "set_reasoning_effort",
     "update_session", "delete_session", "chat_create", "chat_cleanup", "get_messages",
     "turn_change_diff", "turn_change_summary", "list_subagents", "get_subagent", "send_message",
+    "retry_last_turn",
     "list_slash_commands", "recipes_list", "recipes_save", "recipes_delete", "recipes_dry_run",
     "provider_check_connection", "resolve_slash_command", "stop_session", "respond_approval",
     "respond_user_input", "list_agent_integrations", "list_app_tools", "agent_ui_request_active",
-    "resolve_agent_ui_action", "list_providers", "list_provider_models", "git_status", "git_diff", "jj_status",
+    "resolve_agent_ui_action", "list_providers", "list_provider_models", "git_status", "git_diff", "git_compare", "git_compare_diff", "jj_status",
     "jj_diff", "jj_describe", "jj_new", "jj_commit", "jj_log", "git_stage", "git_commit", "git_branches",
+    // Writes no file: one read-only CLI run returns text for the Changes commit box.
+    "commit_message_generate",
     "git_switch_branch", "git_push", "create_worktree", "attach_worktree", "worktree_status", "remove_worktree",
     "merge_worktree", "recreate_worktree", "github_status", "github_repos", "project_icon", "github_repo_pulls",
     "github_repo_issues", "github_repo_runs", "github_run_details", "github_project_repos", "github_clone_repo",
@@ -2121,6 +2131,43 @@ fn web_allowed_command(command: &str) -> bool {
     WEB_ALLOWED_COMMANDS.contains(&command)
 }
 
+/// PandaOS setup commands whose `password` / `sudoPassword` is an SSH login or sudo password for the server.
+const PASSWORD_COMMANDS: &[&str] = &["remote_relay_setup_install", "remote_relay_setup_relay", "remote_relay_setup_grant"];
+
+/// The refusal for a password over a tab that is neither on this computer nor on HTTPS.
+const INSECURE_PASSWORD_ERROR: &str = "PandaCode sends server passwords only from a tab on this computer or over HTTPS. \
+     Open PandaCode over HTTPS (for example with Tailscale Serve) or on the host itself, or set the server up with an SSH key.";
+
+/// Whether the tab reached this server over a transport fit for a password: its page is `https://` (a TLS terminator such
+/// as Tailscale Serve in front of the listener), or the request came from this computer to a loopback name (a local tab,
+/// or an `ssh -L` tunnel, which SSH already encrypts). Plain HTTP across the network is neither.
+fn secure_tab(request: &Request, peer: IpAddr) -> bool {
+    if request.header("origin").is_some_and(|origin| origin.trim().to_ascii_lowercase().starts_with("https://")) {
+        return true;
+    }
+    let loopback_name = request.header("host").and_then(split_host).is_some_and(|(name, _)| name == "localhost" || host_literal(&name).is_some_and(|ip| ip.is_loopback()));
+    peer.to_canonical().is_loopback() && loopback_name
+}
+
+/// A PandaOS setup call that carries a password over a tab [`secure_tab`] does not trust: it is refused before it runs.
+fn insecure_password_call(command: &str, args: &Value, request: &Request, peer: IpAddr) -> bool {
+    let carries = ["password", "sudoPassword"].iter().any(|key| args.get(*key).is_some_and(|value| !value.is_null() && value.as_str().is_none_or(|text| !text.is_empty())));
+    PASSWORD_COMMANDS.contains(&command) && carries && !secure_tab(request, peer)
+}
+
+/// `remote_relay_connect_start` opens the approval page in the system browser, which from a tab would be the host's
+/// desktop, not the person at the tab. Over the web it never opens one (`openBrowser: false`, whatever the tab sent):
+/// the reply's `url` is opened by the tab instead.
+fn web_args(command: &str, args: Value) -> Value {
+    match (command, args) {
+        ("remote_relay_connect_start", Value::Object(mut map)) => {
+            map.insert("openBrowser".to_owned(), Value::Bool(false));
+            Value::Object(map)
+        }
+        (_, args) => args,
+    }
+}
+
 /// The token checked on the head may have been rotated while the body trickled in or the
 /// command ran: a held-open request on the old token must never run a command or read a
 /// reply (say, a `web_server_status` carrying the new link) after the owner revoked it.
@@ -2141,7 +2188,7 @@ fn guard_reply(token_current: bool, response: Response) -> Response {
     }
 }
 
-async fn invoke(request: &Request, shared: &Shared) -> Response {
+async fn invoke(request: &Request, peer: IpAddr, shared: &Shared) -> Response {
     if !shared.token_ok(request.bearer()) {
         return rotated_away();
     }
@@ -2159,6 +2206,10 @@ async fn invoke(request: &Request, shared: &Shared) -> Response {
     if web_blocked_command(&call.command) || (shared.backend.enforces_allowlist() && !web_allowed_command(&call.command)) {
         return Response::error(403, "This command is only available in the desktop app.");
     }
+    if insecure_password_call(&call.command, &args, request, peer) {
+        return Response::error(403, INSECURE_PASSWORD_ERROR);
+    }
+    let args = web_args(&call.command, args);
     // A tab may switch the port, never the listen address or trusted names (both could
     // expose the session to a new host).
     let host_given = args.get("host").is_some_and(|host| !host.is_null() && host.as_str().is_none_or(|host| !host.trim().is_empty()));
@@ -2549,7 +2600,7 @@ mod tests {
         fn invoke(&self, command: String, args: Value) -> BoxFuture<Reply> {
             lock(&self.invoked).push(command.clone());
             let reply = match command.as_str() {
-                "echo" | "web_server_configure" | "tray_seen" => Reply::Json(args.to_string()),
+                "echo" | "web_server_configure" | "tray_seen" | "remote_relay_connect_start" | "remote_relay_setup_install" => Reply::Json(args.to_string()),
                 "bytes" => Reply::Bytes(vec![1, 2, 3]),
                 "fail" => Reply::Error(Value::String("nope".into())),
                 "gone" => Reply::NotReady,
@@ -2981,6 +3032,63 @@ mod tests {
         let mut wrong = ws_connect(h.addr, None).await.unwrap();
         wrong.send(Message::text(r#"{"type":"auth","token":"nope"}"#)).await.unwrap();
         assert_eq!(close_code(&mut wrong).await.0, 4001);
+        h.server.stop().await;
+    }
+
+    fn tab_request(host: &str, origin: Option<&str>) -> Request {
+        let mut headers = HashMap::from([("host".to_owned(), host.to_owned())]);
+        if let Some(origin) = origin {
+            headers.insert("origin".to_owned(), origin.to_owned());
+        }
+        Request { method: "POST".into(), target: "/api/invoke".into(), version: "HTTP/1.1".into(), headers, content_length: 0, body: Vec::new() }
+    }
+
+    #[test]
+    fn server_passwords_need_a_local_or_https_tab() {
+        let lan: IpAddr = "192.168.1.20".parse().unwrap();
+        let local: IpAddr = "127.0.0.1".parse().unwrap();
+        let with_password = serde_json::json!({ "endpoint": {}, "password": "hunter2" });
+        let with_sudo = serde_json::json!({ "endpoint": {}, "sudoPassword": "hunter2" });
+        let plain_lan = tab_request("192.168.1.10:8787", Some("http://192.168.1.10:8787"));
+        // Plain HTTP across the network: every password-carrying setup call is refused.
+        assert!(insecure_password_call("remote_relay_setup_install", &with_password, &plain_lan, lan));
+        assert!(insecure_password_call("remote_relay_setup_relay", &with_sudo, &plain_lan, lan));
+        assert!(insecure_password_call("remote_relay_setup_grant", &with_sudo, &plain_lan, lan));
+        // No Origin is no better than a plain-HTTP one.
+        assert!(insecure_password_call("remote_relay_setup_install", &with_password, &tab_request("192.168.1.10:8787", None), lan));
+        // A loopback Host from a LAN peer is still the network.
+        assert!(insecure_password_call("remote_relay_setup_install", &with_password, &tab_request("127.0.0.1:8787", None), lan));
+        // Without a password (key sign-in, cached sudo) the call is not refused; nor are other commands.
+        for none in [serde_json::json!({ "endpoint": {} }), serde_json::json!({ "password": null, "sudoPassword": "" })] {
+            assert!(!insecure_password_call("remote_relay_setup_install", &none, &plain_lan, lan), "{none}");
+        }
+        assert!(!insecure_password_call("echo", &with_password, &plain_lan, lan));
+        // HTTPS (a TLS terminator in front) and a local tab or ssh -L tunnel are fine.
+        assert!(!insecure_password_call("remote_relay_setup_install", &with_password, &tab_request("box.tail1.ts.net", Some("https://box.tail1.ts.net")), lan));
+        assert!(!insecure_password_call("remote_relay_setup_install", &with_password, &tab_request("127.0.0.1:8787", Some("http://127.0.0.1:8787")), local));
+        assert!(!insecure_password_call("remote_relay_setup_grant", &with_sudo, &tab_request("localhost:9000", None), local));
+        assert!(!insecure_password_call("remote_relay_setup_grant", &with_sudo, &tab_request("[::1]:9000", None), "::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn connect_start_never_opens_the_host_browser_for_a_tab() {
+        let forced = web_args("remote_relay_connect_start", serde_json::json!({ "endpoint": {}, "openBrowser": true }));
+        assert_eq!(forced["openBrowser"], false);
+        assert_eq!(web_args("remote_relay_connect_start", serde_json::json!({}))["openBrowser"], false);
+        let other = serde_json::json!({ "openBrowser": true });
+        assert_eq!(web_args("echo", other.clone()), other);
+    }
+
+    #[tokio::test]
+    async fn password_and_browser_guards_apply_over_the_wire() {
+        let h = harness().await;
+        let origin = ("Origin", format!("http://127.0.0.1:{}", h.addr.port()));
+        let install = request(h.addr, "POST", "/api/invoke", &[host(h.addr), bearer(&h.token), origin.clone()], r#"{"command":"remote_relay_setup_install","args":{"password":"pw"}}"#).await;
+        assert_eq!(install.status, 200, "a local tab may send a password: {}", install.text());
+        let start = request(h.addr, "POST", "/api/invoke", &[host(h.addr), bearer(&h.token), origin], r#"{"command":"remote_relay_connect_start","args":{"openBrowser":true}}"#).await;
+        assert_eq!(start.status, 200);
+        let args: Value = serde_json::from_slice(&start.body).unwrap();
+        assert_eq!(args["openBrowser"], false, "a tab never opens the host's browser");
         h.server.stop().await;
     }
 
@@ -4593,9 +4701,21 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let server = WebServer::new(dir);
         let other: IpAddr = "::1".parse().unwrap();
-        let first = server.start(fake.clone(), other, 0, false).await.unwrap();
-        assert_eq!(lock(&server.state).host, other);
-        let error = server.start(fake.clone(), LOCAL, first.port, true).await.unwrap_err();
+        // The ephemeral port bound on ::1 can be held on the loopback address by another
+        // parallel test, so retry the whole switch rather than fail on a transient collision.
+        let mut collisions = 0;
+        let error = loop {
+            let first = server.start(fake.clone(), other, 0, false).await.unwrap();
+            assert_eq!(lock(&server.state).host, other);
+            match server.start(fake.clone(), LOCAL, first.port, true).await {
+                Err(error) if error.starts_with("Could not save") => break error,
+                Err(error) => {
+                    collisions += 1;
+                    assert!(collisions < 50, "the loopback port kept colliding: {error}");
+                }
+                Ok(_) => panic!("the settings save should fail"),
+            }
+        };
         assert!(error.starts_with("Could not save") && error.ends_with(" The previous listener was stopped."), "{error}");
         assert!(!server.status().running);
         assert_eq!(lock(&server.state).host, DEFAULT_HOST);

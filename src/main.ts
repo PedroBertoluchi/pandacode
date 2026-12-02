@@ -59,7 +59,7 @@ import { mountWallpapers } from './wallpapers';
 import { mountSky } from './sky-window';
 import { mountThreadTiles } from './thread-tiles';
 import { parseSkyTime } from './sky-math';
-import type { AgentEvent, BrowserAttachment, ContextUsage, FileEntry, GitStatus, Message, MessagePage, Mode, Project, Provider, ProviderId, ProviderModel, Session, TaskLink, TaskStage, ToolActivity, TurnChanges, TurnChangeDiff } from './types';
+import type { AgentEvent, BranchList, BrowserAttachment, ContextUsage, FileEntry, GitCompare, GitStatus, Message, MessagePage, Mode, Project, Provider, ProviderId, ProviderModel, Session, TaskLink, TaskStage, ToolActivity, TurnChanges, TurnChangeDiff, WorktreeRemoval, WorktreeStatus } from './types';
 import type { BrowserPanel } from './browser';
 import { call, chooseFolder, nativeDesktop, preview, subscribe, webMode } from './bridge';
 // Take the access token out of the address bar as early as possible.
@@ -89,13 +89,15 @@ import { describeTool, kindIcon, summarizeTools, toolKind, traceRowHtml } from '
 import { choreograph, enterHeader, enterText, foldTurn, foldWait, readingTrace, revealRow } from './trace-motion';
 import { groupTurns, normalizeCardTurns, mergeLeadTurns, splitLiveExchange, combineChanges, formatDuration, turnLabel, type TranscriptTurn } from './turn-activity';
 import { initializeNativeAppearance } from './appearance';
-import { restoreSolidSurfaces, solidSurfacesEnabled } from './solid-surfaces';
+import { restoreSolidSurfaces, setSolidSurfacesEnabled, solidSurfacesEnabled } from './solid-surfaces';
+import { markSoftwareRenderer } from './gpu-renderer';
 import { currentTheme, setTheme } from './theme';
 import { palette, SKY_SCENE } from './palette';
 import { contextSummary, fallbackModel, parseContextUsage } from './model-catalog';
 import { openCodeChoices, type OpenCodeModels } from './preview-opencode';
 import { SECTIONS } from './settings-sections';
 import { MODE_TONES, approvalMode, approvalModes, toned, type ApprovalMode } from './approval-modes';
+import { PANDAOS_INSTALL_MODE_LOCKED, PANDAOS_INSTALL_TEAM_LOCKED } from './pandaos-core';
 import { syncTrayState } from './tray-motion';
 import { renderTaskBoard, renderTaskDetails, taskStage } from './task-board';
 import { streamMarkdown } from './streaming-markdown';
@@ -119,7 +121,7 @@ import { installPointerDrag } from './pointer-drag';
 import type { RemoteHost, RemoteRepoCheck, RemoteStatus, RemoteTarget } from './remote-types';
 import type { RemoteStart } from './remote-progress';
 import type { RoutingMode, RoutingStatus } from './model-routing';
-import { CONNECT_SETUP, LOCAL, behindDialog, behindText, cancelledRemoteStart, clearRemoteStart, computerControl, computerItems, lastSeenText, remoteStart, remoteStartAttached, remoteStartStrip, startStageText, trackRemoteStart } from './remote-target';
+import { CONNECT_SETUP, LOCAL, PANDAOS_CONNECT, behindDialog, behindText, cancelledRemoteStart, clearRemoteStart, computerControl, computerItems, lastSeenText, remoteStart, remoteStartAttached, remoteStartStrip, startStageText, trackRemoteStart } from './remote-target';
 import './cloud-agents.css';
 import { SETUP_CHOICE, cloudActionItems, cloudIcon, cloudProvider, cloudStrip, deleteMachineDialog, harnessRefusal, type CloudStage, type CloudTarget } from './cloud-agents';
 import { botsBarHtml, botsListHtml, botsPanelHeadHtml, markAllBotsRead, moveBot, pinnedBots, setBotPinned, storedSidebarView, storeSidebarView, syncSeen, type BotSignals, type SidebarView } from './sidebar-bots';
@@ -134,7 +136,8 @@ import { createFileExplorer, noteFilePollActivity, noteFilePollChange, setFilePo
 import { bindFileLinkContext, configureFileLinks, isPreviewableFile, refreshFileLinks, type FileLinkContext, type ResolvedFile } from './file-links';
 import { createWorktrees } from './worktrees';
 import { createGithub, githubEnabled } from './github';
-import { mountUpdateBanner, mountUpdatePill, startAppUpdates } from './app-updates';
+import { autoSettleEnabled, autoSettleRemoveEnabled, mergedTransition, shouldAutoSettle, shouldRemoveWorktree } from './auto-settle';
+import { mountUpdatePill, startAppUpdates } from './app-updates';
 import { heldBackOpened, showCrashRecovery, takeCrashRecovery, tasksChanged } from './crash-recovery';
 import { addToastClose, labelToastShortcut, wireToastKeys } from './toast-keys';
 import { keepToastClear } from './toast-clearance';
@@ -169,21 +172,23 @@ import { BtwPanel } from './btw-panel';
 import './btw.css';
 import { mountAgentsDock } from './agents-dock';
 import { mountChangesView, type ChangesView } from './changes-view';
+import { COMMIT_PROVIDERS, includeUnstaged, readChoice, supportsCommitMessages } from './commit-message';
 import { INSPECTOR_VIEWS, closeTab, closedViews, loadTabs, openTab, sameTabs, saveTabs, threadDefault, type InspectorView } from './inspector-tabs';
 import { TailText } from './tail-text';
 import { noteChangedPaths, preloadDiffsAfterPaint, preloadDiffsWhenWanted } from './diff-prefetch';
 import { applyRestoredDraft, createCommittedDrafts } from './composer-restore';
 import { errorText } from './error-text';
 import { escapeClosesToast, globalErrorText, isBenignGlobalError, nextToastCount, queueToast, shouldShowGlobalError, shouldToastLiveError, toastTitle, type ToastTone } from './toast-model';
-import { DISMISS_BATCH, dismissJournal, errorKey, foldErrorTurns, hiddenRunErrors, parseDismissJournal, errorSummary, groupErrors, savedErrorId, shouldAnnounce, stripErrorPrefix, type ErrorGroup, type RunHide, type ShownTurn } from './thread-errors';
+import { DISMISS_BATCH, dismissJournal, errorKey, errorText as errorRowText, foldErrorTurns, hiddenRunErrors, parseDismissJournal, errorSummary, groupErrors, parseTurnFailure, savedErrorId, shouldAnnounce, stripErrorPrefix, turnFailureOfData, type ErrorGroup, type RunHide, type ShownTurn, type TurnFailure } from './thread-errors';
 
 /* Visual thesis: calm surfaces, system typography, yellow selection, and bamboo details.
  * Content: project navigation → conversation → contextual source review.
  * Interaction: quick drawer reveals, calm dialog entrances, coalesced text updates. */
 type WorkspaceView = 'conversation' | 'board' | 'github';
 /** `count`: how many identical error events this one row stands for; `dismissed`: hidden by Dismiss, Undo shows it again;
- * `savedIds`: the saved rows of those events (the event's `messageId`; an event never saved has none). */
-type LiveTool = { key: string; content: string | ToolActivity; statusOnly?: boolean; commentary?: boolean; count?: number; dismissed?: boolean; savedIds?: number[] };
+ * `savedIds`: the saved rows of those events (the event's `messageId`; an event never saved has none). A classified
+ * failure keeps its class and sign-in command (the saved row's envelope, providers/failure.rs) for its row's actions. */
+type LiveTool = { key: string; content: string | ToolActivity; statusOnly?: boolean; commentary?: boolean; count?: number; dismissed?: boolean; savedIds?: number[]; failure?: string; loginCommand?: string };
 type LiveAccountSwitch = Message & { eventSeen?: boolean };
 type Stream = { body: TailText; thought: TailText; readonly text: string; readonly thinking?: string; retainedMessageKey?: string; tools: LiveTool[]; accountSwitches: LiveAccountSwitch[]; status: string; approvals: Map<string, string>; inputs: Map<string, AgentInput>; revision: number; lastPromptAt?: number; lastResponseAt: number | null; startedAt: number; turnKey: string; omittedActivity: boolean; contextUsage?: ContextUsage; pendingChanges?: TurnChanges; earlier?: LiveEarlier };
 /** The exchange a lead's wake run continues, drawn inside its live card (renderTranscript). */
@@ -464,6 +469,7 @@ async function showArchitectSetup(anchor: HTMLElement): Promise<void> {
   if (pendingMenuOpen?.anchor === anchor) { cancelPendingMenu(); return; }
   if (architectSetupCleanup) { architectSetupCleanup(); return; }
   const task = session(); if (!task || taskBusyConfiguring(task.id)) return;
+  if (pandaOsInstallLocked(task.id)) { notifyError(PANDAOS_INSTALL_TEAM_LOCKED); return; }
   if (task.remoteDevice) { notify(mirrorTeamNote(task)); return; }
   closeMenus();
   const request = ++architectSetupRequest;
@@ -496,7 +502,7 @@ async function showArchitectSetup(anchor: HTMLElement): Promise<void> {
         if (task.id !== state.sessionId || deletedSessions.has(task.id) || taskBusyConfiguring(task.id)) throw new Error('Select this task again to change its team.');
         configuringSessions.add(task.id);
         try {
-          const saved = await call<TeamSnapshot | null>('architect_configure', { sessionId: task.id, config, architect, profileId });
+          const saved = await configureTaskTeam(task.id, config, architect, profileId);
           if (config) provisionalTasks.delete(task.id);
           // Completion may already have applied the pending setup before this IPC
           // reply arrives. Honor the newer event instead of restoring stale state.
@@ -535,20 +541,49 @@ function teamState(s: Session): { id: string; label: string } {
 const teamButtonHtml = (s: Session) => `${teamToggles.has(s.id) ? '<span class="support-spinner" aria-hidden="true"></span>' : icon('team')}<span class="sr-only">${escape(teamState(s).label)}</span>${icon('down')}`;
 /** The Team button's tooltip leads with its state, since the button is only an icon. */
 const teamName = (s: Session) => teams.get(s.id) ? `${teamState(s).label}: on` : 'Team: off';
-const teamTip = (s: Session) => `${teamName(s)}. ${TEAM_TIP}`;
+const teamTip = (s: Session) => pandaOsInstallLocked(s.id) ? PANDAOS_INSTALL_TEAM_LOCKED : `${teamName(s)}. ${TEAM_TIP}`;
 /** A tray icon's one tip, state first; the description also reaches assistive tech. */
 const modeTip = (mode: ApprovalMode) => `${mode.label}: ${mode.description}`;
 /** The mode button's name says what it is; its visible (sr-only) label stays the mode alone. */
 const modeName = (mode: ApprovalMode) => `Mode: ${mode.label}`;
+const pandaOsInstallLocks = new Set<string>();
+const pandaOsLockKey = (id: string) => `pandacode.pandaosInstallLock.${id}`;
+function rememberPandaOsInstallLock(id: string): void {
+  pandaOsInstallLocks.add(id);
+  try { localStorage.setItem(pandaOsLockKey(id), '1'); } catch { /* This window still knows the lock. */ }
+}
+function pandaOsInstallLocked(id: string): boolean {
+  if (pandaOsInstallLocks.has(id)) return true;
+  try { return localStorage.getItem(pandaOsLockKey(id)) === '1'; } catch { return false; }
+}
+function requirePandaOsTeamAllowed(id: string): void {
+  if (pandaOsInstallLocked(id)) throw new Error(PANDAOS_INSTALL_TEAM_LOCKED);
+}
+async function configureTaskTeam(sessionId: string, config: TeamConfig | null, architect: TeamProfile['setup']['architect'] | null = null, profileId: string | null = null): Promise<TeamSnapshot | null> {
+  requirePandaOsTeamAllowed(sessionId);
+  try { return await call<TeamSnapshot | null>('architect_configure', { sessionId, config, architect, profileId }); }
+  catch (error) {
+    if (errorText(error) === PANDAOS_INSTALL_TEAM_LOCKED) {
+      rememberPandaOsInstallLock(sessionId);
+      if (sessionId === state.sessionId) { syncTeamButton(); refreshModelLabels(); }
+    }
+    throw error;
+  }
+}
+function composerApprovalMode(s: Session): ApprovalMode {
+  return pandaOsInstallLocked(s.id)
+    ? { id: 'ask', label: 'Ask first (locked)', description: PANDAOS_INSTALL_MODE_LOCKED, icon: 'lock' }
+    : approvalMode(s.provider, s.mode);
+}
 const modeFaceHtml = (mode: ApprovalMode) => `${icon(mode.icon)}<span class="sr-only">${escape(mode.label)}</span>${icon('down')}`;
 const trayStateChanged = () => { const id = state.sessionId; if (id) syncTrayState(id, teams.has(id)); };
 /** Team always opens the menu. Classic team setup also adds a shortcut to the setup panel. */
 function teamButton(s: Session): string {
   if (s.remoteDevice) return '';
-  const on = Boolean(teams.get(s.id)), busy = teamToggles.has(s.id);
-  const menu = `<button type="button" id="team-trigger" class="composer-team-button" data-action="team-menu" aria-description="${escape(teamTip(s))}" data-tip="${escape(teamTip(s))}" aria-label="${escape(teamName(s))}" aria-haspopup="dialog" aria-expanded="false" aria-busy="${busy}" ${on ? 'data-on' : ''}>${teamButtonHtml(s)}</button>`;
+  const on = Boolean(teams.get(s.id)), busy = teamToggles.has(s.id), installLocked = pandaOsInstallLocked(s.id);
+  const menu = `<button type="button" id="team-trigger" class="composer-team-button" data-action="team-menu" aria-description="${escape(teamTip(s))}" data-tip="${escape(teamTip(s))}" aria-label="${escape(teamName(s))}" aria-haspopup="dialog" aria-expanded="false" aria-busy="${busy}" ${installLocked ? 'disabled' : ''} ${on ? 'data-on' : ''}>${teamButtonHtml(s)}</button>`;
   return menu + (classicTeamSetup()
-    ? `<button type="button" id="architect-setup-trigger" class="composer-team-button" data-action="architect-setup" aria-label="Architect & workers" aria-description="${on ? 'On' : 'Off'}" aria-pressed="${on}" aria-busy="${busy}" ${busy ? 'disabled' : ''} data-tip="Architect & workers: ${on ? 'on' : 'off'}">${icon('team')}<span class="sr-only">Team</span></button>`
+    ? `<button type="button" id="architect-setup-trigger" class="composer-team-button" data-action="architect-setup" aria-label="Architect & workers" aria-description="${installLocked ? PANDAOS_INSTALL_TEAM_LOCKED : on ? 'On' : 'Off'}" aria-pressed="${on}" aria-busy="${busy}" ${busy || installLocked ? 'disabled' : ''} data-tip="${installLocked ? PANDAOS_INSTALL_TEAM_LOCKED : `Architect & workers: ${on ? 'on' : 'off'}`}">${icon('team')}<span class="sr-only">Team</span></button>`
     : '');
 }
 /** Panda Router's global mode, cached for the Team button and menu; Settings announces every status it shows. */
@@ -565,11 +600,13 @@ const ROUTING_RETRY_MS = 3000;
 function syncTeamButton(): void {
   const s = session(); if (!s) return;
   const toggling = teamToggles.has(s.id), running = isRunning(s.id), team = teams.get(s.id);
-  const trigger = document.querySelector<HTMLElement>('#team-trigger');
+  const installLocked = pandaOsInstallLocked(s.id);
+  const trigger = document.querySelector<HTMLButtonElement>('#team-trigger');
   if (trigger) {
     const html = teamButtonHtml(s);
     if (trigger.innerHTML !== html) trigger.innerHTML = html;
     trigger.setAttribute('aria-label', teamName(s));
+    trigger.disabled = installLocked;
     trigger.toggleAttribute('data-on', Boolean(team));
     if (pendingMenuOpen?.anchor !== trigger) trigger.setAttribute('aria-busy', String(toggling));
     trigger.dataset.tip = teamTip(s); trigger.setAttribute('aria-description', teamTip(s));
@@ -577,11 +614,11 @@ function syncTeamButton(): void {
   const classic = document.querySelector<HTMLButtonElement>('#architect-setup-trigger');
   if (classic) {
     const on = Boolean(team);
-    classic.setAttribute('aria-description', on ? 'On' : 'Off');
+    classic.setAttribute('aria-description', installLocked ? PANDAOS_INSTALL_TEAM_LOCKED : on ? 'On' : 'Off');
     classic.setAttribute('aria-pressed', String(on));
     if (pendingMenuOpen?.anchor !== classic) classic.setAttribute('aria-busy', String(toggling));
-    classic.disabled = toggling;
-    classic.dataset.tip = `Architect & workers: ${on ? 'on' : 'off'}`;
+    classic.disabled = toggling || installLocked;
+    classic.dataset.tip = installLocked ? PANDAOS_INSTALL_TEAM_LOCKED : `Architect & workers: ${on ? 'on' : 'off'}`;
   }
   const send = document.querySelector<HTMLButtonElement>('#composer button[type="submit"].send-button');
   if (send) send.disabled = toggling;
@@ -642,6 +679,7 @@ async function showTeamMenu(anchor: HTMLElement): Promise<void> {
   if (pendingMenuOpen && liveAnchor(pendingMenuOpen.anchor) === anchor) { cancelPendingMenu(); return; }
   if (choiceMenuCleanup && choiceMenuAnchor === anchor) { closeChoiceMenu(); return; }
   const task = session(); if (!task || taskBusyConfiguring(task.id)) return;
+  if (pandaOsInstallLocked(task.id)) { notifyError(PANDAOS_INSTALL_TEAM_LOCKED); return; }
   if (task.remoteDevice) { notify(mirrorTeamNote(task)); return; }
   closeMenus();
   const generation = state.generation;
@@ -680,6 +718,7 @@ async function showTeamMenu(anchor: HTMLElement): Promise<void> {
     if (openSetup) { const trigger = liveAnchor(live); if (trigger) run(showArchitectSetup(trigger)); }
     if (turnedOn) { renderComposer(); renderHeader(); }
   }, onSelect: async id => {
+    requirePandaOsTeamAllowed(task.id);
     if (id === 'setup') { openSetup = true; return; }
     if (id === selected || id === 'named') return;
     const profile = profiles.find(item => `profile:${item.id}` === id);
@@ -715,6 +754,7 @@ const mirrorTeamNote = (task: Session) => `Teams for this task are set up on ${t
 /** Turns an automatic team on (replacing any other team) or the task's team off; false when nothing changed.
  * While it saves, the task is configuring: the Team button shows it, and sending and queue dispatch wait. */
 async function setTeam(task: Session, on: boolean, render = true): Promise<boolean> {
+  requirePandaOsTeamAllowed(task.id);
   if (taskBusyConfiguring(task.id)) return false;
   const wasRunning = isRunning(task.id);
   teamToggles.add(task.id);
@@ -755,7 +795,7 @@ async function setTeam(task: Session, on: boolean, render = true): Promise<boole
       config = await autoTeamConfig();
     }
     if (task.id !== state.sessionId || deletedSessions.has(task.id) || (!wasRunning && isRunning(task.id))) return false;
-    const saved = await call<TeamSnapshot | null>('architect_configure', { sessionId: task.id, config, architect: null, profileId: null });
+    const saved = await configureTaskTeam(task.id, config);
     onArchitect(saved ?? { sessionId: task.id, removed: true });
     await reloadSessions();
     teamToggles.delete(task.id); configuringSessions.delete(task.id); locked = false;
@@ -775,6 +815,13 @@ const ACTIVITY_WINDOW = 24 * 60 * 60 * 1000;
 /** Sort arrows for the sidebar's sort and view menu. */
 const SORT_ICON = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v16m-3-3 3 3 3-3M17 20V4m-3 3 3-3 3 3"/></svg>';
 restoreSolidSurfaces();
+// The app menu's Solid Surfaces checkbox: the way back when the page cannot be read (#556). Not a web client's
+// choice, which follows its own Settings.
+if (!webMode) void subscribe('app-menu://solid-surfaces', ({ enabled }) => setSolidSurfacesEnabled(enabled === true))
+  .catch(error => console.warn('Could not listen for the Solid Surfaces menu:', error));
+/** A CPU-rasterized WebGL (#522): solid glass from the first paint and no sky. The browser preview checks only with
+ * `?gpu=probe`, since headless Chromium on Linux renders with SwiftShader. */
+const softwareRenderer = (!preview || new URLSearchParams(location.search).get('gpu') === 'probe') && markSoftwareRenderer();
 const $app = document.querySelector<HTMLDivElement>('#app')!;
 $app.innerHTML = `<div class="workspace" data-tauri-drag-region>
   <aside id="workspace-sidebar" class="sidebar" aria-label="Projects and tasks">
@@ -873,10 +920,16 @@ const github = createGithub({
   upsert: saved => { upsertSession(saved); pullView.forget(saved.id); },
   changed: () => { renderNavigation(); renderHeader(); },
   showPull: task => openPullRequest(task.id),
+  pullMerged: (task, link, prevState) => { run(maybeAutoSettle(task.id, link, prevState, link.state)); },
 });
 /* Per-thread token saving: packs ride along with messages as folded guidance. */
 const tokenSaver = createTokenSaver({
   call, notify, notifyError,
+  // pxpipe's eligibility (the saved switch plus the model's support) is decided in the saver.
+  sessionModel: sessionId => {
+    const s = state.sessions.find(item => item.id === sessionId);
+    return s ? { provider: s.provider, model: s.model } : null;
+  },
   contextUsage: sessionId => {
     const s = session();
     return s && s.id === sessionId ? state.streams.get(s.id)?.contextUsage ?? s.contextUsage ?? null : null;
@@ -1005,7 +1058,12 @@ const pullView = createPullView({
     renderNavigation(); renderHeader(); renderInspector();
     notify(`Pull request #${task.pullRequest?.number ?? ''} unlinked`);
   },
-  merged: saved => { upsertSession(saved); renderNavigation(); renderHeader(); },
+  merged: saved => {
+    // The merge just completed inside PandaCode; the previous link state is the one on the board now.
+    const prevState = state.sessions.find(s => s.id === saved.id)?.pullRequest?.state ?? null;
+    upsertSession(saved); renderNavigation(); renderHeader();
+    if (saved.pullRequest) run(maybeAutoSettle(saved.id, saved.pullRequest, prevState, saved.pullRequest.state));
+  },
   notify, notifyError,
 });
 function upsertSession(saved: Session): void { const index = state.sessions.findIndex(s => s.id === saved.id); if (index < 0) state.sessions.unshift(saved); else state.sessions[index] = saved; state.drafts.reclaim(saved.id); }
@@ -1258,6 +1316,20 @@ async function openHarnessConsole(task: Session, command?: string): Promise<void
   if (task.id !== state.sessionId) return;
   terminalPanel.select(workspaceContext(task), project()?.name ?? task.title);
   await terminalPanel.add({ provider: task.provider, command });
+}
+/** Sign in beside Retry (a failed turn's Sign in): opens this task's terminal and runs the harness's login
+ * command in it — a shell command (`muse login`), not a harness-console slash command, so it goes to a plain
+ * terminal in the task's project, not to `openHarnessConsole`. The command comes from the native allowlist
+ * (providers/failure.rs `login_command`) and is passed on as it is. */
+async function signInHarness(sessionId: string, command: string): Promise<void> {
+  if (!command) return;
+  const task = state.sessions.find(item => item.id === sessionId);
+  if (!task) return;
+  if (task.remoteDevice) throw new Error('Resume this task from the computer that runs it.');
+  if (isRunning(task.id)) throw new Error('Stop this task before signing in.');
+  terminalPanel.select(workspaceContext(task), project()?.name ?? task.title);
+  await terminalPanel.runCommand(command);
+  notify(`Signing in: ${command}`);
 }
 async function instruction(task: Session, text: string): Promise<void> {
   if (task.id !== state.sessionId) return;
@@ -1698,7 +1770,7 @@ $('#transcript').before(jevActivity.host);
 mountAgents($('#agents-toggle') as HTMLButtonElement, $('#agents-flyout'), () => architectView ? [architectView, subagents, lineageSource] : [subagents, lineageSource]);
 // The thread is a window: the wallpaper (when the Wallpapers switch is on) or the sky shows inside the main pane.
 const wallpapers = mountWallpapers($('.workspace'), $('.main-pane'));
-const showSky = () => !solidSurfacesEnabled() && !wallpapers.preferences.enabled;
+const showSky = () => !softwareRenderer && !solidSurfacesEnabled() && !wallpapers.preferences.enabled;
 const sky = mountSky($('.main-pane'), $('.workspace'), {
   wanted: showSky,
   fixedMinutes: preview ? parseSkyTime(new URLSearchParams(location.search).get('sky')) : null,
@@ -1928,7 +2000,7 @@ function finishLiveMessage(current: Stream, sessionId: string): void {
   current.tools.push({ key: current.retainedMessageKey, content: current.text.length > 16384 ? current.text.slice(0, 16384) + '\n[Activity preview truncated]' : current.text, commentary: true });
   trimLiveActivity(current, sessionId); current.revision++;
 }
- function shortProvider(id: ProviderId): string { return ({ claude: 'Claude', codex: 'Codex', kimi: 'Kimi', opencode: 'OpenCode', glm: 'GLM', antigravity: 'Antigravity', grok: 'Grok', mimo: 'MiMo', alibaba: 'Alibaba', pi: 'Pi', deepseek: 'DeepSeek', commandcode: 'Command Code', cline: 'Cline', kilo: 'Kilo', omp: 'omp', 'github-copilot': 'GitHub Copilot CLI', muse: 'Muse Code', devin: 'Devin', zcode: 'ZCode', hermes: 'Hermes', cursor: 'Cursor' })[id]; }
+ function shortProvider(id: ProviderId): string { return ({ claude: 'Claude', codex: 'Codex', kimi: 'Kimi', opencode: 'OpenCode', glm: 'GLM', antigravity: 'Antigravity', grok: 'Grok', mimo: 'MiMo', alibaba: 'Alibaba', pi: 'Pi', deepseek: 'DeepSeek', commandcode: 'Command Code', cline: 'Cline', kilo: 'Kilo', goose: 'Goose', qwen: 'Qwen Code', letta: 'Letta Code', fx: 'fx', omp: 'omp', 'github-copilot': 'GitHub Copilot CLI', muse: 'Muse Code', devin: 'Devin', zcode: 'ZCode', hermes: 'Hermes', cursor: 'Cursor', vibe: 'Vibe' })[id]; }
 function selectedModel(s: Session): ProviderModel { return provider(s.provider)?.models.find(model => model.id === (s.model || 'default')) ?? fallbackModel(s.provider, s.model); }
 function modelLabel(s?: Session, withEffort = true): string {
   if (!s) return 'Default model';
@@ -1987,8 +2059,8 @@ function refreshModelLabels(): void {
   const logo = modelTrigger?.querySelector<HTMLElement>('[data-logo]'), nextLogo = triggerLogo(s);
   if (logo && logo.dataset.logo !== /data-logo="([^"]*)"/.exec(nextLogo)?.[1]) logo.outerHTML = nextLogo;
   const modeTrigger = document.querySelector<HTMLElement>('#mode-picker-trigger');
-  const mode = approvalMode(s.provider, s.mode);
-  if (modeTrigger && modeTrigger.dataset.mode !== mode.id) {
+  const mode = composerApprovalMode(s);
+  if (modeTrigger && modeTrigger.dataset.tip !== modeTip(mode)) {
     modeTrigger.dataset.mode = mode.id; modeTrigger.dataset.tip = modeTip(mode); modeTrigger.setAttribute('aria-label', modeName(mode)); modeTrigger.setAttribute('aria-description', mode.description);
     modeTrigger.innerHTML = modeFaceHtml(mode);
     trayStateChanged();
@@ -2763,7 +2835,8 @@ function markupEnv(sessionId: string, chatRows: boolean, thread = shownThread())
   const task = state.sessions.find(item => item.id === sessionId);
   // A later handoff names the harness of every reply before it (historicalProvider).
   // Whether the thread is the open one: only its changes cards act (changesRow, changesFoot); a tile of it does not.
-  return JSON.stringify([sessionId, sessionId === state.sessionId, chatRows, thread.provider, task?.remoteDevice?.id ?? '', chatRows && Boolean(teams.get(sessionId)), activityExpanded(), state.view === 'board', projectRunner.available(), lastHandoff(thread.messages), state.providers.length, schedulesVersion(), ...turnInputs.inputs()]);
+  // Which error row (if any) offers Retry (errorRowHtml): a new prompt or a started run redraws the rows that carried it.
+  return JSON.stringify([sessionId, sessionId === state.sessionId, chatRows, thread.provider, task?.remoteDevice?.id ?? '', chatRows && Boolean(teams.get(sessionId)), activityExpanded(), state.view === 'board', projectRunner.available(), lastHandoff(thread.messages), state.providers.length, schedulesVersion(), retryTargetId(sessionId) ?? '', ...turnInputs.inputs()]);
 }
 /** A saved turn's markup, from turnMarkup when it still holds: the open thread's, or a tile's with its `thread`. */
 function savedTurnHtml(turn: CardTurn, sessionId: string, chatRows: boolean, env: string, thread?: Thread): string {
@@ -3457,7 +3530,7 @@ function messageHtml(m: Message, afterTrace = false, actions = true, thread = sh
     return renderToolActivity(tool ?? m.content, tool ? 'tool:' + tool.id : 'message:' + m.id);
   }
   if (m.role === 'status') return renderToolStatus(m.content);
-  if (m.role === 'error') return errorRowHtml({ key: errorKey(m.content), content: m.content, count: 1, ids: [m.id] }, 'message:' + m.id, m.sessionId);
+  if (m.role === 'error') return errorRowHtml({ key: errorKey(m.content), content: errorRowText(m.content), count: 1, ids: [m.id] }, 'message:' + m.id, m.sessionId);
   if (m.role === 'system') return accountSwitchHtml(m) ?? `<p class="message-note">${escape(m.content)}</p>`;
   const isUser = m.role === 'user';
   const author = historicalProvider(m, thread.messages, thread.provider);
@@ -3704,18 +3777,47 @@ function liveErrorOpen(group: ErrorGroup, sessionId: string, live: boolean): boo
   if (!saved) return false;
   return live || group.ids.some(id => typeof id === 'number' && (id < 0 || saved.has(id)));
 }
-function errorRowHtml(group: ErrorGroup, scope: string, sessionId: string, live = false): string {
+/** The saved error row a Retry on this session's rows stands for, when the thread ends in a failed turn
+ * `retry_last_turn` would run again (storage.rs `last_failed_turn` + `has_message_after`): the newest error
+ * row, live or saved, while no user row follows it. Undefined — no buttons: an older turn's errors, a thread
+ * that moved on, a run still up, a team's lead (its architect retries) or a mirror (its computer does). */
+function retryTargetId(sessionId: string): number | undefined {
+  if (sessionId !== state.sessionId) return undefined;
+  const task = state.sessions.find(item => item.id === sessionId);
+  // A team snapshot (loaded or null) marks a thread as a lead's: its retries belong to the architect,
+  // the way send_target refuses them natively. Undefined just means it has not been looked up yet.
+  if (!task || task.remoteDevice || teams.get(sessionId) || isRunning(sessionId) || finishingStreams.has(sessionId)) return undefined;
+  let newest: number | undefined;
+  const bump = (id: number | string): void => { if (typeof id === 'number' && id > 0 && (newest === undefined || id > newest)) newest = id; };
+  for (const message of threadMessages(sessionId) ?? []) if (message.role === 'error') { bump(message.id); for (const saved of (message as CountedMessage).savedIds ?? []) bump(saved); }
+  const stream = state.streams.get(sessionId) ?? finishingStreams.get(sessionId)?.stream;
+  for (const tool of stream?.tools ?? []) if (isLiveError(tool) && !tool.dismissed) for (const saved of tool.savedIds ?? []) bump(saved);
+  const newestError = newest;
+  if (newestError === undefined) return undefined;
+  if ((threadMessages(sessionId) ?? []).some(message => message.role === 'user' && message.id > newestError)) return undefined;
+  return newestError;
+}
+/** Whether a row shows Retry beside Sign in (retryTargetId): its own ids must hold that row. */
+const showsRetry = (group: ErrorGroup, sessionId: string): boolean => { const target = retryTargetId(sessionId); return target !== undefined && group.ids.includes(target); };
+function errorRowHtml(group: ErrorGroup, scope: string, sessionId: string, live = false, failure?: TurnFailure): string {
   const { summary, detail } = errorSummary(group.content);
+  // The classified failure this row stands for: given for a live row's entry, else its saved envelope.
+  const turnFailure = failure ?? parseTurnFailure(group.content);
   // Unique per session, scope and row; the By the way panel prefixes its copies (scopeErrorIds), tiles drop ids.
   const baseId = `err-${[sessionId, scope, String(group.ids[0])].join('-').replace(/[^\w-]/g, '_')}`, detailId = `${baseId}-detail`;
   const open = detail !== null && (openErrors.has(`${scope}|${group.key}`) || liveErrorOpen(group, sessionId, live));
   const count = group.count > 1 ? `<span class="error-row-count"><span aria-hidden="true">×${group.count}</span><span class="sr-only">Repeated ${group.count} times</span></span>` : '';
+  // Retry on the thread's last failed turn; Sign in beside it when the failure is a login with a known command
+  // (failure.rs login_command, passed through as-is). Older turns' rows, tiles and btw copies get neither.
+  const retriable = showsRetry(group, sessionId);
+  const retry = retriable ? `<button type="button" class="secondary-button error-row-action" data-action="retry-last-turn" data-session="${escape(sessionId)}" aria-label="Retry the failed turn" aria-describedby="${baseId}-summary">Retry</button>` : '';
+  const signIn = retriable && turnFailure?.loginCommand ? `<button type="button" class="secondary-button error-row-action" data-action="sign-in-harness" data-session="${escape(sessionId)}" data-login-command="${escape(turnFailure.loginCommand)}" aria-label="Sign in to fix this error" aria-describedby="${baseId}-summary">Sign in</button>` : '';
   const toggle = detail === null ? '' : `<button type="button" class="error-row-button error-row-toggle" data-action="toggle-error" aria-label="Error details" aria-describedby="${baseId}-summary" aria-expanded="${open}" aria-controls="${detailId}">${icon('chevron')}</button>`;
   const dismiss = `<button type="button" class="error-row-button error-row-dismiss" data-action="dismiss-error" aria-label="Dismiss error" aria-describedby="${baseId}-summary">${icon('close')}</button>`;
   // Focusable so the keyboard can scroll a long detail (WKWebView does not scroll an unfocusable overflow box); a named
   // region, so a screen reader reads its text after the summary that names it.
   const body = detail === null ? '' : `<pre class="error-row-detail" id="${detailId}" role="region" aria-labelledby="${baseId}-summary" tabindex="0"${open ? '' : ' hidden'}>${escape(detail)}</pre>`;
-  return `<div class="message-error error-row" data-error-key="${escape(group.key)}" data-error-scope="${escape(scope)}" data-error-ids="${escape(group.ids.join(' '))}" data-error-count="${group.count}" data-session="${escape(sessionId)}"${live ? ' data-live' : ''}><div class="error-row-head"><span class="error-row-icon" data-state-tone="danger" aria-hidden="true">${icon('alert')}</span><span class="error-row-summary" id="${baseId}-summary">${escape(summary)}</span>${count}${toggle}${dismiss}</div>${body}</div>`;
+  return `<div class="message-error error-row" data-error-key="${escape(group.key)}" data-error-scope="${escape(scope)}" data-error-ids="${escape(group.ids.join(' '))}" data-error-count="${group.count}" data-session="${escape(sessionId)}"${live ? ' data-live' : ''}><div class="error-row-head"><span class="error-row-icon" data-state-tone="danger" aria-hidden="true">${icon('alert')}</span><span class="error-row-summary" id="${baseId}-summary">${escape(summary)}</span>${count}${signIn}${retry}${toggle}${dismiss}</div>${body}</div>`;
 }
 /** The By the way panel can show the open thread too: its error rows get their own ids (and references to them). */
 function scopeErrorIds(root: HTMLElement): void {
@@ -3730,8 +3832,11 @@ function savedErrorsHtml(errors: Message[], scope: string, sessionId: string, ex
   if (!errors.length) return '';
   // A transient row (materializeTurn) stands in for saved rows too: dismissing it deletes those.
   const savedOf = new Map(errors.map(error => [error.id, (error as CountedMessage).savedIds ?? []]));
+  // Each row's classified failure, if its content is an envelope: the group's actions read the first one found.
+  const envelopes = new Map(errors.map(error => [error.id, parseTurnFailure(error.content)]));
+  const failureOf = (group: ErrorGroup): TurnFailure | undefined => group.ids.map(id => envelopes.get(id as number)).find(Boolean);
   const groups = groupErrors(errors).map(group => ({ ...group, ids: [...group.ids, ...group.ids.flatMap(id => savedOf.get(id as number) ?? [])] }));
-  return `<div class="thread-errors${extraClass ? ' ' + extraClass : ''}">${groups.map(group => errorRowHtml(group, scope, sessionId)).join('')}${dismissAllHtml(groups.length)}</div>`;
+  return `<div class="thread-errors${extraClass ? ' ' + extraClass : ''}">${groups.map(group => errorRowHtml(group, scope, sessionId, false, failureOf(group))).join('')}${dismissAllHtml(groups.length)}</div>`;
 }
 /** A live error row keeps at most the last this many characters (the tool path bounds its text the same way). */
 const LIVE_ERROR_CHARS = 8192;
@@ -3742,7 +3847,8 @@ function paintLiveErrors(container: HTMLElement, current: Stream, sessionId: str
   const tools = current.tools.filter(tool => isLiveError(tool) && !tool.dismissed);
   // The stream key first (it names the row), then the saved rows its events became.
   const groups = tools.map(tool => ({ key: errorKey(tool.content as string), content: stripErrorPrefix(tool.content as string), count: tool.count ?? 1, ids: [tool.key, ...(tool.savedIds ?? [])] }));
-  const html = groups.map(group => errorRowHtml(group, 'live:' + current.turnKey, sessionId, true)).join('') + dismissAllHtml(groups.length);
+  const failures = new Map(tools.map(tool => [tool.key, tool.failure || tool.loginCommand ? { text: '', failure: tool.failure, loginCommand: tool.loginCommand } as TurnFailure : undefined]));
+  const html = groups.map(group => errorRowHtml(group, 'live:' + current.turnKey, sessionId, true, failures.get(String(group.ids[0])))).join('') + dismissAllHtml(groups.length);
   paintRetryRow(container, sessionId, loadError);
   if (liveErrorHtml.get(container) === html) return;
   const focused = container.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
@@ -3778,13 +3884,13 @@ function refocusError(root: ParentNode, key: string | undefined, action: string,
  * merges back, mergeLiveErrors). Its toast
  * shows once per `shouldAnnounce` window, and only when the row is not already in front of the reader
  * (shouldToastLiveError). */
-function addLiveError(current: Stream, sessionId: string, text: string, savedId?: number): void {
+function addLiveError(current: Stream, sessionId: string, text: string, savedId?: number, failure?: TurnFailure): void {
   // Bounded like a tool row's text (the saved row keeps the backend's own bound); identity is savedId, never the text.
   const content = 'Error: ' + (text.length > LIVE_ERROR_CHARS ? text.slice(-LIVE_ERROR_CHARS) : text), key = errorKey(content);
   const saved = savedId === undefined ? [] : [savedId];
   const same = current.tools.find(tool => isLiveError(tool) && !tool.dismissed && errorKey(tool.content as string) === key);
   if (same) current.tools = current.tools.map(tool => tool === same ? { ...tool, count: (tool.count ?? 1) + 1, savedIds: [...(tool.savedIds ?? []), ...saved] } : tool);
-  else { current.tools.push({ key: 'error:' + transientId--, content, statusOnly: true, savedIds: saved }); trimLiveActivity(current, sessionId); }
+  else { current.tools.push({ key: 'error:' + transientId--, content, statusOnly: true, savedIds: saved, ...(failure?.failure ? { failure: failure.failure } : {}), ...(failure?.loginCommand ? { loginCommand: failure.loginCommand } : {}) }); trimLiveActivity(current, sessionId); }
   // A disclosure opened on this row stays open on the saved row this event became.
   const open = openLiveErrors.get(`${sessionId}|${key}`);
   if (open && savedId !== undefined) openLiveErrors.set(`${sessionId}|${key}`, new Set([...open, savedId]));
@@ -4663,7 +4769,7 @@ function modelTriggerHtml(s: Session, locked: boolean, main = false): string {
   return `<button type="button" ${main ? 'id="model-picker-trigger" ' : ''}class="model-picker" data-action="model" aria-label="${escape(`Model: ${modelLabel(s)}`)}" aria-description="${escape(['Choose harness and model', teamLabel].filter(Boolean).join('. '))}" aria-haspopup="dialog" aria-expanded="false" data-tip="${escape(modelTitle(s))}" ${locked ? 'disabled' : ''}>${triggerLogo(s)}<span class="model-detail"${main ? ' data-model-label' : ''}>${escape(modelLabel(s, false))}</span><span class="model-effort-pill" ${effort ? '' : 'hidden'}>${GAUGE_ICON}<span class="model-effort"${main ? ' data-effort-label' : ''} ${effort ? '' : 'hidden'}>${escape(effort)}</span></span><span class="team-model-count"${main ? ' data-team-model-label' : ''} ${teamLabel ? '' : 'hidden'}>${teamLabel}</span>${icon('down')}</button>`;
 }
 function modeTriggerHtml(s: Session, disabled: boolean, main = false): string {
-  const behavior = approvalMode(s.provider, s.mode);
+  const behavior = composerApprovalMode(s);
   return `<button type="button" ${main ? 'id="mode-picker-trigger" ' : ''}class="mode-picker" data-action="mode" data-mode="${behavior.id}" aria-label="${escape(modeName(behavior))}" data-tip="${escape(modeTip(behavior))}" aria-description="${escape(behavior.description)}" aria-haspopup="dialog" aria-expanded="false" ${disabled ? 'disabled' : ''}>${modeFaceHtml(behavior)}</button>`;
 }
 function renderBrowserAttachments(): void {
@@ -4960,6 +5066,37 @@ async function changeTaskStage(s: Session, stage: TaskStage, offer = true): Prom
     const index = state.sessions.findIndex(task => task.id === s.id); if (index >= 0) state.sessions[index] = changed;
     if (s.id === state.sessionId) renderComposer();
   } finally { configuringSessions.delete(s.id); renderNavigation(); renderBoardView(); }
+}
+/** A linked pull request turned merged (a refresh saw it, or a merge completed in-app): settle the task
+ *  when auto-settle asks for it. Everything here is reactive and silent — no dialog, no error toast,
+ *  no retry; a refusal (running agent, active architect team) just leaves the task as it was. */
+async function maybeAutoSettle(id: string, link: TaskLink, prevState: string | null, nextState: string): Promise<void> {
+  try {
+    const task = state.sessions.find(s => s.id === id);
+    if (!task) return;
+    if (!mergedTransition(prevState, nextState)) return;
+    if (!shouldAutoSettle({ enabled: autoSettleEnabled(), stage: taskStage(task), prevPullState: prevState, nextPullState: nextState })) return;
+    const before = taskStage(task);
+    // Settle first: the offer is suppressed, so no dialog can come from this automatic path, and the
+    // Rust guards (running agent, active team) may still refuse. A refused settle keeps the worktree.
+    await changeTaskStage(task, 'completed', false);
+    const settled = state.sessions.find(s => s.id === id);
+    if (!settled || before === 'completed' || taskStage(settled) !== 'completed') return;
+    // Second opt-in: remove the worktree only once settled, and only when it is clean, merged and published.
+    let removed = false;
+    if (autoSettleRemoveEnabled() && settled.worktreePath) {
+      const status = await call<WorktreeStatus | null>('worktree_status', { sessionId: id }).catch(() => null);
+      const current = state.sessions.find(s => s.id === id);
+      if (status && current && taskStage(current) === 'completed' && shouldRemoveWorktree({ removeEnabled: true, exists: status.exists, clean: status.clean, merged: status.merged, hasUpstream: status.hasUpstream, ahead: status.ahead })) {
+        try { const removal = await call<WorktreeRemoval>('remove_worktree', { sessionId: id, deleteBranch: true }); removed = removal.removed; } catch { /* The checkout stays; the task is still settled. */ }
+      }
+    }
+    notify(`#${link.number} merged — task settled${removed ? ' · worktree removed' : ''}`, () => {
+      // Undo restores the stage only.
+      const again = state.sessions.find(s => s.id === id); if (!again) return;
+      run(changeTaskStage(again, before).catch(() => undefined));
+    });
+  } catch { /* An automatic settle never nags. */ }
 }
 let fullTaskDescription: { id: string; value: string } | undefined;
 let sessionsReload = 0;
@@ -6430,7 +6567,7 @@ async function sendDraft(): Promise<void> {
   }
   // "Turn on for new threads": a local first send starts the team and Council before it goes. The guard holds a second
   // Enter meanwhile; a failure is shown, and the message still goes.
-  if (!s.remoteDevice && !state.messages.length && !bot) {
+  if (!s.remoteDevice && !state.messages.length && !bot && !pandaOsInstallLocked(s.id)) {
     councilFirstSends.add(s.id);
     try { const failed = await council.enableForNewThread(s.id); if (failed) notifyError(`Council did not turn on: ${failed}`); }
     finally { councilFirstSends.delete(s.id); }
@@ -7083,7 +7220,7 @@ function onAgent(event: AgentEvent): void {
     updateStreamStatus(current, event.text);
     if (event.text === 'Stopping agent') clearAgentInputs(current);
   }
-  if (event.kind === 'error') { if (runEndings.get(event.sessionId) !== 'limited') runEndings.set(event.sessionId, 'failed'); addLiveError(current, event.sessionId, event.text, savedErrorId(event.data)); }
+  if (event.kind === 'error') { if (runEndings.get(event.sessionId) !== 'limited') runEndings.set(event.sessionId, 'failed'); addLiveError(current, event.sessionId, event.text, savedErrorId(event.data), turnFailureOfData(event.data)); }
   if (event.kind === 'approval' && event.requestId) { current.approvals.set(event.requestId, event.text); current.revision++; updateStreamStatus(current, 'Waiting for approval'); if (event.sessionId !== state.sessionId) notify(`${(s?.title ?? 'Task').replace(/ · You$/, '')} needs approval`, undefined, { important: true }); notifyEvent('approval', event.sessionId, (s?.title ?? 'Task').replace(/ · You$/, ''), event.requestId); }
   if (event.kind === 'approval_cancelled' && event.requestId && current.approvals.delete(event.requestId)) {
     current.revision++; if (!current.approvals.size && current.status === 'Waiting for approval') updateStreamStatus(current, 'Continuing task');
@@ -7432,6 +7569,15 @@ async function showInspectorViews(anchor: HTMLElement): Promise<void> {
 /** One Changes view lives while the Changes tab shows the same checkout, so folds, scroll and loaded diffs survive refreshes. */
 let changesView: ChangesView | undefined, changesViewKey = '';
 function disposeChangesView(): void { changesView?.dispose(); changesView = undefined; changesViewKey = ''; }
+/** The agent that writes commit messages: the saved one, else the default agent when
+ *  it can, else the first installed agent that can. */
+function commitMessageChoice(): { provider: ProviderId; model: string } {
+  const saved = readChoice();
+  if (saved) return { provider: saved.provider, model: saved.model || rememberedModel(saved.provider) };
+  if (supportsCommitMessages(state.defaultProvider)) return { provider: state.defaultProvider, model: rememberedModel(state.defaultProvider) };
+  const installed = COMMIT_PROVIDERS.find(id => provider(id)?.installed);
+  return { provider: installed ?? COMMIT_PROVIDERS[0], model: rememberedModel(installed ?? COMMIT_PROVIDERS[0]) };
+}
 function showChangesView(target: HTMLElement, key: string): void {
   if (!changesView || changesViewKey !== key || !target.querySelector(':scope>.changes-view')) {
     disposeChangesView();
@@ -7442,10 +7588,19 @@ function showChangesView(target: HTMLElement, key: string): void {
       loadDiff: (path, staged) => call<string>('git_diff', { ...context, path, staged }),
       stage: (paths, staged) => stage(paths, staged),
       commit: async message => { const result = await call<string>('git_commit', { ...context, message }); await refreshInspector(); notify(result || 'Changes committed'); },
+      generate: () => {
+        const choice = commitMessageChoice();
+        return call<string>('commit_message_generate', { ...context, provider: choice.provider, model: choice.model, staged: !includeUnstaged() });
+      },
       openFile: path => { state.inspectorTab = 'files'; run(openFile(path, 'file')); },
       refresh: () => run(refreshInspector()),
       notify, notifyError,
-      choose: (anchor, title, items, onSelect) => void showChoices(anchor, { title, width: 260, actions: !items.some(item => item.selected !== undefined), items, onSelect: id => { closeChoiceMenu(); onSelect(id); } }),
+      choose: (anchor, title, items, onSelect, live) => void showChoices(anchor, { title, width: 260, actions: !items.some(item => item.selected !== undefined), items, keepOpen: live?.keepOpen, onOpen: live?.onOpen, afterClose: live?.onClose, onSelect: id => { if (!live?.keepOpen?.(id)) closeChoiceMenu(); onSelect(id); } }),
+      compare: {
+        branches: () => call<BranchList>('git_branches', context),
+        files: (base, commit) => call<GitCompare>('git_compare', { ...context, base, commit }),
+        diff: (base, commit, path) => call<string>('git_compare_diff', { ...context, base, commit, path }),
+      },
       worktree: () => worktrees.openDialog(newTaskView() ? 'attach' : 'new'),
     });
     changesViewKey = key;
@@ -7794,7 +7949,7 @@ function saveTeamProfile(task: Session, profile: TeamProfile, canChange: () => b
     if (!available()) throw new Error('Select this task again to change its team.');
     configuringSessions.add(task.id);
     try {
-      const saved = await call<TeamSnapshot | null>('architect_configure', { sessionId: task.id, config: profile.setup.config, architect: profile.setup.architect, profileId: profile.id });
+      const saved = await configureTaskTeam(task.id, profile.setup.config, profile.setup.architect, profile.id);
       provisionalTasks.delete(task.id);
       onArchitect(saved ?? { sessionId: task.id, removed: true });
       await reloadSessions();
@@ -7830,7 +7985,7 @@ async function showModel(anchor: HTMLElement, target = session()): Promise<void>
   anchor = live;
   const device = inPanel ? undefined : composerDevice();
   // A side thread not created yet has no team to configure.
-  const named = library && !device && !isBtwDraft(selected) ? namedTeams(library) : [];
+  const named = library && !device && !isBtwDraft(selected) && !pandaOsInstallLocked(selected.id) ? namedTeams(library) : [];
   const savedSelection = () => state.sessions.find(task => task.id === selected.id) ?? selected;
   modelPickerCleanup = openModelPicker({
     teams: named.map(profile => ({ id: profile.id, name: profile.name, detail: pickerTeamDetail(profile), provider: profile.setup.architect.provider, roster: [profile.setup.architect.provider, ...profile.setup.config.workers.map(worker => worker.provider)], selected: isTeam(teams.get(selected.id)?.config, profile) })),
@@ -7891,13 +8046,13 @@ async function showModel(anchor: HTMLElement, target = session()): Promise<void>
       try {
         // A plain model leaves a named team.
         if (teams.get(selected.id)?.config.rosterOnly) {
-          await call<TeamSnapshot | null>('architect_configure', { sessionId: selected.id, config: null, architect: null, profileId: null });
+          await configureTaskTeam(selected.id, null);
           onArchitect({ sessionId: selected.id, removed: true });
         }
         // An automatic team keeps its limits but learns about newly installed models.
         const auto = teams.get(selected.id)?.config;
         if (auto?.auto && !auto.rosterOnly) {
-          const saved = await call<TeamSnapshot | null>('architect_configure', { sessionId: selected.id, config: await autoTeamConfig(auto), architect: null, profileId: null });
+          const saved = await configureTaskTeam(selected.id, await autoTeamConfig(auto));
           onArchitect(saved ?? { sessionId: selected.id, removed: true });
         }
         const updated = await call<Session>('configure_session', { sessionId: selected.id, provider: providerId, model });
@@ -8138,8 +8293,10 @@ async function showMode(anchor: HTMLElement, target = session()): Promise<void> 
   const s = target; if (!s || isRunning(s.id) || taskBusyConfiguring(s.id)) return;
   const generation = state.generation, inPanel = s.id !== state.sessionId;
   const current = () => inPanel ? (btwSideTask() ?? btwDraftTask())?.id === s.id : s.id === state.sessionId;
-  const modes = approvalModes(s.provider, s.mode);
+  const locked = pandaOsInstallLocked(s.id);
+  const modes = locked ? [composerApprovalMode(s)] : approvalModes(s.provider, s.mode);
   await showChoices(anchor, { title: 'Permissions', width: 320, items: modes.map(mode => ({ ...mode, leading: toned(icon(mode.icon), MODE_TONES[mode.id]), selected: s.mode === mode.id })), onSelect: async id => {
+    if (locked) return;
     if (!current() || generation !== state.generation || isRunning(s.id) || taskBusyConfiguring(s.id)) throw new Error('Select the task again to change its permissions.');
     if (isBtwDraft(s)) {
       const chosen = modes.find(mode => mode.id === id); if (!chosen) throw new Error('Choose an available approval behavior.');
@@ -8165,12 +8322,28 @@ async function showMode(anchor: HTMLElement, target = session()): Promise<void> 
           trayStateChanged();
         }
       }
+    } catch (error) {
+      if (errorText(error) === PANDAOS_INSTALL_MODE_LOCKED) {
+        rememberPandaOsInstallLock(s.id);
+        if (inPanel) btwPanel.refresh();
+        else if (current()) refreshModelLabels();
+        throw new Error(PANDAOS_INSTALL_MODE_LOCKED);
+      }
+      throw error;
     } finally { configuringSessions.delete(s.id); }
   } });
 }
 async function showTaskMenu(anchor: HTMLElement): Promise<void> {
   const s = session(); if (!s) { await createTask(); return; }
   const generation = state.generation;
+  const assigned = namedConnections.tasks[s.id];
+  const accounts = s.remoteDevice || s.cloud ? [] : namedConnections.connections
+    .filter(connection => connection.provider === s.provider)
+    .sort((a, b) => Number(b.id === assigned) - Number(a.id === assigned));
+  const accountBusy = isRunning(s.id) || configuringSession(s.id);
+  const accountDescription = isRunning(s.id) ? 'Stop the agent before changing accounts.'
+    : configuringSession(s.id) ? 'Wait for task configuration to finish.' : undefined;
+  const defaultAccount = `Default ${provider(s.provider)?.name ?? s.provider} setup`;
   await showChoices(anchor, { title: 'Task actions', actions: true, items: [
     { id: 'pin-task', label: s.pinned ? 'Unpin task' : 'Pin task', icon: 'pin', disabled: orderingBusy },
     { id: 'rename', label: 'Rename task', icon: 'edit' },
@@ -8183,9 +8356,29 @@ async function showTaskMenu(anchor: HTMLElement): Promise<void> {
     { id: 'copy-path', label: s.worktreePath ? 'Copy worktree path' : 'Copy project path', icon: 'copy' },
     ...s.worktreePath ? [] : [{ id: 'worktree', label: newTaskView() ? 'Work in a new worktree…' : 'New task in a worktree…', icon: 'worktree' }],
     { id: 'delete-task', label: 'Delete task…', icon: 'trash', danger: true, disabled: isRunning(s.id) || configuringSession(s.id) || finishingStreams.has(s.id), description: isRunning(s.id) ? 'Stop the agent before deleting this task.' : undefined },
-  ], onSelect: id => {
+    ...accounts.map((connection, index) => ({ id: `account:${connection.id}`, label: connection.name, icon: 'team', heading: index === 0 ? 'Account' : undefined, selected: connection.id === assigned, disabled: accountBusy, description: accountDescription })),
+    ...accounts.length && assigned ? [{ id: 'account:default', label: defaultAccount, icon: 'team', selected: false, disabled: accountBusy, description: accountDescription }] : [],
+  ], onSelect: async id => {
     if (s.id !== state.sessionId || generation !== state.generation) return;
-    closeChoiceMenu(); run(action(id, anchor));
+    closeChoiceMenu();
+    if (id.startsWith('account:')) {
+      if (isRunning(s.id) || configuringSession(s.id)) return;
+      const connectionId = id === 'account:default' ? null : accounts.find(connection => `account:${connection.id}` === id)?.id;
+      if (connectionId === undefined || connectionId === (namedConnections.tasks[s.id] ?? null)) return;
+      const name = accounts.find(connection => connection.id === connectionId)?.name ?? defaultAccount;
+      configuringSessions.add(s.id);
+      try {
+        const snapshot = await call<typeof namedConnections>('connection_assign', { sessionId: s.id, connectionId });
+        if (s.id !== state.sessionId || generation !== state.generation) return;
+        namedConnections = snapshot;
+        s.resumeId = null;
+        refreshModelLabels();
+        notify(`Using ${name}. Same conversation, new harness session.`);
+      } catch (error) { notifyError(errorText(error)); }
+      finally { configuringSessions.delete(s.id); }
+      return;
+    }
+    run(action(id, anchor));
   } });
 }
 async function pinTask(id: string): Promise<void> {
@@ -8527,6 +8720,12 @@ async function showSettings(section?: import('./settings').SettingsSection, inte
       cloud: { call, listen: (name, callback) => (subscribe as (name: string, callback: (event: any) => void) => Promise<() => void>)(name, callback) },
       skills: { call, projects: () => userProjects().map(p => ({ id: p.id, name: p.name })), activeProject: () => project()?.id ?? '' },
       remote: remoteHost,
+      pandaos: {
+        ...remoteHost,
+        providers: () => state.providers, defaultProvider: () => state.defaultProvider, defaultModel: () => rememberedModel(state.defaultProvider),
+        openSection: section => settingsView?.show(section),
+        launchAgent: launchPandaOsAgent,
+      },
       schedules: { intent, openThread: id => { closeSettings(); run(selectSession(id, true)); } },
       clearDrafts: clearSavedDrafts,
       keepDrafts: { get: () => state.drafts.keepsDrafts, set: on => state.drafts.setKeeping(on) },
@@ -8548,6 +8747,12 @@ async function showSettings(section?: import('./settings').SettingsSection, inte
         },
         openCodeModels: async target => (await import('./opencode-model-settings')).mountOpenCodeModels(target, () => invalidateModels('opencode')),
         harnessPrivacy: async target => (await import('./harness-privacy')).mountHarnessPrivacy(target),
+        commitMessage: async target => (await import('./commit-message-settings')).mountCommitMessageSettings(target, {
+          providers: () => state.providers,
+          fallback: () => ({ provider: state.defaultProvider, model: rememberedModel(state.defaultProvider) }),
+          defaultModel: id => rememberedModel(id),
+          loadModels,
+        }),
       },
       close: closeSettings,
     });
@@ -8556,6 +8761,33 @@ async function showSettings(section?: import('./settings').SettingsSection, inte
     if (content) settleIn(content, 0);
   }).finally(() => { settingsOpening = undefined; });
   await settingsOpening;
+}
+/** Settings → PandaOS: a fresh chat for the setup agent, named after the setup. autoSend sends the prompt at once;
+ * otherwise it waits in the composer so the user can read and edit it first. Rejects leave Settings open. */
+async function launchPandaOsAgent(options: import('./pandaos-settings').PandaOsLaunch): Promise<void> {
+  if (bootPending) await bootPending.catch(() => undefined);
+  const { provider, installGuard, autoSend } = options;
+  const model = options.model ?? rememberedModel(provider), title = options.title.trim().slice(0, 200);
+  let created = installGuard
+    ? await call<Session>('pandaos_create_install_chat', { provider, model, title, ...installGuard })
+    : await call<Session>('chat_create', { provider, model, mode: options.mode });
+  if (installGuard) rememberPandaOsInstallLock(created.id);
+  else if (title) {
+    try { await call('update_session', { sessionId: created.id, title }); created = { ...created, title }; }
+    catch { /* The chat keeps its default name; the setup still starts. */ }
+  }
+  state.projects = await call<Project[]>('list_projects');
+  upsertSession(created);
+  if (state.projectFilter) setProjectFilter('');
+  state.query = '';
+  await selectSession(created.id);
+  const task = state.sessions.find(item => item.id === created.id) ?? created;
+  if (autoSend) await instruction(task, options.prompt);
+  closeSettings();
+  const prompt = document.querySelector<HTMLTextAreaElement>('#prompt');
+  if (autoSend) { prompt?.focus({ preventScroll: true }); return; }
+  state.drafts.set(task.id, options.prompt);
+  if (prompt && prompt.dataset.sessionId === task.id) { prompt.value = options.prompt; resizePrompt(); prompt.focus(); prompt.setSelectionRange(0, 0); }
 }
 /** Dictation's setup opens Settings → Voice on its missing step (where audio goes, or a model to download), not the top of the page. */
 async function showVoiceSettings(): Promise<void> {
@@ -8871,7 +9103,26 @@ const userProjects = (): Project[] => state.projects.filter(project => !botProje
 const chatTask = (task: Session | undefined): boolean => Boolean(task && isChatProject(state.projects.find(p => p.id === task.projectId)));
 /* PandaCode Connect. A new task can start on another computer: the context bar offers the
  * signed-in account's targets; the started task is an ordinary session with `remoteDevice`. */
-const remoteHost: RemoteHost = { call, listen: (name, callback) => subscribe(name as 'remote://status', callback), notify, notifyError, openUrl: url => openExternalUrl(url) };
+const remoteHost: RemoteHost = {
+  call, listen: (name, callback) => subscribe(name as 'remote://status', callback), notify, notifyError, openUrl: url => openExternalUrl(url),
+  runOn: (deviceId, name) => run(runOnComputer(deviceId, name)), connectPandaOs: trigger => run(openPandaOsConnect(trigger)),
+};
+/** Connect to PandaOS's Done step ("Choose … under Run on"): leaves Settings and makes `deviceId` the Run on choice. */
+async function runOnComputer(deviceId: string, name: string): Promise<void> {
+  if (settingsView) closeSettings();
+  remoteChoice = deviceId; remoteChoiceName = name;
+  await refreshRemoteTargets(remoteSignedIn);
+  renderHeader();
+  const task = session();
+  if (task && remoteComposerKey(task) !== renderedRemoteKey) renderComposer();
+  announce(`New tasks run on ${name}`);
+}
+/** The Connect to PandaOS dialog from outside the PandaOS page: the Run on menu and Remote access when signed out of a PandaOS relay. */
+async function openPandaOsConnect(trigger?: HTMLElement | null): Promise<void> {
+  const [{ openRelayDialog }, status] = await Promise.all([import('./pandaos-connect-relay'), call<RemoteStatus>('remote_status').catch(() => undefined)]);
+  const host = { ...remoteHost, openSection: (section: 'remote') => run(showSettings(section)) };
+  openRelayDialog(host, { status: () => status, servers: () => [], trigger: () => (trigger?.isConnected ? trigger : null) });
+}
 type RemoteAccountDevice = Omit<RemoteTarget, 'deviceId'> & { id: string; current: boolean; host: boolean };
 let remoteTargets: RemoteTarget[] = [], remoteChoice = LOCAL, remoteSignedIn = false, remoteConnected = false, remotePresenceReady = false;
 /** The chosen computer's last known name, for when it leaves the list (signed out or revoked). */
@@ -9093,6 +9344,7 @@ async function showComputerMenu(anchor: HTMLElement): Promise<void> {
     closeChoiceMenu();
     if (id === SETUP_CHOICE) { run(showSettings('cloud')); return; }
     if (id === CONNECT_SETUP) { run(showSettings('remote')); return; }
+    if (id === PANDAOS_CONNECT) { run(openPandaOsConnect(anchor)); return; }
     remoteChoice = id; remoteChoiceName = remoteTargets.find(item => item.deviceId === id)?.name; renderHeader();
     const task = session();
     if (task && remoteComposerKey(task) !== renderedRemoteKey) renderComposer();
@@ -9659,6 +9911,10 @@ async function action(name: string, element: HTMLElement): Promise<void> {
     case 'central': centralOpen = !centralOpen; closeMenus(); renderBoardView(); break;
     case 'central-open': await selectSession(element.dataset.id!, true); renderBoardView(); break;
     case 'central-chat': await openCentralChat(); break;
+    // The failed last turn runs again; a refusal (nothing to retry, the turn did not fail, a team's architect owns
+    // its retries, a run still up) lands in the toast the way a failed call does (run → report).
+    case 'retry-last-turn': await call('retry_last_turn', { sessionId: element.dataset.session ?? state.sessionId }); break;
+    case 'sign-in-harness': await signInHarness(element.dataset.session ?? state.sessionId, element.dataset.loginCommand ?? ''); break;
     case 'settings': case 'refresh-settings': await showSettings(); break;
     case 'schedules': await showSettings('schedules'); break;
     case 'schedules-panel': await showSchedulesPanel(); break;
@@ -10421,7 +10677,6 @@ function showMissingHarness(s: Session): void {
 // PandaCode's own updates: checked on GitHub Releases, installed when no agent is working.
 const updates = startAppUpdates({ busy: () => state.sessions.some(task => isRunning(task.id)), notify, notifyError });
 mountUpdatePill($('#update-status') as HTMLButtonElement, updates);
-mountUpdateBanner($('#sidebar-update-banner') as HTMLDivElement, updates, () => { void showSettings('about'); });
 const agentUpdates = initializeAgentUpdates({
   modal, closeModal, report, providers: () => state.providers,
   providersChanged: async () => { await discoverSettingsProviders(); refreshModelLabels(); slashPicker?.refresh(true); },

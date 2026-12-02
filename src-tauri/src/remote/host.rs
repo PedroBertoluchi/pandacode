@@ -85,7 +85,7 @@ const MAX_BUFFER: usize = 4096;
 const LAGGED: &str = "lagged";
 const CUT: &str = "\n…[cut on the host to fit a remote page]";
 /// Harness ids `providers.models` accepts (the same list `storage` allows).
-pub(crate) const PROVIDERS: [&str; 21] = ["claude", "codex", "kimi", "opencode", "glm", "antigravity", "grok", "mimo", "alibaba", "pi", "deepseek", "commandcode", "cline", "kilo", "omp", "github-copilot", "muse", "devin", "zcode", "hermes", "cursor"];
+pub(crate) const PROVIDERS: [&str; 26] = ["claude", "codex", "kimi", "opencode", "glm", "antigravity", "grok", "mimo", "alibaba", "pi", "deepseek", "commandcode", "cline", "kilo", "goose", "qwen", "letta", "fx", "omp", "github-copilot", "muse", "devin", "zcode", "hermes", "cursor", "vibe"];
 
 /// Whether this host serves `method`: a built-in one or one from the `methods/` registry.
 /// client.rs checks calls to other hosts against it too.
@@ -1163,6 +1163,7 @@ fn worker_messages(
                     rusqlite::types::ValueRef::Blob(bytes) if role == "assistant" => {
                         String::from_utf8_lossy(bytes).into_owned()
                     }
+                    _ if role == "error" => crate::storage::error_text(&row.get::<_, String>(3)?).into_owned(),
                     _ => row.get(3)?,
                 };
                 let turn_changes = row
@@ -1931,7 +1932,7 @@ async fn send_prompt(app: &tauri::AppHandle, from: &str, session_id: String, tex
 async fn deliver_prompt(app: &tauri::AppHandle, session_id: String, text: String, image_ids: Vec<String>) -> Result<Value> {
     let state = app.state::<AppState>();
     let _turn = task_send_lock(&session_id).await;
-    let busy = || crate::run_requests::lock_agents(&state.agents).map(|agents| agents.contains_key(&session_id)).map_err(|e| e.to_string());
+    let busy = || crate::architect::busy_task(&state, &session_id);
     if busy()? {
         let queued: Vec<Value> = image_ids.iter().map(|id| json!({"kind": "image", "id": id, "name": "Image", "width": 0, "height": 0, "thumbnail": "", "source": "file"})).collect();
         let entry = message_queue::add(&*state.store.lock().map_err(|e| e.to_string())?, &session_id, &text, &json!(queued))?;
@@ -3645,7 +3646,11 @@ fn fit_message(message: &mut Value) {
 }
 
 fn message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
-    Ok(json!({"id": row.get::<_, i64>(0)?, "role": row.get::<_, String>(1)?, "content": row.get::<_, String>(2)?, "createdAt": row.get::<_, i64>(3)?, "turnDurationMs": row.get::<_, Option<i64>>(4)?, "attachments": []}))
+    let role = row.get::<_, String>(1)?;
+    let content = row.get::<_, String>(2)?;
+    // A classified failure is saved as its `turn_failure` envelope; viewers show its text.
+    let content = if role == "error" { crate::storage::error_text(&content).into_owned() } else { content };
+    Ok(json!({"id": row.get::<_, i64>(0)?, "role": role, "content": content, "createdAt": row.get::<_, i64>(3)?, "turnDurationMs": row.get::<_, Option<i64>>(4)?, "attachments": []}))
 }
 
 fn message_exists(db: &rusqlite::Connection, session_id: &str, id: i64, older: bool) -> Result<bool> {
@@ -3926,6 +3931,34 @@ pub(crate) fn follow(app: &tauri::AppHandle, device: &str, session_id: &str) {
     inner.journal.watch(session_id);
 }
 
+/// Drops the subscriptions of `devices`, whose grant no longer lets them view tasks here:
+/// their buffered events go, and team rows nobody else follows are forgotten. True if any went.
+pub(crate) fn drop_subscriptions(inner: &mut super::Inner, devices: &[String]) -> bool {
+    let before = inner.subscribers.len();
+    inner.subscribers.retain(|id, _| !devices.contains(id));
+    let dropped = inner.subscribers.len() < before;
+    if dropped {
+        forget_unfollowed_teams(inner);
+    }
+    dropped
+}
+
+/// A device's grant here changed to one that may not view tasks (ungranted, blocked): it stops
+/// getting the events of the tasks it subscribed to at once, not when the subscription expires.
+pub(crate) fn unsubscribe(app: &tauri::AppHandle, device: &str) {
+    let state = remote(app);
+    let mut inner = state.lock();
+    drop_subscriptions(&mut inner, &[device.to_owned()]);
+}
+
+/// Splits a flush's batches into those whose device may still view tasks here and the ids of
+/// those that may not: a grant can also change in another process (`panda-connect ungrant`
+/// writes the grants file), so the scope is checked again at every flush.
+fn split_permitted<A, B>(batches: Vec<(String, A, B)>, mut allowed: impl FnMut(&str) -> bool) -> (Vec<(String, A, B)>, Vec<String>) {
+    let (kept, refused): (Vec<_>, Vec<_>) = batches.into_iter().partition(|(device, _, _)| allowed(device));
+    (kept, refused.into_iter().map(|(device, _, _)| device).collect())
+}
+
 /// Drops expired subscribers and devices no longer in presence; true if any remain.
 fn prune_subscribers(inner: &mut super::Inner, now: Instant) -> bool {
     let super::Inner { subscribers, devices, .. } = inner;
@@ -4108,6 +4141,13 @@ async fn flush(app: tauri::AppHandle, delay: Duration) {
         inner.flushed_at = Some(paid_until(now, inner.flush_frames, counted));
         (inner.journal.epoch.clone(), batches, now, counted)
     };
+    // Outside the Inner lock: the grant check takes it itself.
+    let (batches, refused) = split_permitted(batches, |device| super::grants::scope_name(&app, device).is_some());
+    if !refused.is_empty() {
+        let state = remote(&app);
+        drop_subscriptions(&mut state.lock(), &refused);
+        super::diagnostics::record("subscriber.ungranted", format!("{} subscription(s) dropped: the device may no longer view tasks here", refused.len()));
+    }
     let mut sent = 0u32;
     // Read after the run end has settled its team (architect::completed follows it), so a
     // team whose workers carry on reports the run's task as still running.
@@ -5287,7 +5327,7 @@ mod tests {
         let mut inner = super::super::Inner {
             devices: vec![super::super::Device {
                 id: "viewer".into(), name: "Phone".into(), platform: "iOS".into(), public_key: "current-key".into(),
-                host: false, online: true, last_seen: Value::Null,
+                host: false, online: true, last_seen: Value::Null, host_grant: None,
             }],
             ..Default::default()
         };
@@ -5297,9 +5337,34 @@ mod tests {
     }
 
     #[test]
+    fn a_device_whose_grant_no_longer_allows_viewing_loses_its_subscription() {
+        let now = Instant::now();
+        let subscribed = |session: &str| Subscriber {
+            until: Some(now + SUBSCRIPTION),
+            sessions: [session.to_owned()].into_iter().collect(),
+            events: vec![json!({"sessionId": session, "kind": "text"})],
+            ..Default::default()
+        };
+        let mut inner = super::super::Inner::default();
+        inner.subscribers.insert("ungranted".into(), subscribed("s1"));
+        inner.subscribers.insert("granted".into(), subscribed("s2"));
+        // At flush: the ungranted device's events are not sent, and its subscription is dropped.
+        let batches = vec![("ungranted".to_owned(), vec![1], ()), ("granted".to_owned(), vec![2], ())];
+        let (kept, refused) = split_permitted(batches, |device| device == "granted");
+        assert_eq!(kept, vec![("granted".to_owned(), vec![2], ())]);
+        assert_eq!(refused, vec!["ungranted".to_owned()]);
+        assert!(drop_subscriptions(&mut inner, &refused));
+        assert!(!inner.subscribers.contains_key("ungranted"));
+        assert!(inner.subscribers.contains_key("granted"));
+        // Nothing left to drop is a no-op.
+        assert!(!drop_subscriptions(&mut inner, &refused));
+        assert!(inner.subscribers.values().all(|s| !s.sessions.contains("s1")));
+    }
+
+    #[test]
     fn access_is_checked_when_a_request_runs() {
         let mut inner = super::super::Inner {
-            devices: vec![super::super::Device { id: "viewer".into(), name: String::new(), platform: String::new(), public_key: "k".into(), host: false, online: true, last_seen: Value::Null }],
+            devices: vec![super::super::Device { id: "viewer".into(), name: String::new(), platform: String::new(), public_key: "k".into(), host: false, online: true, last_seen: Value::Null, host_grant: None }],
             ..Default::default()
         };
         let now = 1_000_000_000;
@@ -6024,7 +6089,7 @@ diff --git a/README.md b/README.md\n@@ -1 +1 @@\n-x\n+y\n";
     #[test]
     fn team_updates_and_run_ends_are_journaled_and_replayed() {
         let mut inner = super::super::Inner {
-            devices: vec![super::super::Device { id: "viewer".into(), name: String::new(), platform: String::new(), public_key: "k".into(), host: false, online: true, last_seen: Value::Null }],
+            devices: vec![super::super::Device { id: "viewer".into(), name: String::new(), platform: String::new(), public_key: "k".into(), host: false, online: true, last_seen: Value::Null, host_grant: None }],
             outbox: Some(tokio::sync::mpsc::channel(1).0),
             ..Default::default()
         };
@@ -6051,7 +6116,7 @@ diff --git a/README.md b/README.md\n@@ -1 +1 @@\n-x\n+y\n";
     #[test]
     fn a_large_subagent_snapshot_never_evicts_the_viewers_events() {
         let mut inner = super::super::Inner {
-            devices: vec![super::super::Device { id: "viewer".into(), name: String::new(), platform: String::new(), public_key: "k".into(), host: false, online: true, last_seen: Value::Null }],
+            devices: vec![super::super::Device { id: "viewer".into(), name: String::new(), platform: String::new(), public_key: "k".into(), host: false, online: true, last_seen: Value::Null, host_grant: None }],
             outbox: Some(tokio::sync::mpsc::channel(1).0),
             ..Default::default()
         };
@@ -6149,7 +6214,7 @@ diff --git a/README.md b/README.md\n@@ -1 +1 @@\n-x\n+y\n";
     fn unfollowed_tasks_forget_their_team_rows() {
         let now = Instant::now();
         let mut inner = super::super::Inner {
-            devices: vec![super::super::Device { id: "phone".into(), name: String::new(), platform: String::new(), public_key: "k".into(), host: false, online: true, last_seen: Value::Null }],
+            devices: vec![super::super::Device { id: "phone".into(), name: String::new(), platform: String::new(), public_key: "k".into(), host: false, online: true, last_seen: Value::Null, host_grant: None }],
             ..Default::default()
         };
         inner.settings.host_enabled = true;
@@ -6329,6 +6394,19 @@ diff --git a/README.md b/README.md\n@@ -1 +1 @@\n-x\n+y\n";
         assert!(parsed["output"].as_str().unwrap().ends_with(CUT) && parsed["status"] == "completed");
         assert_eq!(messages[1]["content"], "done");
         assert!(messages_page_with(&db, "missing", MessagePaging::After { after_id: 0, limit: PAGE_ROWS }).is_err());
+    }
+
+    #[test]
+    fn classified_failure_rows_reach_viewers_as_their_text() {
+        // lib.rs saves a classified failure as a `turn_failure` envelope; Connect shows its text.
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT NOT NULL); CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL, turn_duration_ms INTEGER); INSERT INTO sessions VALUES ('s','Task');").unwrap();
+        let envelope = json!({"type":"turn_failure","version":1,"failure":"auth","text":"Codex is not signed in.","loginCommand":"codex login"}).to_string();
+        let lookalike = json!({"type":"turn_failure","version":2,"text":"future"}).to_string();
+        db.execute("INSERT INTO messages(session_id,role,content,created_at) VALUES ('s','error',?1,1),('s','error','API Error: 503',2),('s','assistant',?1,3),('s','error',?2,4)", [&envelope, &lookalike]).unwrap();
+        let page = messages_page_with(&db, "s", MessagePaging::After { after_id: 0, limit: PAGE_ROWS }).unwrap();
+        let contents: Vec<_> = page["messages"].as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(contents, vec!["Codex is not signed in.".to_owned(), "API Error: 503".to_owned(), envelope.clone(), lookalike.clone()], "only a v1 envelope on an error row unwraps");
     }
 
     #[test]
