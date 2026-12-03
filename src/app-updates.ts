@@ -61,7 +61,7 @@ export function startAppUpdates(host: UpdatesHost): AppUpdates {
   let installable = preview && state.kind !== 'off', approved = false;
   const known = !nativeDesktop ? Promise.resolve() : call<boolean>('app_update_install_supported')
     .then(value => { installable = value; }, cause => { console.warn('Could not tell how PandaCode was installed:', cause); });
-  let pending: Pending | null = null, lastCheck = 0, lastInput = Date.now(), checking: Promise<void> | null = null;
+  let pending: Pending | null = null, lastCheck = 0, lastInput = Date.now(), readySince = 0, checking: Promise<void> | null = null;
   const set = (next: UpdateState) => { state = next; listeners.forEach(listener => listener()); };
   const message = (cause: unknown) => errorText(cause, 'An unexpected error occurred.');
 
@@ -72,6 +72,7 @@ export function startAppUpdates(host: UpdatesHost): AppUpdates {
       if (event.event === 'Started') total = event.data?.contentLength ?? 0;
       if (event.event === 'Progress') { received += event.data?.chunkLength ?? 0; if (total) set({ kind: 'downloading', version: update.version, percent: Math.min(100, Math.round(received / total * 100)) }); }
     });
+    readySince = Date.now();
     set({ kind: 'ready', version: update.version });
   }
 
@@ -130,7 +131,7 @@ export function startAppUpdates(host: UpdatesHost): AppUpdates {
     window.setTimeout(() => { if (mode !== 'off') void check(); }, FIRST_CHECK);
     window.setInterval(() => {
       if (mode !== 'off' && Date.now() - lastCheck >= CHECK_EVERY) void check();
-      if (state.kind === 'ready' && restartNow(mode, approved, host.busy(), lastInput)) void restart();
+      if (state.kind === 'ready' && restartNow(mode, approved, host.busy(), lastInput, Date.now(), readySince)) void restart();
     }, 30_000);
   }
 

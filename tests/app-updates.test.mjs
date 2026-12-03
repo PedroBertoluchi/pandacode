@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 // The pure parts of the updater: modes, when a downloaded update may restart the app, and what About says.
-const { readyToRestart, restartNow, downloadsOnItsOwn, parseUpdateMode, updatePrompt, describeUpdate, IDLE_BEFORE_RESTART } = await import('../src/app-updates-policy.ts');
+const { readyToRestart, restartNow, downloadsOnItsOwn, parseUpdateMode, updatePrompt, describeUpdate, IDLE_BEFORE_RESTART, MAX_WAIT_FOR_AGENTS } = await import('../src/app-updates-policy.ts');
 
 test('a downloaded update restarts only when no agent works and the user stepped away', () => {
   const now = 10_000_000;
@@ -27,7 +27,7 @@ test('only Automatic on an installable copy downloads by itself', () => {
   assert.equal(downloadsOnItsOwn('off', true), false);
 });
 
-test('Notify me restarts only after Install and restart and never over a running agent; Automatic restarts over agents once the user pauses', () => {
+test('Notify me restarts only after Install and restart and never over a running agent; Automatic waits for agents, then restarts over them after MAX_WAIT_FOR_AGENTS', () => {
   const now = 10_000_000, idle = now - IDLE_BEFORE_RESTART, active = now;
   assert.equal(restartNow('notify', false, false, idle, now), false);
   assert.equal(restartNow('notify', true, false, active, now), true);
@@ -35,8 +35,9 @@ test('Notify me restarts only after Install and restart and never over a running
   assert.equal(restartNow('automatic', false, false, idle, now), true);
   assert.equal(restartNow('automatic', false, false, active, now), false);
   assert.equal(restartNow('automatic', true, true, idle, now), true);
-  assert.equal(restartNow('automatic', false, true, idle, now), true);
-  assert.equal(restartNow('automatic', false, true, active, now), false);
+  assert.equal(restartNow('automatic', false, true, idle, now, now - MAX_WAIT_FOR_AGENTS + 1), false);
+  assert.equal(restartNow('automatic', false, true, idle, now, now - MAX_WAIT_FOR_AGENTS), true);
+  assert.equal(restartNow('automatic', false, true, active, now, now - MAX_WAIT_FOR_AGENTS), false);
   assert.equal(restartNow('off', false, false, idle, now), false);
 });
 
@@ -54,7 +55,7 @@ test('About explains each state in one line', () => {
   const now = Date.parse('2026-10-18T12:00:00Z');
   assert.equal(describeUpdate({ kind: 'current', checkedAt: now - 5 * 60_000 }, 'automatic', now), 'Up to date · checked 5m ago');
   assert.equal(describeUpdate({ kind: 'downloading', version: '0.3.1', percent: 42 }, 'automatic'), 'Downloading 0.3.1 · 42%');
-  assert.match(describeUpdate({ kind: 'ready', version: '0.3.1' }, 'automatic'), /^0\.3\.1 is ready\. PandaCode restarts when you pause; running tasks continue/);
+  assert.match(describeUpdate({ kind: 'ready', version: '0.3.1' }, 'automatic'), /^0\.3\.1 is ready\. PandaCode restarts when your agents finish and you pause; agents still running after 2 hours continue/);
   assert.equal(describeUpdate({ kind: 'ready', version: '0.3.1' }, 'notify'), '0.3.1 is ready. Restart to finish.');
   assert.equal(describeUpdate({ kind: 'idle' }, 'off'), 'Automatic updates are off.');
   assert.equal(describeUpdate({ kind: 'idle' }, 'notify'), 'Checks GitHub Releases automatically.');
