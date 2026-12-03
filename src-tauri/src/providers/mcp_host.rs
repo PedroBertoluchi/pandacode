@@ -923,7 +923,7 @@ mod tests {
         };
         let server = Server::start_for_run(placeholder, "task".into(), Arc::new(|_| {}), "ask").await.unwrap().unwrap();
         let address = server.claude_config();
-        assert!(address["mcpServers"][SERVER_NAME].get("alwaysLoad").is_none(), "the main bridge stays deferred: its schemas must not ride on every request");
+        assert_eq!(address["mcpServers"][SERVER_NAME]["alwaysLoad"], true, "the team tools stay in the up-front list (upstream 0.3.171)");
         assert_eq!(address["mcpServers"][TITLE_SERVER]["alwaysLoad"], true, "Claude Code must not defer the title tool behind its tool search");
         let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":crate::session_titles::TOOL,"arguments":{"title":"Topic"}}});
         let (_, before) = request(&server, call.clone(), "").await;
@@ -946,7 +946,7 @@ mod tests {
         let host = ToolHost { tools, approval_tools: HashSet::new(), handler: Arc::new(|_, _| Box::pin(async { Ok(json!({"staged":true})) })) };
         let server = Server::start_for_run(host, "task".into(), Arc::new(|_| {}), "ask").await.unwrap().unwrap();
         let config = server.claude_config();
-        assert!(config["mcpServers"][SERVER_NAME].get("alwaysLoad").is_none());
+        assert_eq!(config["mcpServers"][SERVER_NAME]["alwaysLoad"], true);
         let entry = &config["mcpServers"][TITLE_SERVER];
         assert_eq!(entry["alwaysLoad"], true);
         assert!(entry["url"].as_str().unwrap().ends_with("/mcp/title"));
