@@ -202,7 +202,7 @@ export function initializeAgentUpdates(host: AgentUpdatesHost): AgentUpdatesCont
       // install comes back as a row with status 'error'. So an automatic refusal just waits for the next try.
       if (!disposed && !automatic) failures.set(provider, errorText(error));
     }
-    finally { pending.delete(provider); if (!disposed) { render(); schedule(); autoInstall(); } }
+    finally { pending.delete(provider); if (!disposed) { render(); schedule(); } }
   }
   function onClick(event: MouseEvent): void {
     const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button') : null;
