@@ -23,7 +23,7 @@ pub(crate) fn watch(app: tauri::AppHandle) {
             drop(state.store.lock());
             probe_since.store(crate::storage::now(), SeqCst);
             probe_phase.store(2, SeqCst);
-            drop(state.agents.lock());
+            drop(crate::run_requests::lock_agents(&state.agents));
             probe_phase.store(0, SeqCst);
             std::thread::sleep(PROBE_EVERY);
         }
