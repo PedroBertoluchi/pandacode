@@ -1,4 +1,4 @@
-import { isLoop, loopSteps } from './loop-animations-policy';
+import { isLoop, loopEasing, onlyOpacity } from './loop-animations-policy';
 
 let away = false;
 
@@ -6,7 +6,7 @@ function tame(animation: Animation): void {
   if (!(animation.timeline === document.timeline) || !animation.effect) return;
   const timing = animation.effect.getTiming();
   if (!isLoop(timing) || typeof timing.duration !== 'number') return;
-  if (!timing.easing?.startsWith('steps')) animation.effect.updateTiming({ easing: `steps(${loopSteps(timing.duration)}, jump-none)` });
+  if (!timing.easing?.startsWith('steps')) animation.effect.updateTiming({ easing: loopEasing(timing.duration, onlyOpacity((animation.effect as KeyframeEffect).getKeyframes())) });
   if (away && animation.playState === 'running') animation.pause();
 }
 
