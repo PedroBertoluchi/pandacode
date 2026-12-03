@@ -166,8 +166,8 @@ export function initializeAgentUpdates(host: AgentUpdatesHost): AgentUpdatesCont
   }
   function autoInstall(): void {
     if (disposed || checking || pending.size || host.busy()) return;
-    const next = visibleEntries().find(entry => entry.status === 'available' && entry.canUpdate && !failures.has(entry.provider));
-    if (next) void update(next.provider);
+    const next = candidates().find(entry => entry.canUpdate && !failures.has(entry.provider));
+    if (next) void update(next.provider, true);
   }
   function check(force: boolean, automatic = false): Promise<void> {
     if (disposed || pending.size) return Promise.resolve();
@@ -186,7 +186,7 @@ export function initializeAgentUpdates(host: AgentUpdatesHost): AgentUpdatesCont
     render();
     return checking;
   }
-  async function update(provider: ProviderId): Promise<void> {
+  async function update(provider: ProviderId, automatic = false): Promise<void> {
     const entry = updates.find(entry => entry.provider === provider);
     if (disposed || checking || pending.size || !entry || !installed(entry) || entry.status !== 'available' || !entry.canUpdate) return;
     pending.set(provider, { provider, phase: 'updating', message: 'Starting update…' }); failures.delete(provider); render();
@@ -197,7 +197,11 @@ export function initializeAgentUpdates(host: AgentUpdatesHost): AgentUpdatesCont
       // Refreshing selectors is separate from the installer result. A discovery
       // failure must never present a successful installation as safe to retry.
       try { await host.providersChanged(); } catch (error) { if (!disposed) host.report(error); }
-    } catch (error) { if (!disposed) failures.set(provider, errorText(error)); }
+    } catch (error) {
+      // update_agent throws only when it refuses to start (work in progress, a changed install); a failed
+      // install comes back as a row with status 'error'. So an automatic refusal just waits for the next try.
+      if (!disposed && !automatic) failures.set(provider, errorText(error));
+    }
     finally { pending.delete(provider); if (!disposed) { render(); schedule(); autoInstall(); } }
   }
   function onClick(event: MouseEvent): void {
