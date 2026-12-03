@@ -61,7 +61,7 @@ pub(crate) fn interrupted(store: &crate::storage::Store, since: i64, planned: &[
     for id in planned {
         let eligible: bool = store
             .db
-            .query_row(&format!("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND {ELIGIBLE})"), [id], |row| row.get(0))
+            .query_row(&format!("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND {ELIGIBLE} AND updated_at>=?2)"), rusqlite::params![id, since], |row| row.get(0))
             .map_err(|error| error.to_string())?;
         if eligible && !ids.contains(id) {
             ids.push(id.clone());
