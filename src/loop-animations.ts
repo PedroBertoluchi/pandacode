@@ -23,12 +23,10 @@ function setAway(next: boolean): void {
 export function startLoopAnimations(): void {
   document.addEventListener('animationstart', event => {
     const target = event.target as Element | null;
-    for (const animation of target?.getAnimations?.() ?? []) tame(animation);
+    for (const animation of target?.getAnimations?.({ subtree: true }) ?? []) tame(animation);
   }, true);
   for (const animation of document.getAnimations()) tame(animation);
-  const sync = () => setAway(document.hidden || !document.hasFocus());
-  addEventListener('blur', sync);
-  addEventListener('focus', sync);
+  const sync = () => setAway(document.hidden);
   document.addEventListener('visibilitychange', sync);
   sync();
 }
