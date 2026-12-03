@@ -299,6 +299,14 @@ pub(crate) fn pi_line(line: &str) -> Option<Record> {
     (record.tokens() > 0).then_some(record)
 }
 
+/// Claude logs repeat a reply's usage on each of its content blocks, on adjacent lines; the
+/// ledger counts a key once, so a repeat within the last few records is never stored.
+pub(crate) fn push_reply(records: &mut Vec<Record>, record: Record) {
+    if record.key.is_none() || !records.iter().rev().take(8).any(|existing| existing.key == record.key) {
+        records.push(record);
+    }
+}
+
 /// Codex records only need hourly totals per model and size class.
 pub(crate) fn merge_hourly(records: &mut Vec<Record>, record: Record) {
     match records.iter_mut().rev().take(8).find(|existing| {

@@ -144,7 +144,7 @@ fn scanning_dedupes_claude_replies_resumes_appends_and_forgets_deleted_logs() {
     drop(file);
     read_file(&path, Agent::Claude, cache.files.get_mut(&key).unwrap()).unwrap();
     let entry = &cache.files[&key];
-    assert_eq!(entry.records.len(), 3);
+    assert_eq!(entry.records.len(), 2, "the repeated reply is stored once, then the appended one");
     assert_eq!(entry.offset, offset + later.len() as u64 + 1);
     std::fs::remove_dir_all(&root).unwrap();
 }
@@ -467,4 +467,24 @@ fn regenerate_price_snapshot() {
     }
     let committed = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(committed == snapshot, "src/usage_ledger/prices.json is out of date with pricing.rs; regenerate it with UPDATE_PRICE_SNAPSHOT=1 cargo test --lib regenerate_price_snapshot -- --ignored");
+}
+
+#[test]
+fn repeated_claude_replies_are_stored_once_and_old_caches_drop_them_on_load() {
+    let record = |key: Option<u64>| Record { key, hour: 1, model: "m".into(), class: 0, input: 1, cache_read: 0, cache_write: 0, cache_write_1h: 0, output: 1 };
+    let mut records = Vec::new();
+    for key in [Some(7), Some(7), None, None, Some(8), Some(7)] {
+        parse::push_reply(&mut records, record(key));
+    }
+    assert_eq!(records.iter().map(|r| r.key).collect::<Vec<_>>(), vec![Some(7), None, None, Some(8)]);
+
+    let path = std::env::temp_dir().join(format!("pandacode-ledger-dupes-{}.json", uuid::Uuid::new_v4()));
+    let entry = FileEntry { agent: Some(Agent::Claude), records: vec![record(Some(7)), record(Some(7)), record(Some(9))], ..FileEntry::default() };
+    let codex = FileEntry { agent: Some(Agent::Codex), records: vec![record(None), record(None)], ..FileEntry::default() };
+    let cache = Cache { version: CACHE_VERSION, files: HashMap::from([("a".to_string(), entry), ("b".to_string(), codex)]) };
+    assert!(save_cache(&path, &cache));
+    let loaded = load_cache(&path);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(loaded.files["a"].records.len(), 2);
+    assert_eq!(loaded.files["b"].records.len(), 2);
 }

@@ -201,7 +201,11 @@ fn read_file(path: &Path, agent: Agent, entry: &mut FileEntry) -> std::io::Resul
         entry.offset += read as u64;
         let Ok(text) = std::str::from_utf8(&line) else { continue };
         match agent {
-            Agent::Claude => entry.records.extend(parse::claude_line(text)),
+            Agent::Claude => {
+                if let Some(record) = parse::claude_line(text) {
+                    parse::push_reply(&mut entry.records, record);
+                }
+            }
             Agent::Codex => {
                 if let Some(record) = parse::codex_line(text, &mut entry.codex) {
                     parse::merge_hourly(&mut entry.records, record);
@@ -335,6 +339,14 @@ fn load_cache(path: &Path) -> Cache {
         .ok()
         .and_then(|file| serde_json::from_reader::<_, Cache>(BufReader::with_capacity(256 * 1024, file)).ok())
         .filter(|cache| cache.version == CACHE_VERSION)
+        .map(|mut cache| {
+            for entry in cache.files.values_mut().filter(|entry| entry.agent == Some(Agent::Claude)) {
+                for record in std::mem::take(&mut entry.records) {
+                    parse::push_reply(&mut entry.records, record);
+                }
+            }
+            cache
+        })
         .unwrap_or(Cache { version: CACHE_VERSION, files: HashMap::new() })
 }
 
