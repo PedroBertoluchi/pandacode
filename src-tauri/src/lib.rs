@@ -5277,6 +5277,10 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         jev::shutdown();
         app.state::<file_preview::FilePreviews>().shutdown();
         if let Ok(agents) = lock_agents(&state.agents) {
+            if code == Some(tauri::RESTART_EXIT_CODE) || app_restart::restart_requested() {
+                let running: Vec<String> = agents.keys().filter(|id| !cloud.contains(*id)).cloned().collect();
+                auto_resume::remember(app, &running);
+            }
             for (_, tx) in agents.iter().filter(|(id, _)| !cloud.contains(*id)) {
                 let _ = tx.send(RunInput::Stop);
             }
