@@ -198,3 +198,136 @@ jobs:
           cargo test --locked --release --manifest-path src-tauri/Cargo.toml --lib voice::tests::real_audio::real_audio_lists_opens_and_records -- --exact --ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/real-audio.log"
           grep -q 'test result: ok. 1 passed' "$RUNNER_TEMP/real-audio.log"
           if [ "$RUNNER_OS" = Linux ]; then grep -q 'fell back to the default input' "$RUNNER_TEMP/real-audio.log"; fi
+
+  pandaos-drift:
+    name: PandaOS relay drift guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version: '22', cache: npm }
+      - run: npm ci
+      # PandaOS vendors this relay (components/pandacode-host/pandaos-relay.mjs, sha256-pinned in relay.nix). Its own
+      # drift guard, tests/panda-relay/drift.test.mjs, run with PANDACODE_CHECKOUT pointing here, catches this branch's
+      # relay source or bundle drifting from what PandaOS vendors: the bundle built above must be byte-identical, and the
+      # serve flags, admin commands and tunnel paths PandaOS uses must still exist here. The PandaOS revision is pinned
+      # in .github/pandaos-relay-ref (one 40-hex commit, committed here, so the guard always runs); the repository
+      # variable PANDAOS_RELAY_REF overrides it (to check a PandaOS branch before the pin moves). The step never skips:
+      # a missing or malformed pin, a fetch failure or a revision without the drift test fails it.
+      - name: PandaOS relay drift guard (PandaOS tests/panda-relay/drift.test.mjs)
+        env:
+          PANDACODE_CHECKOUT: ${{ github.workspace }}
+          PANDAOS_RELAY_REF: ${{ vars.PANDAOS_RELAY_REF }}
+        run: |
+          set -euo pipefail
+          pin_file=.github/pandaos-relay-ref
+          ref="${PANDAOS_RELAY_REF:-}"
+          if [ -z "$ref" ]; then
+            test -f "$pin_file" || { echo "::error title=PandaOS relay drift guard::$pin_file is missing: commit the PandaOS revision to check against."; exit 1; }
+            ref=$(tr -d '[:space:]' < "$pin_file")
+            printf '%s' "$ref" | grep -Eq '^[0-9a-f]{40}$' || { echo "::error title=PandaOS relay drift guard::$pin_file must hold one 40-hex PandaOS commit, got '$ref'."; exit 1; }
+          fi
+          echo "Checking against PandaOS $ref"
+          git init -q "$RUNNER_TEMP/pandaos-relay"
+          cd "$RUNNER_TEMP/pandaos-relay"
+          git remote add origin https://github.com/AICodeKing/pandaos.git
+          git fetch --depth=1 origin "$ref" || { echo "::error title=PandaOS relay drift guard::Could not fetch PandaOS $ref."; exit 1; }
+          git checkout -q FETCH_HEAD
+          test -f tests/panda-relay/drift.test.mjs || { echo "::error title=PandaOS relay drift guard::PandaOS $ref has no tests/panda-relay/drift.test.mjs: move $pin_file to a PandaOS commit that vendors the relay."; exit 1; }
+          node --test tests/panda-relay/drift.test.mjs
+
+  pandaos-windows:
+    name: PandaOS PowerShell 5.1 (Windows)
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version: '22', cache: npm }
+      - run: npm ci
+      - name: PandaOS Windows blocks for PowerShell 5.1 (extract)
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/pandaos-ps-blocks.mjs" <<'EOF'
+          import { register } from 'node:module';
+          import { writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { pathToFileURL } from 'node:url';
+          register('data:text/javascript,' + encodeURIComponent(`export async function resolve(spec, ctx, next) {
+            if (/^\\.\\.?\\//.test(spec) && !/\\.[cm]?[jt]s$/.test(spec)) { try { return await next(spec + '.ts', ctx); } catch {} }
+            return next(spec, ctx);
+          }`));
+          const { buildSetupCommands, defaultTarget } = await import(pathToFileURL(join(process.cwd(), 'src', 'pandaos-model.ts')).href);
+          const filled = { deviceName: 'srv', sshHost: '203.0.113.10', sshUser: 'root', domain: 'boat.example.com', acmeEmail: 'ops@example.com', boatApiUrl: 'https://api.boat.example.com/api/v1' };
+          const empty = { deviceName: '', sshHost: '', sshUser: '', domain: '', acmeEmail: '', boatApiUrl: '' };
+          const blocks = new Map();
+          const loopback = { ...filled, boatApiUrl: 'http://127.0.0.1:8080/api/v1' };
+          for (const values of [filled, empty, loopback]) for (const mode of ['connect', 'install-remote', 'install-usb', 'boat-server'])
+            for (const profile of ['headless', 'desktop', 'server']) for (const installMethod of ['kexec', 'iso'])
+              for (const trustMode of ['trusted', 'multi-tenant']) for (const t3 of [{}, { t3Connect: true }, { t3Direct: true }])
+                for (const pandaConnect of [true, false]) for (const agentClis of [['claude-code', 'codex'], []]) {
+                  const setup = { ...defaultTarget(mode), ...values, profile, installMethod, trustMode, ...t3, pandaConnect, agentClis };
+                  for (const item of buildSetupCommands(setup, 'windows')) {
+                    if (item.audience === 'local' && item.language !== 'text' && item.language !== 'powershell') {
+                      throw new Error(`Windows local block ${item.id} emits ${item.language} instead of PowerShell`);
+                    }
+                    if (item.language === 'powershell' && item.command) blocks.set(item.command, item.id);
+                  }
+                }
+          writeFileSync(join(process.env.RUNNER_TEMP, 'pandaos-ps-blocks.json'), JSON.stringify([...blocks].map(([command, id]) => ({ id, command }))));
+          console.log(`${blocks.size} distinct Windows PowerShell blocks`);
+          EOF
+          node "$RUNNER_TEMP/pandaos-ps-blocks.mjs"
+      - name: PandaOS parser, HTTP and Boat config smoke in Windows PowerShell 5.1
+        shell: powershell
+        env:
+          PANDACODE_REQUIRE_PWSH: '1'
+          PANDACODE_WINDOWS_POWERSHELL: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
+            throw "expected Windows PowerShell 5.1, got $($PSVersionTable.PSVersion)"
+          }
+          # Windows PowerShell 5.1's ConvertFrom-Json writes a JSON array as one object; ForEach-Object unrolls it into the blocks.
+          $blocks = @(Get-Content -Raw -Encoding UTF8 -Path (Join-Path $env:RUNNER_TEMP 'pandaos-ps-blocks.json') | ConvertFrom-Json | ForEach-Object { $_ })
+          $failed = 0; $downloads = 0; $isoDownloads = 0; $healthChecks = 0; $uploads = 0
+          foreach ($b in $blocks) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseInput($b.command, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -ne 0) { $failed++; Write-Host "::error::$($b.id): $(($errors | ForEach-Object { $_.Message }) -join '; ')"; Write-Host $b.command }
+            if ($b.id -eq 'upload-extra') { $uploads++ }
+            if ($b.id -eq 'healthz') {
+              $healthChecks++
+              if (-not $b.command.Contains('[System.Security.Authentication.SslProtocols]::Tls12') -or
+                  -not $b.command.Contains('[System.Net.Sockets.TcpClient]::new(') -or
+                  -not $b.command.Contains('[System.Net.Security.SslStream]::new(') -or
+                  -not $b.command.Contains('ConnectAsync($ip, $uri.Port)') -or
+                  -not $b.command.Contains('$code -ne 200') -or
+                  -not $b.command.Contains("'OK'")) {
+                $failed++; Write-Host "::error::healthz must set a TLS 1.2 floor, refuse redirects and print OK only on HTTP 200"; Write-Host $b.command
+              }
+            }
+            if ($b.id -eq 'download') {
+              $isoDownloads++
+              if (-not $b.command.Contains('.pandaos-dl-') -or
+                  -not $b.command.Contains('[guid]::NewGuid()') -or
+                  -not $b.command.Contains('Join-Path $tmp $iso') -or
+                  -not $b.command.Contains('finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $tmp }')) {
+                $failed++; Write-Host "::error::ISO download must stage and clean up a unique directory per run"; Write-Host $b.command
+              }
+            }
+            if ($b.id -in @('download', 'boat-cli') -or $b.command.Contains('& $get ')) {
+              $downloads++
+              if (-not $b.command.Contains('[Net.SecurityProtocolType]::Tls12')) { $failed++; Write-Host "::error::$($b.id): no TLS 1.2 floor"; Write-Host $b.command }
+            }
+          }
+          "$($blocks.Count) blocks parsed by PowerShell $($PSVersionTable.PSVersion); $downloads downloads ($isoDownloads ISO) and $healthChecks health checks"
+          if ($blocks.Count -lt 5 -or $downloads -lt 4 -or $isoDownloads -lt 3 -or $healthChecks -lt 3 -or $uploads -eq 0) { throw "too few blocks extracted" }
+          if ($failed -ne 0) { throw "$failed PowerShell 5.1 check(s) failed" }
+          $runtime = @(node --test --test-reporter=tap --test-name-pattern '^PowerShell: (/healthz|boat login|Boat destination guards|the follow-up Boat CLI example)' tests/pandaos-shell.test.mjs tests/pandaos-shell-boat.test.mjs)
+          $status = $LASTEXITCODE
+          $runtime | Write-Host
+          if ($status -ne 0 -or $runtime -notcontains '# pass 4' -or $runtime -notcontains '# skipped 0') {
+            throw 'Expected healthz, Boat login/whoami, destination guard and proxy cleanup tests to pass.'
+          }
