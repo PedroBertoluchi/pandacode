@@ -325,6 +325,11 @@ fn aggregate(cache: &Cache, book: &pricing::PriceBook, since_hour: i64, scanned_
     }
 }
 
+#[cfg(test)]
+pub(crate) fn bench_load(path: &Path) -> usize {
+    load_cache(path).files.values().map(|entry| entry.records.len()).sum()
+}
+
 fn load_cache(path: &Path) -> Cache {
     File::open(path)
         .ok()

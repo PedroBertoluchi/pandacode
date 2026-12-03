@@ -4,6 +4,8 @@ mod account_pool;
 mod account_sign_in;
 mod agent_tools;
 mod auto_resume;
+#[cfg(test)]
+mod perf_bench;
 mod lock_watchdog;
 mod agents_dock;
 mod agent_usage;
