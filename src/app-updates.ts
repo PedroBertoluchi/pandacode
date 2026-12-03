@@ -104,10 +104,10 @@ export function startAppUpdates(host: UpdatesHost): AppUpdates {
     try { await call('local_sign_app'); } catch (cause) { console.warn('Local signing failed:', cause); }
   }
 
-  async function restart(): Promise<void> {
+  async function restart(byUser = true): Promise<void> {
     if (!pending || !installable) return;
     // The user asked for it: restart as soon as no agent is working, idle or not.
-    approved = true;
+    if (byUser) approved = true;
     const busy = mode !== 'automatic' && host.busy();
     if (busy) host.notify('PandaCode will restart to update when your agents finish.');
     if (state.kind === 'available') { try { await download(pending); } catch (cause) { set({ kind: 'error', message: message(cause) }); return; } }
@@ -122,7 +122,7 @@ export function startAppUpdates(host: UpdatesHost): AppUpdates {
       // Restart through our own command: Tauri's macOS relaunch opens the bundle with
       // `open -n`, which leaves the old Dock tile and adds a duplicate on every update.
       await call('restart_app');
-    } catch (cause) { set({ kind: 'error', message: message(cause) }); }
+    } catch (cause) { approved = false; set({ kind: 'error', message: message(cause) }); }
   }
 
   if (nativeDesktop) {
@@ -131,7 +131,7 @@ export function startAppUpdates(host: UpdatesHost): AppUpdates {
     window.setTimeout(() => { if (mode !== 'off') void check(); }, FIRST_CHECK);
     window.setInterval(() => {
       if (mode !== 'off' && Date.now() - lastCheck >= CHECK_EVERY) void check();
-      if (state.kind === 'ready' && restartNow(mode, approved, host.busy(), lastInput, Date.now(), readySince)) void restart();
+      if (state.kind === 'ready' && restartNow(mode, approved, host.busy(), lastInput, Date.now(), readySince)) void restart(false);
     }, 30_000);
   }
 
