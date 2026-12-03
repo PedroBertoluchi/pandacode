@@ -691,6 +691,7 @@ pub async fn update_agent(
         row.checked_at = crate::storage::now();
         match result {
             Ok(version) => {
+                crate::providers::warm::discard_all();
                 row.installed_version = Some(version.text);
                 row.status = "current".into();
                 row.can_update = false;

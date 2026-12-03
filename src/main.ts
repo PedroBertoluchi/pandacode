@@ -10681,7 +10681,7 @@ startIpcHeartbeat();
 startLoopAnimations();
 mountUpdatePill($('#update-status') as HTMLButtonElement, updates);
 const agentUpdates = initializeAgentUpdates({
-  modal, closeModal, report, providers: () => state.providers,
+  modal, closeModal, report, providers: () => state.providers, busy: () => state.sessions.some(task => isRunning(task.id)),
   providersChanged: async () => { await discoverSettingsProviders(); refreshModelLabels(); slashPicker?.refresh(true); },
 });
 window.addEventListener('pagehide', () => agentUpdates.dispose(), { once: true });

@@ -121,6 +121,11 @@ fn miss(alive: bool, spare_key: &str, key: &str, age: Duration) -> Option<String
     Some(format!("changed: {}", changed.join(", ")))
 }
 
+/// Drop every warm agent: an updated CLI must not answer the next turn from its old binary.
+pub fn discard_all() {
+    spares().clear();
+}
+
 /// Drop a task's warm agent (its settings changed, or it was deleted).
 pub fn discard(session_id: &str) {
     spares().remove(session_id);
