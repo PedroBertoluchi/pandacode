@@ -478,7 +478,7 @@ fn new_task_columns_are_added_at_open_without_a_schema_version() {
     let id = {
         let store = store_at(&path);
         let id = once(&store).id;
-        store.db.execute_batch("ALTER TABLE task_schedules DROP COLUMN new_task; ALTER TABLE task_schedules DROP COLUMN last_task_id; PRAGMA user_version=37;").unwrap();
+        store.db.execute_batch("DROP INDEX task_schedules_last_task; ALTER TABLE task_schedules DROP COLUMN new_task; ALTER TABLE task_schedules DROP COLUMN last_task_id; PRAGMA user_version=37;").unwrap();
         id
     };
     let store = Store::open(&path).unwrap();

@@ -335,6 +335,7 @@ impl Store {
                 tx.execute_batch(&format!("ALTER TABLE task_schedules ADD COLUMN {name} {definition};")).map_err(|e| e.to_string())?;
             }
         }
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS task_schedules_last_task ON task_schedules(last_task_id);").map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
     }
 
