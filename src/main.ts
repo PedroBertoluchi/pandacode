@@ -138,6 +138,7 @@ import { createWorktrees } from './worktrees';
 import { createGithub, githubEnabled } from './github';
 import { autoSettleEnabled, autoSettleRemoveEnabled, mergedTransition, shouldAutoSettle, shouldRemoveWorktree } from './auto-settle';
 import { mountUpdatePill, startAppUpdates } from './app-updates';
+import { startIpcHeartbeat } from './ipc-heartbeat';
 import { heldBackOpened, showCrashRecovery, takeCrashRecovery, tasksChanged } from './crash-recovery';
 import { addToastClose, labelToastShortcut, wireToastKeys } from './toast-keys';
 import { keepToastClear } from './toast-clearance';
@@ -10675,6 +10676,7 @@ function showMissingHarness(s: Session): void {
 }
 // PandaCode's own updates: checked on GitHub Releases, installed when no agent is working.
 const updates = startAppUpdates({ busy: () => state.sessions.some(task => isRunning(task.id)), notify, notifyError });
+startIpcHeartbeat();
 mountUpdatePill($('#update-status') as HTMLButtonElement, updates);
 const agentUpdates = initializeAgentUpdates({
   modal, closeModal, report, providers: () => state.providers,

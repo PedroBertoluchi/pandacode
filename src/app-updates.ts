@@ -9,7 +9,7 @@
  * installed over in place: it only reports the update. The request carries no personal
  * data. The browser preview never checks. */
 import { call, nativeDesktop, preview } from './bridge';
-import { CHECK_EVERY, downloadsOnItsOwn, parseUpdateMode, restartNow, updatePrompt, type UpdateMode, type UpdateState } from './app-updates-policy';
+import { CHECK_EVERY, downloadsOnItsOwn, restartNow, updatePrompt, type UpdateMode, type UpdateState } from './app-updates-policy';
 import { PROJECT_LINKS } from './about-settings';
 import { errorText } from './error-text';
 export { describeUpdate, type UpdateMode, type UpdateState } from './app-updates-policy';
@@ -56,7 +56,7 @@ function previewState(): UpdateState {
 export function startAppUpdates(host: UpdatesHost): AppUpdates {
   const listeners = new Set<() => void>();
   let state: UpdateState = nativeDesktop ? { kind: 'idle' } : preview ? previewState() : { kind: 'off' };
-  let mode: UpdateMode = (() => { try { return parseUpdateMode(localStorage.getItem(KEY)); } catch { return 'automatic' as const; } })();
+  let mode: UpdateMode = 'automatic';
   // Until the native answer arrives nothing has been checked, so nothing can install.
   let installable = preview && state.kind !== 'off', approved = false;
   const known = !nativeDesktop ? Promise.resolve() : call<boolean>('app_update_install_supported')
@@ -107,10 +107,10 @@ export function startAppUpdates(host: UpdatesHost): AppUpdates {
     if (!pending || !installable) return;
     // The user asked for it: restart as soon as no agent is working, idle or not.
     approved = true;
-    const busy = host.busy();
+    const busy = mode !== 'automatic' && host.busy();
     if (busy) host.notify('PandaCode will restart to update when your agents finish.');
     if (state.kind === 'available') { try { await download(pending); } catch (cause) { set({ kind: 'error', message: message(cause) }); return; } }
-    if (busy || host.busy()) return;
+    if (busy || (mode !== 'automatic' && host.busy())) return;
     const version = pending.version;
     set({ kind: 'installing', version });
     try {

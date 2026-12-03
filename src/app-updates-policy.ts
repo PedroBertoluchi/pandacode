@@ -15,9 +15,9 @@ export type UpdateState =
 /** Automatic installs when idle; Notify checks and asks first; Off checks only on request. */
 export type UpdateMode = 'automatic' | 'notify' | 'off';
 
-export const CHECK_EVERY = 60 * 60 * 1000;
-/** A downloaded update installs after this long without input, when no agent is working. */
-export const IDLE_BEFORE_RESTART = 2 * 60 * 1000;
+export const CHECK_EVERY = 15 * 60 * 1000;
+/** A downloaded update installs after this long without input; running tasks continue after the restart. */
+export const IDLE_BEFORE_RESTART = 20 * 1000;
 
 /** The saved preference; the old boolean saved 'on'/'off', and unset meant automatic. */
 export function parseUpdateMode(saved: string | null): UpdateMode {
@@ -35,11 +35,13 @@ export function readyToRestart(busy: boolean, lastInput: number, now = Date.now(
   return !busy && now - lastInput >= IDLE_BEFORE_RESTART;
 }
 
-/** Whether a downloaded update restarts PandaCode now: on its own only in Automatic, or once
- * the user clicked Install and restart; never while an agent is working. */
+/** Whether a downloaded update restarts PandaCode now. Automatic restarts as soon as the user
+ * pauses, even over running agents (they resume after the restart); Notify waits for Install
+ * and restart and never cuts a run. */
 export function restartNow(mode: UpdateMode, approved: boolean, busy: boolean, lastInput: number, now = Date.now()): boolean {
+  if (mode === 'automatic') return approved || readyToRestart(false, lastInput, now);
   if (busy) return false;
-  return approved || (mode === 'automatic' && readyToRestart(busy, lastInput, now));
+  return approved;
 }
 
 /** The status-bar prompt for a state: Install and restart for a found update (unless
@@ -65,7 +67,7 @@ export function describeUpdate(state: UpdateState, mode: UpdateMode, now = Date.
     case 'current': { const minutes = Math.round((now - state.checkedAt) / 60_000); return `Up to date · checked ${minutes < 1 ? 'just now' : minutes < 60 ? `${minutes}m ago` : `${Math.round(minutes / 60)}h ago`}`; }
     case 'available': return installable ? `PandaCode ${state.version} is available.` : `PandaCode ${state.version} is available. Updates for this copy are installed by its package or a new AppImage.`;
     case 'downloading': return `Downloading ${state.version}${state.percent === null ? '…' : ` · ${state.percent}%`}`;
-    case 'ready': return `${state.version} is ready. ${mode === 'automatic' ? 'PandaCode restarts when your agents are done and you step away.' : 'Restart to finish.'}`;
+    case 'ready': return `${state.version} is ready. ${mode === 'automatic' ? 'PandaCode restarts when you pause; running tasks continue after it.' : 'Restart to finish.'}`;
     case 'installing': return `Installing ${state.version}…`;
     case 'error': return `Couldn’t check for updates: ${state.message}`;
     default: return mode === 'off' ? 'Automatic updates are off.' : 'Checks GitHub Releases automatically.';

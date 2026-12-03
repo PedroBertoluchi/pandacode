@@ -3,6 +3,8 @@ mod account_identity;
 mod account_pool;
 mod account_sign_in;
 mod agent_tools;
+mod auto_resume;
+mod lock_watchdog;
 mod agents_dock;
 mod agent_usage;
 mod agent_usage_claude;
@@ -5213,6 +5215,8 @@ fn setup_common(app: &tauri::App) -> crate::Result<PathBuf> {
     // Machine threads that settled while PandaCode was closed wake their idle tasks.
     remote::orchestrate::reconcile(app.handle());
     schedules::start(app.handle().clone());
+    lock_watchdog::watch(app.handle().clone());
+    auto_resume::start(app.handle().clone());
     Ok(dir)
 }
 

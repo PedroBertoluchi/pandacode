@@ -27,14 +27,16 @@ test('only Automatic on an installable copy downloads by itself', () => {
   assert.equal(downloadsOnItsOwn('off', true), false);
 });
 
-test('Notify me restarts only after Install and restart, and never over a running agent', () => {
+test('Notify me restarts only after Install and restart and never over a running agent; Automatic restarts over agents once the user pauses', () => {
   const now = 10_000_000, idle = now - IDLE_BEFORE_RESTART, active = now;
   assert.equal(restartNow('notify', false, false, idle, now), false);
   assert.equal(restartNow('notify', true, false, active, now), true);
   assert.equal(restartNow('notify', true, true, idle, now), false);
   assert.equal(restartNow('automatic', false, false, idle, now), true);
   assert.equal(restartNow('automatic', false, false, active, now), false);
-  assert.equal(restartNow('automatic', true, true, idle, now), false);
+  assert.equal(restartNow('automatic', true, true, idle, now), true);
+  assert.equal(restartNow('automatic', false, true, idle, now), true);
+  assert.equal(restartNow('automatic', false, true, active, now), false);
   assert.equal(restartNow('off', false, false, idle, now), false);
 });
 
@@ -52,7 +54,7 @@ test('About explains each state in one line', () => {
   const now = Date.parse('2026-10-18T12:00:00Z');
   assert.equal(describeUpdate({ kind: 'current', checkedAt: now - 5 * 60_000 }, 'automatic', now), 'Up to date · checked 5m ago');
   assert.equal(describeUpdate({ kind: 'downloading', version: '0.3.1', percent: 42 }, 'automatic'), 'Downloading 0.3.1 · 42%');
-  assert.match(describeUpdate({ kind: 'ready', version: '0.3.1' }, 'automatic'), /^0\.3\.1 is ready\. PandaCode restarts when your agents are done/);
+  assert.match(describeUpdate({ kind: 'ready', version: '0.3.1' }, 'automatic'), /^0\.3\.1 is ready\. PandaCode restarts when you pause; running tasks continue/);
   assert.equal(describeUpdate({ kind: 'ready', version: '0.3.1' }, 'notify'), '0.3.1 is ready. Restart to finish.');
   assert.equal(describeUpdate({ kind: 'idle' }, 'off'), 'Automatic updates are off.');
   assert.equal(describeUpdate({ kind: 'idle' }, 'notify'), 'Checks GitHub Releases automatically.');
