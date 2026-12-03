@@ -312,8 +312,8 @@ type ThreadPanel = { workspace: string; tab: typeof state.inspectorTab; folders:
 const threadPanels = new Map<string, ThreadPanel>();
 const teams = new Map<string, TeamSnapshot | null>();
 /** Leaders whose workers the sidebar folds, kept across launches. */
-const COLLAPSED_LEADS_KEY = 'pandacode.sidebar.collapsedLeads';
-const collapsedLeads = readCollapsed(localStorage, COLLAPSED_LEADS_KEY);
+const EXPANDED_LEADS_KEY = 'pandacode.sidebar.expandedLeads';
+const expandedLeads = readCollapsed(localStorage, EXPANDED_LEADS_KEY);
 /** Harness subagents per task and the context stored for each worker session: what the leader trees read. */
 const leadAgents = new Map<string, Map<string, TreeAgent>>();
 const workerContexts = new Map<string, ContextUse>();
@@ -2512,7 +2512,7 @@ function renderNavigation(): void {
     const { status, statusLabel, word } = taskSignal(s, now);
     const unread = seen.has(s.id) && s.id !== state.sessionId;
     const checkout = s.worktreePath ? s.worktreePath.split(/[\\/]/).filter(Boolean).pop() ?? p?.name ?? 'Project' : p?.name ?? 'Project';
-    const tree = leadTreeOf(s), open = Boolean(tree) && (filtering || !collapsedLeads.has(s.id));
+    const tree = leadTreeOf(s), open = Boolean(tree) && (filtering || expandedLeads.has(s.id));
     const crown = tree ? crownHtml(tree) : '', progress = tree ? progressHtml(tree) : '';
     const link = s.pullRequest ?? s.issue;
     const linkMark = link ? `<span class="task-link ${link.kind === 'pull' ? 'pull' : 'issue'}" title="${escape(`${link.kind === 'pull' ? 'Pull request' : 'Issue'} #${link.number}: ${link.title}`)}">#${link.number}</span>` : '';
@@ -4797,7 +4797,7 @@ function browserContextText(items: BrowserAttachment[]): string {
 }
 /** The Central: a board of every project, off the conversation. Built from what the window holds, no model call. */
 let centralOpen = false, centralBodyCache = '';
-const centralEnabled = (): boolean => localStorage.getItem('pandacode.central') !== 'false';
+const centralEnabled = (): boolean => localStorage.getItem('pandacode.central') === 'true';
 const centralOn = (): boolean => centralOpen && centralEnabled();
 const centralTask = (task: Session): boolean => isCentralProject(state.projects.find(p => p.id === task.projectId));
 const centralInput = (now: number): CentralInput => ({ projects: userProjects(), sessions: listedSessions(), now, signal: task => taskSignal(task, now).status, tree: leadTreeOf });
@@ -9867,8 +9867,8 @@ async function action(name: string, element: HTMLElement): Promise<void> {
     case 'select-task': await selectSession(element.dataset.id!); break;
     case 'toggle-lead': {
       const id = element.dataset.task!;
-      if (!collapsedLeads.delete(id)) collapsedLeads.add(id);
-      try { localStorage.setItem(COLLAPSED_LEADS_KEY, JSON.stringify([...collapsedLeads])); } catch { /* per-launch preference only */ }
+      if (!expandedLeads.delete(id)) expandedLeads.add(id);
+      try { localStorage.setItem(EXPANDED_LEADS_KEY, JSON.stringify([...expandedLeads])); } catch { /* per-launch preference only */ }
       renderNavigation(); break;
     }
     case 'open-lead-child': {

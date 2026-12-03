@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 // ?central seeds three projects (Tibia, BAMemory, Marcalle) beside the leader of ?leadtree. PANDACODE_SHOTS=<dir> saves screenshots.
 async function open(page: Page, colorScheme: 'light' | 'dark' = 'light'): Promise<void> {
-  await page.addInitScript(theme => { localStorage.setItem('pandacode.theme', theme); localStorage.removeItem('pandacode.central'); }, colorScheme);
+  await page.addInitScript(theme => { localStorage.setItem('pandacode.theme', theme); localStorage.setItem('pandacode.central', 'true'); }, colorScheme);
   await page.goto('/?central');
   await expect(page.locator('.central-entry')).toBeVisible({ timeout: 20_000 });
 }
@@ -61,8 +61,8 @@ test.describe('Central', () => {
     await expect(page.locator('#transcript')).toBeVisible();
   });
 
-  test('the Settings switch removes the entry and the board', async ({ page }) => {
-    await page.addInitScript(() => localStorage.setItem('pandacode.central', 'false'));
+  test('Central is off until Settings turns it on', async ({ page }) => {
+    await page.addInitScript(() => localStorage.removeItem('pandacode.central'));
     await page.goto('/?central');
     await expect(page.locator('#navigation')).toBeAttached({ timeout: 20_000 });
     await expect(page.locator('.sidebar-central')).toBeHidden();

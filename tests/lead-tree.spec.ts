@@ -5,7 +5,10 @@ import { expect, test, type Page } from '@playwright/test';
 const lead = (page: Page, id: string) => page.locator(`#navigation .lead-tree[data-lead="${id}"]`);
 
 async function open(page: Page, colorScheme: 'light' | 'dark' = 'light'): Promise<void> {
-  await page.addInitScript(theme => localStorage.setItem('pandacode.theme', theme), colorScheme);
+  await page.addInitScript(theme => {
+    localStorage.setItem('pandacode.theme', theme);
+    if (!sessionStorage.getItem('seeded')) { sessionStorage.setItem('seeded', '1'); localStorage.setItem('pandacode.sidebar.expandedLeads', JSON.stringify(['leadtree-lead', 'leadtree-agents'])); }
+  }, colorScheme);
   await page.goto('/?leadtree');
   await expect(lead(page, 'leadtree-lead').locator('.lead-child')).toHaveCount(6, { timeout: 20_000 });
 }
@@ -43,8 +46,14 @@ test.describe('leader tree', () => {
     await expect(tree.locator('.lead-limit')).toHaveText('1 subagent running');
   });
 
-  test('the chevron folds the workers and the choice is remembered', async ({ page }) => {
-    await open(page);
+  test('leaders start folded; the chevron opens them and the choice is remembered', async ({ page }) => {
+    await page.goto('/?leadtree');
+    await expect(page.getByRole('button', { name: /^Show workers of Leader: SEO/ })).toBeVisible({ timeout: 20_000 });
+    await expect(lead(page, 'leadtree-lead')).toHaveCount(0);
+    await page.getByRole('button', { name: /^Show workers of Leader: SEO/ }).click();
+    await expect(lead(page, 'leadtree-lead').locator('.lead-child')).toHaveCount(6);
+    await page.reload();
+    await expect(lead(page, 'leadtree-lead').locator('.lead-child')).toHaveCount(6);
     const toggle = page.getByRole('button', { name: /^Hide workers of Leader: SEO/ });
     await toggle.click();
     await expect(lead(page, 'leadtree-lead')).toHaveCount(0);
