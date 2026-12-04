@@ -46,6 +46,18 @@ test.describe('leader tree', () => {
     await expect(tree.locator('.lead-limit')).toHaveText('1 subagent running');
   });
 
+  test('a tree row with unreadable saved fields names them in its tip', async ({ page }) => {
+    await page.route('**/src/preview.ts*', async route => {
+      const response = await route.fetch();
+      const source = await response.text();
+      const marker = /\{ provider: (["'])claude\1, model: (["'])sonnet\2 \}/;
+      expect(source).toMatch(marker);
+      await route.fulfill({ response, body: source.replace(marker, "{ provider: 'claude', model: 'sonnet', unreadableFields: ['title'] }") });
+    });
+    await open(page);
+    await expect(page.locator('#navigation .task-item[data-id="leadtree-agents"]')).toHaveAttribute('data-tip', /Unreadable saved fields: title/);
+  });
+
   test('leaders start folded; the chevron opens them and the choice is remembered', async ({ page }) => {
     await page.goto('/?leadtree');
     await expect(page.getByRole('button', { name: /^Show workers of Leader: SEO/ })).toBeVisible({ timeout: 20_000 });
