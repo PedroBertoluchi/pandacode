@@ -1919,12 +1919,39 @@ fn claude_saved_settings() -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// The saved effort for a resolved model: `modelSettings.<model>.effortLevel`, else `effortLevel`.
+/// The effort Claude Code applies to a model when no --effort is sent: CLAUDE_CODE_EFFORT_LEVEL, else
+/// its user settings' `modelSettings` entry under the canonical name (no `[1m]` or date suffix), else
+/// the top-level `effortLevel`, which user settings ignore for Opus/Sonnet/Haiku 5.5, Fable 5.2 and newer.
 fn claude_saved_effort(saved: &Value, resolved: Option<&str>) -> Option<String> {
-    resolved
+    if let Some(level) = std::env::var("CLAUDE_CODE_EFFORT_LEVEL").ok().filter(|level| !level.trim().is_empty() && !cfg!(test)) {
+        return Some(level.trim().to_ascii_lowercase());
+    }
+    let canonical = resolved.map(claude_canonical_model);
+    canonical
+        .as_deref()
         .and_then(|model| saved["modelSettings"][model]["effortLevel"].as_str())
-        .or_else(|| saved["effortLevel"].as_str())
+        .or_else(|| canonical.as_deref().is_some_and(claude_top_level_effort_applies).then(|| saved["effortLevel"].as_str()).flatten())
         .map(str::to_owned)
+}
+
+fn claude_canonical_model(model: &str) -> String {
+    let model = model.split('[').next().unwrap_or(model);
+    match model.rsplit_once('-') {
+        Some((stem, date)) if date.len() == 8 && date.bytes().all(|byte| byte.is_ascii_digit()) => stem.to_owned(),
+        _ => model.to_owned(),
+    }
+}
+
+/// Whether user settings' top-level `effortLevel` still reaches this model (only models older than
+/// Opus/Sonnet/Haiku 5.5 and Fable 5.2; anything unrecognized counts as newer).
+fn claude_top_level_effort_applies(model: &str) -> bool {
+    let mut parts = model.strip_prefix("claude-").unwrap_or("").split('-');
+    let family = parts.next().unwrap_or("");
+    let version: Vec<u32> = parts.map_while(|part| part.parse().ok()).collect();
+    let (major, minor) = (version.first().copied(), version.get(1).copied().unwrap_or(0));
+    let Some(major) = major else { return false };
+    let cutoff = match family { "opus" | "sonnet" | "haiku" => (5, 5), "fable" => (5, 2), _ => return false };
+    (major, minor) < cutoff
 }
 
 fn parse_claude_models_saved(result: &Value, saved: &Value) -> Result<Vec<ModelInfo>, String> {
@@ -7787,16 +7814,21 @@ mod tests {
 
     #[test]
     fn claude_default_effort_is_the_saved_setting_for_the_resolved_model() {
-        let saved = json!({"effortLevel":"medium","modelSettings":{"claude-opus-5-5":{"effortLevel":"high"}}});
+        let saved = json!({"effortLevel":"medium","modelSettings":{"claude-opus-5-5":{"effortLevel":"high"},"claude-sonnet-5-5":{"effortLevel":"low"}}});
         let models = parse_claude_models_saved(&json!({"models":[
-            {"value":"opus","resolvedModel":"claude-opus-5-5","supportedEffortLevels":["low","medium","high"]},
-            {"value":"sonnet","resolvedModel":"claude-sonnet-5-5","supportedEffortLevels":["low","medium","high"]},
-            {"value":"haiku","resolvedModel":"claude-haiku-5-5","supportedEffortLevels":["low","high"]}
+            {"value":"default","resolvedModel":"claude-opus-5-5[1m]","supportedEffortLevels":["low","medium","high"]},
+            {"value":"sonnet","resolvedModel":"claude-sonnet-5-5-20261101","supportedEffortLevels":["low","medium","high"]},
+            {"value":"haiku","resolvedModel":"claude-haiku-5-5","supportedEffortLevels":["low","medium","high"]},
+            {"value":"opus-old","resolvedModel":"claude-opus-5","supportedEffortLevels":["low","medium","high"]},
+            {"value":"next","resolvedModel":"claude-mystery-9","supportedEffortLevels":["low","medium","high"]}
         ]}), &saved).unwrap();
         let effort = |id: &str| models.iter().find(|model| model.id == id).unwrap().default_reasoning_effort.clone();
-        assert_eq!(effort("opus").as_deref(), Some("high"));
-        assert_eq!(effort("sonnet").as_deref(), Some("medium"));
+        assert_eq!(effort("default").as_deref(), Some("high"));
+        assert_eq!(effort("sonnet").as_deref(), Some("low"));
+        // User settings' top-level effortLevel does not reach 5.5 models or unknown newer ones, only older ones.
         assert_eq!(effort("haiku"), None);
+        assert_eq!(effort("next"), None);
+        assert_eq!(effort("opus-old").as_deref(), Some("medium"));
     }
 
     #[tokio::test]

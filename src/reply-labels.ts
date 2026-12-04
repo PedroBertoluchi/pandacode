@@ -1,7 +1,7 @@
 /** The labels a reply opens its blocks with (Andamento, Falta, Prova…), as `data-reply-label` ids for styles. */
 const LABELS: Record<string, string> = { Andamento: 'andamento', Resultado: 'resultado', 'Com você': 'com-voce', Pronto: 'pronto', Falta: 'falta', Lembrete: 'lembrete', Prova: 'prova', 'Sessão': 'sessao' };
 const LABEL = new RegExp(`^(${Object.keys(LABELS).join('|')}):`);
-const REPORT = /(?<![\w.~:/\\-])(?:[A-Za-z]:[\\/]|\/)[^\s`'"<>|*?]+?\.(?:html?|pdf|png|jpe?g|svg|webp)(?!\w|\.\w)/gi;
+const REPORT = /(?<![\w.~:/\\-])(?:[A-Za-z]:[\\/]|\/(?!\/))[^\s`'"<>|*?]+?\.(?:html?|pdf|png|jpe?g|svg|webp)(?!\w|\.\w)/gi;
 
 export function replyLabel(text: string): string {
   const match = LABEL.exec(text.trimStart());

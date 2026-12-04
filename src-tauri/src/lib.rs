@@ -3969,18 +3969,53 @@ async fn reveal_path(path: String) -> Result<()> {
 }
 
 /// A report a reply cites (an HTML page, PDF or image), opened in its default viewer. Only
-/// those types, so a path in agent text can never launch a program.
-#[tauri::command]
-async fn open_report(path: String) -> Result<()> {
-    let path = PathBuf::from(path);
+/// those types on a local disk, so a path in agent text can never launch a program or reach
+/// a network share (which would hand the share the user's Windows credentials).
+fn report_target(path: &str) -> Result<PathBuf> {
+    let refuse = || "Only HTML, PDF and image reports on this computer open from a reply.".to_string();
+    let path = Path::new(path);
+    #[cfg(windows)]
+    let local = |path: &Path| matches!(path.components().next(), Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)));
+    #[cfg(not(windows))]
+    let local = |path: &Path| path.to_str().is_some_and(|text| text.starts_with('/') && !text.starts_with("//"));
+    if !path.is_absolute() || !local(path) {
+        return Err(refuse());
+    }
     let target = path.canonicalize().map_err(|_| "This report is no longer on this computer.")?;
     let viewable = target
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| ["html", "htm", "pdf", "png", "jpg", "jpeg", "svg", "webp"].contains(&extension.to_ascii_lowercase().as_str()));
-    if !path.is_absolute() || !target.is_file() || !viewable {
-        return Err("Only HTML, PDF and image reports open from a reply.".into());
+    if !local(&target) || !target.is_file() || !viewable {
+        return Err(refuse());
     }
+    Ok(target)
+}
+
+#[cfg(test)]
+mod report_target_tests {
+    use super::report_target;
+
+    #[test]
+    fn network_relative_and_program_paths_are_refused() {
+        for path in ["//host/share/a.html", r"\\host\share\a.html", r"\\?\UNC\host\share\a.html", "relative/a.html"] {
+            assert!(report_target(path).is_err(), "{path}");
+        }
+        let dir = std::env::temp_dir().join(format!("pandacode-report-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let page = dir.join("r.html");
+        let tool = dir.join("r.exe");
+        std::fs::write(&page, "<p>ok</p>").unwrap();
+        std::fs::write(&tool, "x").unwrap();
+        assert!(report_target(page.to_str().unwrap()).is_ok());
+        assert!(report_target(tool.to_str().unwrap()).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[tauri::command]
+async fn open_report(path: String) -> Result<()> {
+    let target = blocking(move || report_target(&path)).await?;
     #[cfg(target_os = "macos")]
     let mut command = tokio::process::Command::new("/usr/bin/open");
     #[cfg(target_os = "windows")]
