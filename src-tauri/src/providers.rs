@@ -1904,6 +1904,30 @@ fn claude_model_name(entry: &Value, id: &str) -> String {
 }
 
 fn parse_claude_models(result: &Value) -> Result<Vec<ModelInfo>, String> {
+    parse_claude_models_saved(result, &claude_saved_settings())
+}
+
+/// Claude Code's own settings.json, read for the effort it uses when PandaCode sends none.
+fn claude_saved_settings() -> Value {
+    if cfg!(test) {
+        return Value::Null;
+    }
+    crate::agent_usage::claude_config_dir()
+        .and_then(|dir| std::fs::read(dir.join("settings.json")).ok())
+        .filter(|bytes| bytes.len() <= 1024 * 1024)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// The saved effort for a resolved model: `modelSettings.<model>.effortLevel`, else `effortLevel`.
+fn claude_saved_effort(saved: &Value, resolved: Option<&str>) -> Option<String> {
+    resolved
+        .and_then(|model| saved["modelSettings"][model]["effortLevel"].as_str())
+        .or_else(|| saved["effortLevel"].as_str())
+        .map(str::to_owned)
+}
+
+fn parse_claude_models_saved(result: &Value, saved: &Value) -> Result<Vec<ModelInfo>, String> {
     let entries = result["models"].as_array().ok_or(
         "Claude did not return a model catalog; update the CLI or enter a custom model ID",
     )?;
@@ -1919,6 +1943,29 @@ fn parse_claude_models(result: &Value) -> Result<Vec<ModelInfo>, String> {
         if !seen.insert(id) {
             continue;
         }
+        let reasoning_efforts: Vec<ReasoningEffortInfo> = if entry["supportsEffort"] == false {
+            Vec::new()
+        } else {
+            let mut efforts = Vec::new();
+            for id in entry["supportedEffortLevels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .take(16)
+            {
+                if validate_reasoning_effort("claude", Some(id)).is_ok()
+                    && !efforts
+                        .iter()
+                        .any(|effort: &ReasoningEffortInfo| effort.id == id)
+                {
+                    efforts.push(effort_info(id, None));
+                }
+            }
+            efforts
+        };
+        let default_reasoning_effort = claude_saved_effort(saved, entry["resolvedModel"].as_str())
+            .filter(|id| reasoning_efforts.iter().any(|effort| effort.id == *id));
         let model = ModelInfo {
             // Claude Code's catalog flags the models it can run in fast mode.
             speed_tiers: if entry["supportsFastMode"] == true {
@@ -1929,28 +1976,8 @@ fn parse_claude_models(result: &Value) -> Result<Vec<ModelInfo>, String> {
             id: id.into(),
             name: claude_model_name(entry, id),
             description: model_text(entry["description"].as_str(), "", 1000),
-            reasoning_efforts: if entry["supportsEffort"] == false {
-                Vec::new()
-            } else {
-                let mut efforts = Vec::new();
-                for id in entry["supportedEffortLevels"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .take(16)
-                {
-                    if validate_reasoning_effort("claude", Some(id)).is_ok()
-                        && !efforts
-                            .iter()
-                            .any(|effort: &ReasoningEffortInfo| effort.id == id)
-                    {
-                        efforts.push(effort_info(id, None));
-                    }
-                }
-                efforts
-            },
-            default_reasoning_effort: None,
+            reasoning_efforts,
+            default_reasoning_effort,
             context_window: entry["contextWindow"]
                 .as_u64()
                 .filter(|window| *window > 0 && *window <= 1_000_000_000),
@@ -7756,6 +7783,20 @@ mod tests {
         assert_eq!(models[4].name, "Model Name 3.2");
         assert!(parse_claude_models(&json!({})).is_err());
         assert!(parse_claude_models(&json!({"models":vec![json!({});101]})).is_err());
+    }
+
+    #[test]
+    fn claude_default_effort_is_the_saved_setting_for_the_resolved_model() {
+        let saved = json!({"effortLevel":"medium","modelSettings":{"claude-opus-5-5":{"effortLevel":"high"}}});
+        let models = parse_claude_models_saved(&json!({"models":[
+            {"value":"opus","resolvedModel":"claude-opus-5-5","supportedEffortLevels":["low","medium","high"]},
+            {"value":"sonnet","resolvedModel":"claude-sonnet-5-5","supportedEffortLevels":["low","medium","high"]},
+            {"value":"haiku","resolvedModel":"claude-haiku-5-5","supportedEffortLevels":["low","high"]}
+        ]}), &saved).unwrap();
+        let effort = |id: &str| models.iter().find(|model| model.id == id).unwrap().default_reasoning_effort.clone();
+        assert_eq!(effort("opus").as_deref(), Some("high"));
+        assert_eq!(effort("sonnet").as_deref(), Some("medium"));
+        assert_eq!(effort("haiku"), None);
     }
 
     #[tokio::test]

@@ -200,6 +200,9 @@ test('effort is a segmented radiogroup that saves on choice', async ({ page }) =
   await open(page);
   const group = picker(page).getByRole('radiogroup', { name: 'Effort' });
   await expect(group.getByRole('radio', { name: 'Default', exact: true })).toHaveAttribute('aria-checked', 'true');
+  // With no choice saved, the trigger names the effort the harness will use.
+  await expect(trigger(page).locator('.model-effort')).toHaveText('Medium');
+  if (process.env.EFFORT_SHOT) await page.screenshot({ path: process.env.EFFORT_SHOT });
   await expect(group.locator('[data-model-default]')).toHaveText('Medium');
   await expect(group.locator('.segment-thumb')).toHaveCount(1);
   await group.getByRole('radio', { name: 'High', exact: true }).click();
@@ -213,7 +216,7 @@ test('effort is a segmented radiogroup that saves on choice', async ({ page }) =
   await expect.poll(async () => (await task(page)).reasoningEffort).toBe('medium');
   await page.keyboard.press('Home');
   await expect.poll(async () => (await task(page)).reasoningEffort).toBeNull();
-  await expect(trigger(page).locator('.model-effort')).toBeHidden();
+  await expect(trigger(page).locator('.model-effort')).toHaveText('Medium');
   await expect(picker(page)).toBeVisible();
 });
 

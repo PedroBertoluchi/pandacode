@@ -1,6 +1,7 @@
 import { captureFileLinkContext, decorateFileLinks, fileReference } from './file-links.ts';
 import { preserveTranscriptPosition } from './transcript-scroll.ts';
 import { decorateReplyImages } from './reply-images.ts';
+import { decorateReplyLabels, decorateReportButtons } from './reply-labels.ts';
 export function escape(value: unknown): string {
   return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 }
@@ -246,6 +247,8 @@ export async function markdown(target: HTMLElement, value: string, scroll?: HTML
   const write = (html: string): void => {
     target.innerHTML = html;
     decorateFileLinks(target, target);
+    decorateReplyLabels(target);
+    if (target.dataset.markdown) decorateReportButtons(target);
     // Only saved agent replies (`data-markdown`) in a container that loads images: `tool_image` serves a cited path once the reply is saved.
     if (target.dataset.markdown && target.closest('[data-tool-images]')) decorateReplyImages(target);
     options?.afterWrite?.();

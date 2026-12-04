@@ -3968,6 +3968,31 @@ async fn reveal_path(path: String) -> Result<()> {
     Ok(())
 }
 
+/// A report a reply cites (an HTML page, PDF or image), opened in its default viewer. Only
+/// those types, so a path in agent text can never launch a program.
+#[tauri::command]
+async fn open_report(path: String) -> Result<()> {
+    let path = PathBuf::from(path);
+    let target = path.canonicalize().map_err(|_| "This report is no longer on this computer.")?;
+    let viewable = target
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| ["html", "htm", "pdf", "png", "jpg", "jpeg", "svg", "webp"].contains(&extension.to_ascii_lowercase().as_str()));
+    if !path.is_absolute() || !target.is_file() || !viewable {
+        return Err("Only HTML, PDF and image reports open from a reply.".into());
+    }
+    #[cfg(target_os = "macos")]
+    let mut command = tokio::process::Command::new("/usr/bin/open");
+    #[cfg(target_os = "windows")]
+    let mut command = tokio::process::Command::new("explorer");
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut command = tokio::process::Command::new("xdg-open");
+    child_env::sanitize(&mut command);
+    command.arg(target).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+    tokio::time::timeout(std::time::Duration::from_secs(5), command.status()).await.map_err(|_| "Opening the report timed out.")?.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[tauri::command]
 async fn open_workspace_file(state: State<'_, AppState>, project_id: String, session_id: Option<String>, path: String) -> Result<()> {
     let root = state.root(&project_id, session_id.as_deref())?;
@@ -5810,6 +5835,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         read_clipboard_image,
         prompt_image,
         reveal_path,
+        open_report,
         open_third_party_notices,
         open_workspace_file,
         read_document,

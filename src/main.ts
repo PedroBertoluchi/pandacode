@@ -166,6 +166,7 @@ import { LEAD_RETRY, teamActive, teamHeldUntil, type TeamSnapshot, type TeamEven
 import type { ArchitectView } from './architect';
 import { syncOverlayContext } from './overlay-client';
 import { initializeAgentUpdates } from './agent-updates';
+import { installReportButtons } from './reply-labels';
 import { isChatProject, NO_PROJECT } from './chats';
 import { buildCentral, centralBadge, isCentralProject, type CentralInput } from './central-board';
 import { CENTRAL_SHELL, centralBodyHtml, centralSub } from './central-view';
@@ -2016,7 +2017,8 @@ function modelLabel(s?: Session, withEffort = true): string {
 function effortLabel(s: Session): string {
   if (teams.get(s.id)?.config.rosterOnly) return '';
   const model = selectedModel(s), tier = s.codexSettings?.serviceTier;
-  const effort = s.reasoningEffort ? model.reasoningEfforts?.find(effort => effort.id === s.reasoningEffort)?.name ?? s.reasoningEffort : '';
+  const chosen = s.reasoningEffort || model.defaultReasoningEffort || '';
+  const effort = chosen ? model.reasoningEfforts?.find(effort => effort.id === chosen)?.name ?? chosen : '';
   const speed = tier ? model.speedTiers?.find(speed => speed.id === tier)?.name ?? '' : '';
   return [effort, speed].filter(Boolean).join(' · ');
 }
@@ -2039,15 +2041,24 @@ function teamModelLabel(s?: Session): string {
   return count ? `+${count} ${count === 1 ? 'model' : 'models'}${team?.pendingSetup ? ' · queued' : ''}` : '';
 }
 /** The model pill's tooltip names the model and effort, which an icon-only tray no longer shows. */
+/** Installed CLI versions by provider, from the agent update checks. */
+const agentVersions = new Map<string, string>();
+function versionLabel(s: Session): string {
+  const version = agentVersions.get(s.provider);
+  return version ? `${provider(s.provider)?.name ?? s.provider} ${version}` : '';
+}
 function modelTitle(s: Session): string {
-  const team = teams.get(s.id), effort = effortLabel(s);
-  return `${modelLabel(s, false)}${effort ? ` · ${effort}` : ''} — ${team && !team.config.auto ? 'Choose team profile and models' : 'Choose harness and model'}`;
+  const team = teams.get(s.id), effort = effortLabel(s), version = versionLabel(s);
+  const defaulted = effort && !s.reasoningEffort ? ' (default)' : '';
+  return `${modelLabel(s, false)}${effort ? ` · ${effort}${defaulted}` : ''}${version ? ` · ${version}` : ''} — ${team && !team.config.auto ? 'Choose team profile and models' : 'Choose harness and model'}`;
 }
 function refreshModelLabels(): void {
   const s = session(); if (!s) return;
   const name = modelLabel(s, false), effort = effortLabel(s);
   document.querySelectorAll<HTMLElement>('[data-model-label]').forEach(label => { if (label.textContent !== name) label.textContent = name; });
   document.querySelectorAll<HTMLElement>('[data-effort-label]').forEach(label => { if (label.textContent !== effort) label.textContent = effort; label.hidden = !effort; label.closest<HTMLElement>('.model-effort-pill')?.toggleAttribute('hidden', !effort); });
+  const version = versionLabel(s);
+  document.querySelectorAll<HTMLElement>('[data-model-version]').forEach(label => { if (label.textContent !== version) label.textContent = version; label.hidden = !version; });
   const teamLabel = teamModelLabel(s);
   document.querySelectorAll<HTMLElement>('[data-team-model-label]').forEach(label => {
     if (label.textContent !== teamLabel) label.textContent = teamLabel;
@@ -4767,7 +4778,7 @@ document.addEventListener('input', event => { if ((event.target as Element | nul
 /** The composer's harness/model trigger. `main` marks the open thread's (its id and the labels refreshModelLabels updates). */
 function modelTriggerHtml(s: Session, locked: boolean, main = false): string {
   const teamLabel = teamModelLabel(s), effort = effortLabel(s);
-  return `<button type="button" ${main ? 'id="model-picker-trigger" ' : ''}class="model-picker" data-action="model" aria-label="${escape(`Model: ${modelLabel(s)}`)}" aria-description="${escape(['Choose harness and model', teamLabel].filter(Boolean).join('. '))}" aria-haspopup="dialog" aria-expanded="false" data-tip="${escape(modelTitle(s))}" ${locked ? 'disabled' : ''}>${triggerLogo(s)}<span class="model-detail"${main ? ' data-model-label' : ''}>${escape(modelLabel(s, false))}</span><span class="model-effort-pill" ${effort ? '' : 'hidden'}>${GAUGE_ICON}<span class="model-effort"${main ? ' data-effort-label' : ''} ${effort ? '' : 'hidden'}>${escape(effort)}</span></span><span class="team-model-count"${main ? ' data-team-model-label' : ''} ${teamLabel ? '' : 'hidden'}>${teamLabel}</span>${icon('down')}</button>`;
+  return `<button type="button" ${main ? 'id="model-picker-trigger" ' : ''}class="model-picker" data-action="model" aria-label="${escape(`Model: ${modelLabel(s)}`)}" aria-description="${escape(['Choose harness and model', teamLabel].filter(Boolean).join('. '))}" aria-haspopup="dialog" aria-expanded="false" data-tip="${escape(modelTitle(s))}" ${locked ? 'disabled' : ''}>${triggerLogo(s)}<span class="model-detail"${main ? ' data-model-label' : ''}>${escape(modelLabel(s, false))}</span><span class="model-effort-pill" ${effort ? '' : 'hidden'}>${GAUGE_ICON}<span class="model-effort"${main ? ' data-effort-label' : ''} ${effort ? '' : 'hidden'}>${escape(effort)}</span></span>${main ? `<span class="model-version" data-model-version ${versionLabel(s) ? '' : 'hidden'}>${escape(versionLabel(s))}</span>` : ''}<span class="team-model-count"${main ? ' data-team-model-label' : ''} ${teamLabel ? '' : 'hidden'}>${teamLabel}</span>${icon('down')}</button>`;
 }
 function modeTriggerHtml(s: Session, disabled: boolean, main = false): string {
   const behavior = composerApprovalMode(s);
@@ -10682,9 +10693,12 @@ startLoopAnimations();
 mountUpdatePill($('#update-status') as HTMLButtonElement, updates);
 const agentUpdates = initializeAgentUpdates({
   modal, closeModal, report, providers: () => state.providers, busy: () => state.sessions.some(task => isRunning(task.id)),
+  versions: entries => { for (const entry of entries) for (const id of [entry.provider, ...entry.providers]) entry.installedVersion ? agentVersions.set(id, entry.installedVersion) : agentVersions.delete(id); refreshModelLabels(); },
+  updated: (name, version) => notify(`${name} updated${version ? ` to ${version}` : ''}. New turns use it.`),
   providersChanged: async () => { await discoverSettingsProviders(); refreshModelLabels(); slashPicker?.refresh(true); },
 });
 window.addEventListener('pagehide', () => agentUpdates.dispose(), { once: true });
+installReportButtons(path => call('open_report', { path }), report);
 // A New task's text is kept per project, since its draft session does not outlive the launch.
 state.drafts.newTaskKey = id => { const task = state.sessions.find(s => s.id === id); return task?.draft ? NEW_TASK_DRAFT + task.projectId : undefined; };
 expireDraftsWhileRunning(state.drafts);
