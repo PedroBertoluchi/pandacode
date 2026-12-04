@@ -10692,7 +10692,7 @@ startIpcHeartbeat();
 startLoopAnimations();
 mountUpdatePill($('#update-status') as HTMLButtonElement, updates);
 const agentUpdates = initializeAgentUpdates({
-  modal, closeModal, report, providers: () => state.providers,
+  modal, closeModal, report, providers: () => state.providers, busy: () => state.sessions.some(task => isRunning(task.id)),
   versions: entries => { for (const entry of entries) for (const id of [entry.provider, ...entry.providers]) entry.installedVersion ? agentVersions.set(id, entry.installedVersion) : agentVersions.delete(id); refreshModelLabels(); },
   updated: (name, version) => notify(`${name} updated${version ? ` to ${version}` : ''}. New turns use it.`),
   providersChanged: async () => { await discoverSettingsProviders(); refreshModelLabels(); slashPicker?.refresh(true); },

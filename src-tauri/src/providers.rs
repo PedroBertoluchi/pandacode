@@ -22,7 +22,7 @@ mod goals;
 mod host_inputs;
 pub(crate) mod host_tools;
 mod mcp_host;
-mod warm;
+pub(crate) mod warm;
 mod cli_versions;
 
 pub(crate) use cli_versions::VersionReport;

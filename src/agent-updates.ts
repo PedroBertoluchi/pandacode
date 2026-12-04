@@ -26,16 +26,18 @@ export interface AgentUpdatesHost {
   providersChanged(): Promise<void>;
   providers(): Provider[];
   report(error: unknown): void;
+  busy(): boolean;
   versions(entries: AgentUpdate[]): void;
   updated(name: string, version: string | null): void;
 }
 export interface AgentUpdatesController { show(): Promise<void>; providersChanged(): void; dispose(): void; }
 
-const CHECK_INTERVAL = 6 * 60 * 60 * 1000;
+const CHECK_INTERVAL = 60 * 60 * 1000;
+const AUTO_INSTALL_EVERY = 5 * 60 * 1000;
 const DISMISS_KEY = 'pandacode.agent-updates.dismissed';
 const errorText = (error: unknown): string => error instanceof Error ? error.message : typeof error === 'string' ? error : 'Could not complete the request. Try again.';
 
-/** Checks are automatic; installers run only after an explicit Update click. */
+/** Checks run hourly; an available update installs by itself while no agent is running (each turn starts a new CLI process, so the next turn uses it). */
 export function initializeAgentUpdates(host: AgentUpdatesHost): AgentUpdatesController {
   let disposed = false, lastCheck = 0, checking: Promise<void> | undefined, checkError = '';
   let updates: AgentUpdate[] = [], popup: HTMLElement | undefined, dialogBody: HTMLElement | undefined;
@@ -148,7 +150,7 @@ export function initializeAgentUpdates(host: AgentUpdatesHost): AgentUpdatesCont
       const check = dialogBody!.querySelector<HTMLButtonElement>('.agent-updates-check')!;
       check.disabled = Boolean(checking || pending.size); check.setAttribute('aria-busy', String(Boolean(checking)));
       const status = dialogBody!.querySelector<HTMLElement>('.agent-updates-status')!;
-      status.textContent = checkError || (checking ? 'Checking installed agents…' : 'Checks run every 6 hours. Updates start only when you choose Update.');
+      status.textContent = checkError || (checking ? 'Checking installed agents…' : 'Checks run every hour. Updates install by themselves while no agent is running.');
       status.classList.toggle('is-error', Boolean(checkError)); status.setAttribute('role', checkError ? 'alert' : 'status');
     }
     syncPopup();
@@ -164,6 +166,11 @@ export function initializeAgentUpdates(host: AgentUpdatesHost): AgentUpdatesCont
     if (pending.size) return;
     void check(false, true);
   }
+  function autoInstall(): void {
+    if (disposed || checking || pending.size || host.busy()) return;
+    const next = candidates().find(entry => entry.canUpdate && !failures.has(entry.provider));
+    if (next) void update(next.provider, true);
+  }
   function check(force: boolean, automatic = false): Promise<void> {
     if (disposed || pending.size) return Promise.resolve();
     if (checking) return checking;
@@ -176,12 +183,12 @@ export function initializeAgentUpdates(host: AgentUpdatesHost): AgentUpdatesCont
         updates = result; failures.clear(); host.versions(updates);
         if (automatic && presentation === manualRevision) allowPopup = true;
       } catch (error) { if (!disposed) checkError = errorText(error); }
-      finally { checking = undefined; if (!disposed) { render(); schedule(); } }
+      finally { checking = undefined; if (!disposed) { render(); schedule(); autoInstall(); } }
     })();
     render();
     return checking;
   }
-  async function update(provider: ProviderId): Promise<void> {
+  async function update(provider: ProviderId, automatic = false): Promise<void> {
     const entry = updates.find(entry => entry.provider === provider);
     if (disposed || checking || pending.size || !entry || !installed(entry) || entry.status !== 'available' || !entry.canUpdate) return;
     pending.set(provider, { provider, phase: 'updating', message: 'Starting update…' }); failures.delete(provider); render();
@@ -194,7 +201,11 @@ export function initializeAgentUpdates(host: AgentUpdatesHost): AgentUpdatesCont
       // Refreshing selectors is separate from the installer result. A discovery
       // failure must never present a successful installation as safe to retry.
       try { await host.providersChanged(); } catch (error) { if (!disposed) host.report(error); }
-    } catch (error) { if (!disposed) failures.set(provider, errorText(error)); }
+    } catch (error) {
+      // update_agent throws only when it refuses to start (work in progress, a changed install); a failed
+      // install comes back as a row with status 'error'. So an automatic refusal just waits for the next try.
+      if (!disposed && !automatic) failures.set(provider, errorText(error));
+    }
     finally { pending.delete(provider); if (!disposed) { render(); schedule(); } }
   }
   function onClick(event: MouseEvent): void {
@@ -227,8 +238,9 @@ export function initializeAgentUpdates(host: AgentUpdatesHost): AgentUpdatesCont
     pending.set(value.provider, value); render();
   }).then(off => { if (disposed) off(); else unlisten = off; }).catch(() => { /* The IPC result still reports success or failure. */ });
   schedule();
+  const installTimer = window.setInterval(autoInstall, AUTO_INSTALL_EVERY);
   return { show, providersChanged: render, dispose() {
-    disposed = true; clearTimeout(timer); unlisten?.(); overlayObserver.disconnect();
+    disposed = true; clearTimeout(timer); clearInterval(installTimer); unlisten?.(); overlayObserver.disconnect();
     document.removeEventListener('visibilitychange', visibility); window.removeEventListener('focus', backgroundCheck);
     hidePopup(); dialogBody?.removeEventListener('click', onClick); dialogBody = undefined;
   } };
