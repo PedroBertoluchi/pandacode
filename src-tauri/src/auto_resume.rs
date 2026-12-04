@@ -1,4 +1,6 @@
 use crate::AppState;
+use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tauri::Manager;
@@ -6,7 +8,10 @@ use tauri::Manager;
 pub(crate) const PROMPT: &str = "PandaCode restarted in the middle of this turn (update or recovery). Continue where you left off.";
 const RECENT_MS: i64 = 6 * 60 * 60 * 1000;
 const SETTLE: Duration = Duration::from_secs(10);
+const RETRY: Duration = Duration::from_secs(30);
+const ROUNDS: usize = 20;
 const PLANNED: &str = "resume-after-restart.json";
+const LOG: &str = "auto-resume.log";
 
 fn planned_path(app: &tauri::AppHandle) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|dir| dir.join(PLANNED))
@@ -15,8 +20,29 @@ fn planned_path(app: &tauri::AppHandle) -> Option<PathBuf> {
 pub(crate) fn remember(app: &tauri::AppHandle, ids: &[String]) {
     let Some(path) = planned_path(app) else { return };
     if let Err(error) = std::fs::write(&path, serde_json::to_vec(ids).unwrap_or_default()) {
-        eprintln!("Could not remember the tasks to resume after the restart: {error}");
+        note(app, &format!("could not remember the tasks to resume: {error}"));
     }
+}
+
+fn note(app: &tauri::AppHandle, line: &str) {
+    let Ok(dir) = app.path().app_data_dir() else { return };
+    if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(LOG)) {
+        let _ = writeln!(log, "{} {line}", crate::storage::now());
+    }
+}
+
+#[tauri::command]
+pub fn prepare_update_restart(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> crate::Result<()> {
+    let cloud: HashSet<String> = state.store.lock().ok().and_then(|store| crate::cloud_agents::active_runs(&store).ok()).unwrap_or_default().into_iter().collect();
+    let running: Vec<String> = crate::run_requests::lock_agents(&state.agents)
+        .map_err(|e| e.to_string())?
+        .keys()
+        .filter(|id| !cloud.contains(*id))
+        .cloned()
+        .collect();
+    note(&app, &format!("update restart with {} running", running.len()));
+    remember(&app, &running);
+    Ok(())
 }
 
 fn take_planned(path: &Path) -> Vec<String> {
@@ -29,20 +55,65 @@ pub(crate) fn start(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(SETTLE).await;
         let planned = planned_path(&app).map(|path| take_planned(&path)).unwrap_or_default();
-        let state = app.state::<AppState>();
-        let ids = match state.store.lock() {
-            Ok(store) => interrupted(&store, crate::storage::now() - RECENT_MS, &planned),
-            Err(_) => return,
-        };
-        for id in ids.unwrap_or_else(|error| {
-            eprintln!("Could not list tasks to resume after restart: {error}");
-            Vec::new()
-        }) {
-            if let Err(error) = crate::send_prompt(app.clone(), state.clone(), id.clone(), PROMPT.into(), None).await {
-                eprintln!("Could not resume task {id} after restart: {error}");
+        let since = crate::storage::now() - RECENT_MS;
+        let mut done = HashSet::new();
+        for round in 1..=ROUNDS {
+            let state = app.state::<AppState>();
+            let found = match state.store.lock() {
+                Ok(store) => Ok((interrupted(&store, since, &planned), interrupted_teams(&store, since))),
+                Err(_) => Err("the store is unavailable".to_string()),
+            };
+            let (solo, teams) = match found {
+                Ok(found) => found,
+                Err(error) => {
+                    note(&app, &format!("round {round}: could not list tasks to resume: {error}"));
+                    tokio::time::sleep(RETRY).await;
+                    continue;
+                }
+            };
+            let solo = solo.unwrap_or_else(|error| {
+                note(&app, &format!("round {round}: could not list tasks to resume: {error}"));
+                Vec::new()
+            });
+            let teams = teams.unwrap_or_else(|error| {
+                note(&app, &format!("round {round}: could not list teams to resume: {error}"));
+                Vec::new()
+            });
+            let mut failed = false;
+            for id in solo {
+                if done.contains(&id) {
+                    continue;
+                }
+                let result = crate::send_prompt(app.clone(), state.clone(), id.clone(), PROMPT.into(), None).await;
+                failed |= outcome(&app, round, &id, "task", result, &mut done);
             }
+            for id in teams {
+                if done.contains(&id) {
+                    continue;
+                }
+                let result = crate::architect::architect_control(app.clone(), state.clone(), id.clone(), "resume".into()).await.map(|_| ());
+                failed |= outcome(&app, round, &id, "team", result, &mut done);
+            }
+            if !failed {
+                break;
+            }
+            tokio::time::sleep(RETRY).await;
         }
     });
+}
+
+fn outcome(app: &tauri::AppHandle, round: usize, id: &str, kind: &str, result: crate::Result<()>, done: &mut HashSet<String>) -> bool {
+    match result {
+        Ok(()) => {
+            note(app, &format!("round {round}: resumed {kind} {id}"));
+            done.insert(id.to_string());
+            false
+        }
+        Err(error) => {
+            note(app, &format!("round {round}: could not resume {kind} {id}: {error}"));
+            true
+        }
+    }
 }
 
 const ELIGIBLE: &str = "status='interrupted' AND archived=0 AND draft=0 AND remote_device IS NULL
@@ -74,6 +145,25 @@ pub(crate) fn interrupted(store: &crate::storage::Store, since: i64, planned: &[
         }
     }
     Ok(solo)
+}
+
+pub(crate) fn interrupted_teams(store: &crate::storage::Store, since: i64) -> crate::Result<Vec<String>> {
+    let mut statement = store
+        .db
+        .prepare(
+            "SELECT t.session_id FROM architect_team_meta t JOIN sessions s ON s.id=t.session_id
+             WHERE t.status='interrupted' AND s.archived=0 AND s.remote_device IS NULL
+               AND s.id NOT IN (SELECT session_id FROM bot_threads) AND s.id NOT IN (SELECT session_id FROM bot_tasks)
+               AND EXISTS(SELECT 1 FROM sessions x WHERE (x.id=t.session_id OR x.id IN (SELECT session_id FROM architect_workers WHERE parent_session_id=t.session_id))
+                          AND x.status='interrupted' AND x.restart_interrupted=1 AND x.updated_at>=?1)
+             ORDER BY s.updated_at",
+        )
+        .map_err(|error| error.to_string())?;
+    let ids = statement
+        .query_map([since], |row| row.get::<_, String>(0))
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>();
+    ids.map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -112,5 +202,26 @@ mod tests {
         std::fs::write(&path, br#"["a","b"]"#).unwrap();
         assert_eq!(super::take_planned(&path), vec!["a".to_string(), "b".to_string()]);
         assert!(super::take_planned(&path).is_empty());
+    }
+
+    #[test]
+    fn resumes_only_teams_a_recent_restart_interrupted() {
+        let store = crate::storage::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let project = store.add_project(&std::env::temp_dir()).unwrap();
+        let ids: Vec<String> = (0..5).map(|_| store.create_session(&project.id, "claude", "sonnet", "auto").unwrap().id).collect();
+        let (lead, worker, paused, old, paused_worker) = (&ids[0], &ids[1], &ids[2], &ids[3], &ids[4]);
+        store.db.execute("PRAGMA foreign_keys=OFF", []).unwrap();
+        for (id, status) in [(lead, "interrupted"), (paused, "paused"), (old, "interrupted")] {
+            store.db.execute("INSERT INTO architect_teams(session_id,content) VALUES(?1,json_object('status',?2))", [id.as_str(), status]).unwrap();
+        }
+        for (parent, child) in [(lead, worker), (paused, paused_worker)] {
+            store.db.execute("INSERT INTO architect_workers(parent_session_id,worker_id,session_id) VALUES(?1,'w',?2)", [parent, child]).unwrap();
+        }
+        let now = crate::storage::now();
+        store.db.execute("UPDATE sessions SET draft=0,status='interrupted',restart_interrupted=1,updated_at=?1", [now]).unwrap();
+        store.db.execute("UPDATE sessions SET updated_at=0 WHERE id=?1", [old]).unwrap();
+        assert_eq!(super::interrupted_teams(&store, now - 60_000).unwrap(), vec![lead.clone()]);
+        store.db.execute("UPDATE sessions SET restart_interrupted=0 WHERE id IN (?1,?2)", [lead, worker]).unwrap();
+        assert!(super::interrupted_teams(&store, now - 60_000).unwrap().is_empty());
     }
 }

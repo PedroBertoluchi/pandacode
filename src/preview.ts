@@ -2311,6 +2311,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
     case 'feature_requests_set_enabled': featureRequestsOn = Boolean(args.enabled); emit('feature-requests-changed', {}); break;
     case 'open_support': window.open('https://github.com/aicodeking/pandacode/issues', '_blank', 'noopener,noreferrer'); break;
     case 'local_sign_app': break;
+    case 'prepare_update_restart': break;
     case 'app_update_install_supported': result = true; break;
     case 'support_details': result = { version: 'Preview', platform: 'Browser preview', architecture: 'Not reported' }; break;
     case 'browser_inspect': result = args.action === 'read' ? { url: browserState.url, title: browserState.title, text: 'Browser preview sample page', elements: [] } : { dispatched: true }; break;

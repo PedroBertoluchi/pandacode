@@ -117,6 +117,7 @@ export function startAppUpdates(host: UpdatesHost): AppUpdates {
     try {
       // Waits out the startup signing pass so it never touches a bundle mid-install.
       await localSign();
+      try { await call('prepare_update_restart'); } catch (cause) { console.warn('Could not remember running tasks before the update:', cause); }
       await pending.install();
       await localSign();
       // Restart through our own command: Tauri's macOS relaunch opens the bundle with

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 
 // The pure parts of the updater: modes, when a downloaded update may restart the app, and what About says.
 const { readyToRestart, restartNow, downloadsOnItsOwn, parseUpdateMode, updatePrompt, describeUpdate, IDLE_BEFORE_RESTART, MAX_WAIT_FOR_AGENTS } = await import('../src/app-updates-policy.ts');
@@ -63,3 +64,9 @@ test('About explains each state in one line', () => {
   assert.match(describeUpdate({ kind: 'error', message: 'offline' }, 'automatic'), /offline$/);
 });
 
+
+test('running tasks are remembered before the installer can exit the process (Windows exits inside install)', async () => {
+  const source = await readFile(new URL('../src/app-updates.ts', import.meta.url), 'utf8');
+  const remember = source.indexOf("call('prepare_update_restart')");
+  assert.ok(remember > -1 && remember < source.indexOf('pending.install()'));
+});
