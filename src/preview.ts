@@ -2864,6 +2864,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
       previewExplorer.save(args, original); result = null; break;
     }
     case 'open_workspace_file': result = null; break;
+    case 'open_report': if (!/\.(?:html?|pdf|png|jpe?g|svg|webp)$/i.test(String(args.path ?? ''))) throw new Error('Only HTML, PDF and image reports open from a reply.'); result = null; break;
     case 'get_metrics': result = { coreRssBytes: 0, activeAgents: timers.size, activeTerminals: 0, databaseBytes: 0 }; break;
     case 'get_terminal_activity': result = { running: false, processNames: [], uncertain: false }; break;
     case 'get_run_script': result = null; break;

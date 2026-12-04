@@ -26,6 +26,8 @@ export interface AgentUpdatesHost {
   providersChanged(): Promise<void>;
   providers(): Provider[];
   report(error: unknown): void;
+  versions(entries: AgentUpdate[]): void;
+  updated(name: string, version: string | null): void;
 }
 export interface AgentUpdatesController { show(): Promise<void>; providersChanged(): void; dispose(): void; }
 
@@ -171,7 +173,7 @@ export function initializeAgentUpdates(host: AgentUpdatesHost): AgentUpdatesCont
       try {
         const result = await call<AgentUpdate[]>('check_agent_updates', { force });
         if (disposed) return;
-        updates = result; failures.clear();
+        updates = result; failures.clear(); host.versions(updates);
         if (automatic && presentation === manualRevision) allowPopup = true;
       } catch (error) { if (!disposed) checkError = errorText(error); }
       finally { checking = undefined; if (!disposed) { render(); schedule(); } }
@@ -187,6 +189,8 @@ export function initializeAgentUpdates(host: AgentUpdatesHost): AgentUpdatesCont
       const result = await call<AgentUpdate>('update_agent', { provider });
       if (disposed) return;
       updates = updates.map(entry => entry.provider === provider ? result : entry);
+      host.versions(updates);
+      if (result.status !== 'error' && result.installedVersion !== entry.installedVersion) host.updated(result.name, result.installedVersion);
       // Refreshing selectors is separate from the installer result. A discovery
       // failure must never present a successful installation as safe to retry.
       try { await host.providersChanged(); } catch (error) { if (!disposed) host.report(error); }

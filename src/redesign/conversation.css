@@ -83,8 +83,11 @@ html[data-theme] .workspace .conversation-pane .composer-tray :is(#team-trigger,
 .conversation-pane .composer-tray .model-picker{flex:0 1 auto;min-width:0}
 .conversation-pane .composer-tray .model-detail{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @container composer (max-width:980px){
-  .conversation-pane .composer-tray :is(.model-effort,.team-model-count){display:none}
+  .conversation-pane .composer-tray :is(.model-version,.team-model-count){display:none}
   .conversation-pane .composer-tray .model-effort-pill{margin-left:8px}
+}
+@container composer (max-width:720px){
+  .conversation-pane .composer-tray .model-effort{display:none}
 }
 
 /* ---------- The tray's checkout items: computer and checkout kind after Saver, the branch and any PR at the far right. The bar is display:contents, so they are the tray's own flex items. ---------- */

@@ -1,6 +1,7 @@
 import { markdownCache, markdownHtml, markdownNodes } from './dom.ts';
 import { captureFileLinkContext, decorateFileLinks, retainFileLink } from './file-links.ts';
 import { preserveTranscriptPosition } from './transcript-scroll.ts';
+import { decorateReplyLabels } from './reply-labels.ts';
 
 // `source` is the settled prefix already painted as `nodes` leading children of the target (its HTML
 // in `settledHtml`, one part per paint); only the open tail after it is parsed again. `deferred` is
@@ -128,6 +129,7 @@ function prepare(nodes: DocumentFragment, target: HTMLElement, patched = false):
     open.replaceWith(label);
   }
   decorateFileLinks(nodes, target);
+  decorateReplyLabels(nodes);
   return [...nodes.childNodes];
 }
 
