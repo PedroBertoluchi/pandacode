@@ -158,7 +158,8 @@ pub(crate) fn interrupted(store: &crate::storage::Store, since: i64, planned: &[
 fn skipped(store: &crate::storage::Store, since: i64) -> crate::Result<Vec<String>> {
     let mut statement = store
         .db
-        .prepare(&format!("SELECT id FROM sessions WHERE {ELIGIBLE} AND restart_interrupted=1 AND updated_at<?1 AND updated_at>=?2 ORDER BY updated_at"))
+        .prepare(&format!("SELECT id FROM sessions WHERE {ELIGIBLE} AND restart_interrupted=1 AND updated_at<?1 AND updated_at>=?2
+             AND id NOT IN (SELECT session_id FROM architect_workers) AND id NOT IN (SELECT session_id FROM architect_team_meta) ORDER BY updated_at"))
         .map_err(|error| error.to_string())?;
     let ids = statement
         .query_map([since, since - SKIPPED_MS], |row| row.get::<_, String>(0))
@@ -220,11 +221,13 @@ mod tests {
     fn a_crash_overnight_still_resumes_but_a_day_old_one_is_only_logged() {
         let store = crate::storage::Store::open(std::path::Path::new(":memory:")).unwrap();
         let project = store.add_project(&std::env::temp_dir()).unwrap();
-        let ids: Vec<String> = (0..3).map(|_| store.create_session(&project.id, "claude", "sonnet", "auto").unwrap().id).collect();
+        let ids: Vec<String> = (0..4).map(|_| store.create_session(&project.id, "claude", "sonnet", "auto").unwrap().id).collect();
+        store.db.execute("PRAGMA foreign_keys=OFF", []).unwrap();
+        store.db.execute("INSERT INTO architect_workers(parent_session_id,worker_id,session_id) VALUES('lead','w',?1)", [&ids[3]]).unwrap();
         let now = crate::storage::now();
         let hour = 60 * 60 * 1000;
         store.db.execute("UPDATE sessions SET draft=0,status='interrupted',restart_interrupted=1", []).unwrap();
-        for (id, age) in [(&ids[0], 10 * hour), (&ids[1], 25 * hour), (&ids[2], 9 * 24 * hour)] {
+        for (id, age) in [(&ids[0], 10 * hour), (&ids[1], 25 * hour), (&ids[2], 9 * 24 * hour), (&ids[3], 25 * hour)] {
             store.db.execute("UPDATE sessions SET updated_at=?2 WHERE id=?1", rusqlite::params![id, now - age]).unwrap();
         }
         let since = now - super::RECENT_MS;
