@@ -38,6 +38,8 @@ mod command_operations;
 mod context_recovery;
 mod conversation_fork;
 mod conversation_import;
+#[cfg(target_os = "macos")]
+mod deep_link;
 mod design;
 mod feature_requests;
 mod progress;
@@ -1087,6 +1089,13 @@ async fn remove_project(state: State<'_, AppState>, project_id: String) -> Resul
     }
     skill_manager::projects_changed();
     removed
+}
+/// Sets a project's in-app display name; an empty value clears it. The folder path and name
+/// never change. The project list is keyed by id, so a removed project's name is not inherited.
+#[tauri::command]
+async fn rename_project(state: State<'_, AppState>, project_id: String, name: String) -> Result<Project> {
+    let store = state.store.clone();
+    blocking(move || store.lock().map_err(|e| e.to_string())?.set_project_display_name(&project_id, &name)).await
 }
 fn project_session_ids(store: &storage::Store, project_id: &str) -> Result<Vec<String>> {
     let mut stmt = store.db.prepare("SELECT id FROM sessions WHERE project_id=?1").map_err(|e| e.to_string())?;
@@ -5313,6 +5322,44 @@ fn setup_common(app: &tauri::App) -> crate::Result<PathBuf> {
     Ok(dir)
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct PendingDeepLink {
+    ready: bool,
+    task: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+fn deliver_deep_link_task(app: &tauri::AppHandle, task: String) {
+    let Some(state) = app.try_state::<Mutex<PendingDeepLink>>() else { return };
+    let main = app.get_webview_window("main");
+    let mut pending = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match main.filter(|_| pending.ready) {
+        Some(main) => {
+            drop(pending);
+            let _ = main.emit("overlay-open-task", serde_json::json!({ "sessionId": task }));
+        }
+        None => pending.task = Some(task),
+    }
+}
+
+/// The desktop calls this after it has subscribed to overlay task events.
+#[tauri::command]
+fn take_pending_deep_link(app: tauri::AppHandle) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let state = app.state::<Mutex<PendingDeepLink>>();
+        let mut pending = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        pending.ready = true;
+        pending.task.take()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        None
+    }
+}
+
 /// Sent (no payload) to the main webview once a deliberate exit is committed, before shutdown.
 const APP_QUITTING_EVENT: &str = "app-quitting";
 
@@ -5327,6 +5374,12 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
             tauri::WindowEvent::Destroyed => crash_guard::window_focused(label, false),
             _ => {}
         }
+    }
+    // A `pandacode://open?session=<id>` link from another app (Tuck's notch, a script).
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Opened { urls } = &event {
+        deep_link::open_urls(app, urls);
+        return;
     }
     // A Dock click: other PandaCode windows can be up while the main one is hidden, so always show it.
     #[cfg(target_os = "macos")]
@@ -5478,6 +5531,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
     let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         notifications::notifications_show,
         voice::voice_configuration,
+        take_pending_deep_link,
         voice::voice_save_profile,
         voice::voice_select_profile,
         voice::voice_delete_profile,
@@ -5744,6 +5798,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         project_hint_folders,
         add_project,
         remove_project,
+        rename_project,
         relink_project,
         list_sessions,
         pin_session,
@@ -5812,6 +5867,8 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         merge_worktree,
         recreate_worktree,
         github_status,
+        github::gh_status,
+        github::gh_install,
         github_repos,
         project_icon,
         github_repo_pulls,
@@ -5831,6 +5888,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         github_detect_pull_request,
         github_link_pull_request,
         simulator::commands::simulator_status,
+        simulator::commands::simulator_axe_install,
         simulator::commands::simulator_select,
         simulator::commands::simulator_create_duo,
         simulator::commands::simulator_pose,
@@ -5864,6 +5922,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         cloud::commands::cloud_colab_usage,
         cloud::commands::cloud_colab_set_config,
         cloud::commands::cloud_colab_install_cli,
+        cloud::commands::cloud_colab_uv_install,
         cloud::commands::cloud_colab_thread_runtimes,
         cloud::commands::cloud_colab_runtime_action,
         cloud::commands::cloud_machines,
@@ -5896,6 +5955,8 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         skills::skills_deactivate_all,
         skills::skills_matrix,
         skills::skills_scan,
+        skills::skills_curate,
+        skills::skills_set_pinned,
         skills::skills_remove,
         set_task_link,
         import_prompt_image,
@@ -6068,6 +6129,8 @@ pub fn run() {
                 }
             });
             // A failure here is not a crash: say why and exit, never a relaunch into it.
+            #[cfg(target_os = "macos")]
+            app.manage(Mutex::new(PendingDeepLink::default()));
             let ready = (|| -> Result<()> {
                 let dir = setup_common(app)?;
                 app.manage(voice::Voice::new(dir.clone()));
