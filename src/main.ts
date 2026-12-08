@@ -1,3 +1,4 @@
+import { copyToClipboard } from './clipboard.ts';
 import { decodeHandoff, historicalProvider } from './provider-handoff';
 import { ACCOUNT_SWITCH_PREFIX, accountSwitchDetail } from './account-switch-note';
 import { revealSetting } from './settings-reveal';
@@ -85,11 +86,13 @@ import { PROJECT_LINKS } from './about-settings';
 import { bindMessageActions, messageActionsHtml } from './message-actions';
 import { providerLogo } from './provider-logos';
 import { decodeToolActivity, groupToolRuns, renderToolActivity, renderToolGroup, renderToolStatus, toolStackHtml } from './tool-activity';
+import { recordTool } from './tool-failure-stats';
 import { describeTool, kindIcon, summarizeTools, toolKind, traceRowHtml } from './tool-trace';
 import { choreograph, enterHeader, enterText, foldTurn, foldWait, readingTrace, revealRow } from './trace-motion';
 import { groupTurns, normalizeCardTurns, mergeLeadTurns, splitLiveExchange, combineChanges, formatDuration, turnLabel, type TranscriptTurn } from './turn-activity';
 import { initializeNativeAppearance } from './appearance';
 import { restoreSolidSurfaces, setSolidSurfacesEnabled, solidSurfacesEnabled } from './solid-surfaces';
+import { animateMotion, prefersReducedMotion, restoreReducedMotion } from './reduced-motion';
 import { markSoftwareRenderer } from './gpu-renderer';
 import { currentTheme, setTheme } from './theme';
 import { palette, SKY_SCENE } from './palette';
@@ -146,6 +149,7 @@ import { keepToastClear } from './toast-clearance';
 import { NEW_TASK_DRAFT, PersistedDrafts, browserDraftTimer, flushDraftsOnLeave, channelDraftKey, dropRemovedChannelDrafts, WINDOW_STABLE_AFTER, beginThreadRestore, dropDeletedDrafts, dropRemovedProjectDrafts, expireDraftsWhileRunning, finishThreadRestore, finishThreadRestoreAfterPaint, leavePage, rememberOpenThread, threadToReopen, windowContentDied, windowStable } from './launch-restore';
 import { mountTextUndo } from './text-undo';
 import { projectIconHtml } from './project-icons';
+import { projectTitle } from './project-title';
 import { createPullView } from './github-pull';
 import { createSearchPanel } from './search-panel';
 import { createTokenSaver } from './token-saver-panel';
@@ -818,6 +822,7 @@ const ACTIVITY_WINDOW = 24 * 60 * 60 * 1000;
 /** Sort arrows for the sidebar's sort and view menu. */
 const SORT_ICON = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v16m-3-3 3 3 3-3M17 20V4m-3 3 3-3 3 3"/></svg>';
 restoreSolidSurfaces();
+restoreReducedMotion();
 // The app menu's Solid Surfaces checkbox: the way back when the page cannot be read (#556). Not a web client's
 // choice, which follows its own Settings.
 if (!webMode) void subscribe('app-menu://solid-surfaces', ({ enabled }) => setSolidSurfacesEnabled(enabled === true))
@@ -932,6 +937,8 @@ const tokenSaver = createTokenSaver({
     const s = state.sessions.find(item => item.id === sessionId);
     return s ? { provider: s.provider, model: s.model } : null;
   },
+  // Worker models join the same saver eligibility gate as the thread's own model.
+  workerModels: sessionId => (teams.get(sessionId)?.workers ?? []).filter(workerActive).map(worker => ({ provider: worker.provider, model: worker.model })),
   contextUsage: sessionId => {
     const s = session();
     return s && s.id === sessionId ? state.streams.get(s.id)?.contextUsage ?? s.contextUsage ?? null : null;
@@ -1133,21 +1140,10 @@ function promptDescription(): string {
   return `${enter} Shift Enter for a new line. Type @ to mention a project file${references}.`;
 }
 const COPY_LINK_FAILED = 'Couldn’t copy the link; open Settings → Connections → Remote access → Web access instead.';
-/** Copies text inside the click that asked for it: WKWebView only honours a clipboard write made during the user
- *  gesture, so nothing may be awaited before it. A link still on its way goes in as a ClipboardItem promise. */
+/** Starts the shared clipboard write from the initiating gesture and keeps this action's feedback. */
 function copyInGesture(text: string | Promise<string | null>, done: string, failed: string): void {
-  const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
-  const fail = (error?: unknown) => { if (error) console.warn('Copying failed:', error); notifyError(failed); };
-  try {
-    if (typeof text === 'string') {
-      if (typeof clipboard?.writeText !== 'function') { fail(); return; }
-      clipboard.writeText(text).then(() => notify(done), fail);
-      return;
-    }
-    if (typeof ClipboardItem === 'undefined' || typeof clipboard?.write !== 'function') { fail(); return; }
-    const blob = text.then(value => { if (!value) throw new Error('No link to copy.'); return new Blob([value], { type: 'text/plain' }); });
-    clipboard.write([new ClipboardItem({ 'text/plain': blob })]).then(() => notify(done), fail);
-  } catch (error) { fail(error); }
+  void copyToClipboard(typeof text === 'string' ? text : text.then(value => { if (!value) throw new Error('No link to copy.'); return value; }))
+    .then(() => notify(done), error => { console.warn('Copying failed:', error); notifyError(`${failed}: ${error instanceof Error ? error.message : String(error)}`); });
 }
 /** `pandacode --port` reached this open app: say where, warn off loopback, and offer the session link. The event
  *  carries no token (it is redacted), so the live status is read before the toast shows, ready for a gesture copy. */
@@ -1316,7 +1312,8 @@ function openCommandPanel(task: Session, kind: string, argumentsText = ''): void
 async function openHarnessConsole(task: Session, command?: string): Promise<void> {
   if (isRunning(task.id)) throw new Error('Stop this task before opening its harness console.');
   if (task.id !== state.sessionId) return;
-  terminalPanel.select(workspaceContext(task), project()?.name ?? task.title);
+  const owner = project();
+  terminalPanel.select(workspaceContext(task), owner ? projectTitle(owner) : task.title);
   await terminalPanel.add({ provider: task.provider, command });
 }
 /** Sign in beside Retry (a failed turn's Sign in): opens this task's terminal and runs the harness's login
@@ -1329,7 +1326,8 @@ async function signInHarness(sessionId: string, command: string): Promise<void> 
   if (!task) return;
   if (task.remoteDevice) throw new Error('Resume this task from the computer that runs it.');
   if (isRunning(task.id)) throw new Error('Stop this task before signing in.');
-  terminalPanel.select(workspaceContext(task), project()?.name ?? task.title);
+  const owner = project();
+  terminalPanel.select(workspaceContext(task), owner ? projectTitle(owner) : task.title);
   await terminalPanel.runCommand(command);
   notify(`Signing in: ${command}`);
 }
@@ -1528,7 +1526,7 @@ function followTranscript(): void {
   // A live trace's result card unfolding (a scripted animation in .live-tools) is followed on a short spring, so the
   // thread never lurches by the card's per-frame growth; a send (the bubble and the skeleton card) on a slower one
   // (SEND_RESPONSE); text, a switch or the composer still pin at once.
-  if (grew && (state.streams.has(state.sessionId) || finishingStreams.has(state.sessionId)) && (followFrame !== 0 || sendFollow || traceUnfolding()) && transcriptGap() < FOLLOW_EASE_LIMIT && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  if (grew && (state.streams.has(state.sessionId) || finishingStreams.has(state.sessionId)) && (followFrame !== 0 || sendFollow || traceUnfolding()) && transcriptGap() < FOLLOW_EASE_LIMIT && !prefersReducedMotion()) {
     if (!followFrame) { followVelocity = 0; followStill = 0; followAt = performance.now(); followFrame = requestAnimationFrame(easeFollow); }
     // The spring steps before layout; this runs after it (the observer), so the frame's own growth is held to the cap too.
     const gap = transcriptGap();
@@ -1555,7 +1553,7 @@ function easeFollow(now: number): void {
   followFrame = 0;
   const gap = transcriptGap();
   if (!stickToBottom || gap <= 0.5) { sendFollow = false; return; }
-  if (gap >= FOLLOW_EASE_LIMIT) { sendFollow = false; stickTranscript(); return; }
+  if (gap >= FOLLOW_EASE_LIMIT || prefersReducedMotion()) { sendFollow = false; stickTranscript(); return; }
   const dt = Math.min(0.05, Math.max(0, (now - followAt) / 1000)), omega = 2 * Math.PI / (sendFollow ? SEND_RESPONSE : FOLLOW_RESPONSE), decay = Math.exp(-omega * dt);
   followAt = now;
   // Position relative to the target is -gap; the closed-form critically damped step. The bottom never runs more than
@@ -2322,9 +2320,10 @@ function closeMenus(): void { ++architectSetupRequest; ++jevTestRequest; jevTest
 function closeContentMenus(): void {
   // A Team menu waiting for profiles can open from the replacement trigger after a composer redraw.
   if (pendingMenuOpen?.anchor.id === 'team-trigger') return;
-  // Header/browser controls, the workspace view menu and the GitHub view's row menus survive transcript and composer updates.
+  // Workspace controls and the GitHub view's row menus survive transcript and composer updates.
   const anchor = choiceMenuAnchor ?? pendingMenuOpen?.anchor;
-  if (!jevTestCleanup && anchor?.id !== 'task-menu-trigger' && anchor?.id !== 'view-menu' && !anchor?.closest('#sidebar-bots-panel, #github-hub')) closeMenus();
+  if (jevTestCleanup || anchor?.matches('#task-menu-trigger, #view-menu, #project-filter') || anchor?.closest('#sidebar-bots-panel, #github-hub')) return;
+  closeMenus();
 }
 function beginMenuOpen(anchor: HTMLElement): { epoch: number; signal: AbortSignal; release: () => void } {
   cancelPendingMenu();
@@ -2487,7 +2486,7 @@ function renderNavigation(): void {
   const now = Date.now();
   const filterLabel = $('#project-filter').querySelector('[data-filter-label]')!;
   const filtered = state.projects.find(p => p.id === state.projectFilter);
-  const filterName = filtered?.name ?? 'All projects';
+  const filterName = filtered ? projectTitle(filtered) : 'All projects';
   if (filterLabel.textContent !== filterName) filterLabel.textContent = filterName;
   // A chosen project leads with its own icon.
   const filterIcon = filtered ? projectAppIcon(filtered.id, filtered.name) : '';
@@ -2496,7 +2495,7 @@ function renderNavigation(): void {
   const filterField = $('#sidebar-filter') as HTMLInputElement;
   if (filterField.value !== state.query) filterField.value = state.query;
   filterField.parentElement!.classList.toggle('has-query', Boolean(state.query));
-  const projectName = (s: Session) => state.projects.find(p => p.id === s.projectId)?.name ?? '';
+  const projectName = (s: Session) => projectTitle(state.projects.find(p => p.id === s.projectId));
   const sidebarSessions = listedSessions().filter(s => !botProjects.has(s.projectId) && !centralTask(s));
   const inScope = sidebarSessions.filter(s => !state.projectFilter || s.projectId === state.projectFilter);
   const matching = inScope.filter(s => matchesFilter(s, state.query, projectName(s)));
@@ -2530,7 +2529,7 @@ function renderNavigation(): void {
     const age = elapsed || (activityAt == null ? '' : responseAge(activityAt, now));
     const { status, statusLabel, word } = taskSignal(s, now);
     const unread = seen.has(s.id) && s.id !== state.sessionId;
-    const checkout = s.worktreePath ? s.worktreePath.split(/[\\/]/).filter(Boolean).pop() ?? p?.name ?? 'Project' : p?.name ?? 'Project';
+    const checkout = s.worktreePath ? s.worktreePath.split(/[\\/]/).filter(Boolean).pop() ?? (p ? projectTitle(p) : 'Project') : p ? projectTitle(p) : 'Project';
     const tree = leadTreeOf(s), open = Boolean(tree) && (filtering || expandedLeads.has(s.id));
     const crown = tree ? crownHtml(tree) : '', progress = tree ? progressHtml(tree) : '';
     const link = s.pullRequest ?? s.issue;
@@ -2545,9 +2544,9 @@ function renderNavigation(): void {
     const selected = s.id === state.sessionId;
     const unreadable = unreadableFields(s);
     const savedFields = unreadable.length ? `Unreadable saved fields: ${unreadable.join(', ')}` : '';
-    const button = `<button class="task-item${card ? '' : ' task-oneline'}${tree ? ' has-tree' : ''}${selected ? ' selected' : ''}${unread ? ' unread' : ''}" data-action="select-task" data-id="${escape(s.id)}" data-activity="${activeTask(s, now) ? 'active' : 'inactive'}"${tree ? ` aria-expanded="${open}"` : ''} draggable="true" data-reorderable="${reorderable}" data-pinned="${Boolean(s.pinned)}" tabindex="-1" ${reorderable ? 'aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : ''} ${selected ? 'aria-current="page"' : ''} aria-description="${shortProvider(s.provider)}" ${tree ? `data-tip="${escape([leadTipFor(s.title, tree, { model: fallbackModel(s.provider, s.model).name, effort: s.reasoningEffort, context: s.contextUsage }), savedFields].filter(Boolean).join('\n'))}"` : `title="${escape([s.title, showProject || card ? chatTask(s) ? 'Chat' : p?.name ?? '' : '', s.worktreeBranch ?? '', savedFields].filter(Boolean).join('\n'))}"`}>`;
+    const button = `<button class="task-item${card ? '' : ' task-oneline'}${tree ? ' has-tree' : ''}${selected ? ' selected' : ''}${unread ? ' unread' : ''}" data-action="select-task" data-id="${escape(s.id)}" data-activity="${activeTask(s, now) ? 'active' : 'inactive'}"${tree ? ` aria-expanded="${open}"` : ''} draggable="true" data-reorderable="${reorderable}" data-pinned="${Boolean(s.pinned)}" tabindex="-1" ${reorderable ? 'aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : ''} ${selected ? 'aria-current="page"' : ''} aria-description="${shortProvider(s.provider)}" ${tree ? `data-tip="${escape([leadTipFor(s.title, tree, { model: fallbackModel(s.provider, s.model).name, effort: s.reasoningEffort, context: s.contextUsage }), savedFields].filter(Boolean).join('\n'))}"` : `title="${escape([s.title, showProject || card ? chatTask(s) ? 'Chat' : projectTitle(p) : '', s.worktreeBranch ?? '', savedFields].filter(Boolean).join('\n'))}"`}>`;
     const pin = s.pinned ? `<span class="task-pin" role="img" aria-label="Pinned">${icon('pin')}</span>` : '';
-    const projectLabel = `<span class="task-project">${escape(p?.name ?? 'Project')}</span>`;
+    const projectLabel = `<span class="task-project">${escape(p ? projectTitle(p) : 'Project')}</span>`;
     // Row actions sit beside the row's button (buttons cannot nest), over its right edge. They
     // are not Tab stops: ⌘↩ completes and the menu key or ⇧F10 opens the menu.
     const title = escape(s.title), id = escape(s.id), busy = isRunning(s.id) || configuringSession(s.id);
@@ -2557,7 +2556,7 @@ function renderNavigation(): void {
     const wrap = (content: string) => `<div class="task-row${card ? '' : ' task-row-oneline'}" id="task-row-${id}" data-stage="${stage}">${content}<span class="task-actions">${tick}${extra}</span>${tree ? leadToggleHtml(s.id, s.title, open) : ''}</div>${tree && open ? treeHtml(s.id, s.title, tree, now, formatDuration) : ''}`;
     // One line: the title, then the worktree mark, linked PR or issue, status, age and harness.
     // A flat list names each row's project: its icon first, its name after the title.
-    if (!card && showProject) return wrap(`${button}<span class="task-line task-top">${projectAppIcon(s.projectId, p?.name ?? '')}${crown}<span class="task-title">${title}</span>${progress}<span class="task-project-name" aria-hidden="true">${escape(chatTask(s) ? 'Chat' : p?.name ?? 'Project')}</span>${worktreeMark}${linkMark}${pin}${projectLabel}${signals}${providerLogo(s.provider, 'task-provider')}</span></button>`);
+    if (!card && showProject) return wrap(`${button}<span class="task-line task-top">${projectAppIcon(s.projectId, p?.name ?? '')}${crown}<span class="task-title">${title}</span>${progress}<span class="task-project-name" aria-hidden="true">${escape(chatTask(s) ? 'Chat' : p ? projectTitle(p) : 'Project')}</span>${worktreeMark}${linkMark}${pin}${projectLabel}${signals}${providerLogo(s.provider, 'task-provider')}</span></button>`);
     if (!card) return wrap(`${button}<span class="task-line task-top">${crown}<span class="task-title">${title}</span>${progress}${worktreeMark}${linkMark}${pin}${projectLabel}${signals}${providerLogo(s.provider, 'task-provider')}</span></button>`);
     // Two lines: where (app icon, checkout, status, age), then what (title, branch, PR, harness).
     return wrap(`${button}<span class="task-line task-head">${projectAppIcon(s.projectId, p?.name ?? '')}<span class="task-checkout">${escape(checkout)}</span>${progress}${pin}${signals}</span>`
@@ -2608,14 +2607,14 @@ function renderNavigation(): void {
   const projectGroups = grouping ? projectSections({
     projects: state.projects, tasks: matching.filter(s => !projectless(s)), listed: grouped.filter(s => !projectless(s)),
     running: s => isRunning(s.id), stage: taskStage, sort: sidebarSort.projects, manual: projectOrder,
-  }).map(group => section(`project:${group.project.id}`, `<span class="project-name">${escape(group.project.name)}</span><span class="project-stats">${group.running} running · ${group.active} active · ${group.finished} finished</span>`, escape(group.project.name), group.tasks.length, listed(group.project.id, group.tasks, false))).join('') : '';
+  }).map(group => section(`project:${group.project.id}`, `<span class="project-name">${escape(projectTitle(group.project))}</span><span class="project-stats">${group.running} running · ${group.active} active · ${group.finished} finished</span>`, escape(projectTitle(group.project)), group.tasks.length, listed(group.project.id, group.tasks, false))).join('') : '';
   // A selected project is already named by the filter above: list its tasks flat, with room for more.
   const project = single ? state.projects.find(p => p.id === state.projectFilter) : undefined;
   const projectTasks = project ? visible.filter(s => !s.pinned && s.projectId === project.id) : [];
   const projectList = project && (projectTasks.length || !filtering && !sectioned && !pinned.length) ? (() => {
     const { rows, more } = capped(project.id, projectTasks, PROJECT_LIMIT);
     const list = rows.map(s => row(s, false, manual)).join('') || '<div class="no-tasks">No tasks yet</div>';
-    return `<section class="task-group folder-group single-project" data-thread-group="project:${escape(project.id)}" data-project="${escape(project.id)}" aria-label="${escape(project.name)} tasks"><div class="task-list">${list}${more}</div></section>`;
+    return `<section class="task-group folder-group single-project" data-thread-group="project:${escape(project.id)}" data-project="${escape(project.id)}" aria-label="${escape(projectTitle(project))} tasks"><div class="task-list">${list}${more}</div></section>`;
   })() : '';
   const nav = $('#navigation');
   nav.setAttribute('aria-busy', String(orderingBusy));
@@ -2684,7 +2683,7 @@ function renderHeader(): void {
   syncProgressPip();
   syncColabPip();
   const p = project();
-  terminalPanel.select(p ? workspaceContext() : undefined, p?.name ?? '');
+  terminalPanel.select(p ? workspaceContext() : undefined, p ? projectTitle(p) : '');
   projectRunner.paint();
   const fresh = newTaskView(), bot = botForThread(), chat = chatTask(session());
   syncNewTaskPage();
@@ -2698,7 +2697,7 @@ function renderHeader(): void {
   // A chat has no project: no project bar, deploy or run script.
   document.body.classList.toggle('chat-thread', chat);
   $('.conversation-pane').classList.toggle('bot-thread', Boolean(bot));
-  const crumb = bot ? botCrumb(bot) : chat ? `${icon('chat')}<span>Chat</span>` : p && !fresh ? `${icon('folder')}<button data-action="select-project" data-id="${escape(p.id)}">${escape(p.name)}</button>` : '';
+  const crumb = bot ? botCrumb(bot) : chat ? `${icon('chat')}<span>Chat</span>` : p && !fresh ? `${icon('folder')}<button data-action="select-project" data-id="${escape(p.id)}">${escape(projectTitle(p))}</button>` : '';
   if (!showsHtml($('#breadcrumb'), crumb)) $('#breadcrumb').innerHTML = crumb;
   const s = session(), bar = document.querySelector<HTMLElement>('#composer-area .composer-context');
   if (s && bar) {
@@ -3207,7 +3206,8 @@ function drawTranscript(preservePosition: boolean): void {
     return;
   }
   if (newTaskView() && !bot) {
-    const name = project()?.name ?? 'this project';
+    const owner = project();
+    const name = owner ? projectTitle(owner) : 'this project';
     transcript.innerHTML = `<div class="new-task-welcome"><span class="new-task-mark" aria-hidden="true">${icon('bamboo')}</span><h1 aria-label="What should we build in ${escape(name)}?">What should we build in <button id="welcome-project" class="welcome-project" data-action="change-task-project" aria-label="Change task project" aria-haspopup="dialog" aria-expanded="false" title="${escape(project()?.path)}" ${s.worktreePath ? 'disabled' : ''}>${escape(name)}</button>?</h1></div><div id="stream-region"></div>`;
     return;
   }
@@ -3385,8 +3385,9 @@ function stopTailEase(): void {
 let tailEase: Animation | undefined;
 function growTailRoom(from: number, to: number, timing: EffectTiming, done = () => {}, follow = false): void {
   stopTailEase();
+  if (prefersReducedMotion()) { followTranscript(); done(); return; }
   tailBridging = true; tailFollows = follow;
-  const room = transcriptScroller.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: timing.duration, easing: timing.easing, pseudoElement: '::after' });
+  const room = animateMotion(transcriptScroller, [{ height: `${from}px` }, { height: `${to}px` }], { duration: timing.duration, easing: timing.easing, pseudoElement: '::after' });
   tailEase = room;
   room.onfinish = room.oncancel = () => {
     if (tailEase !== room) return;
@@ -3637,8 +3638,14 @@ function paintAccountSwitches(host: HTMLElement, messages: LiveAccountSwitch[]):
   for (const view of views) view.node.remove();
 }
 /** Keep saved pool notes from the hidden streaming tail, including a run opened midway through. */
-function liveVisibleMessages(messages: Message[], current: Stream): Message[] {
-  let boundary = -1; messages.forEach((message, index) => { if (message.role === 'user' || message.role === 'coordination' || message.role === 'changes') boundary = index; });
+function liveVisibleMessages(messages: Message[], current: Stream, sidePanel = false): Message[] {
+  const terminalChange = current.pendingChanges?.id;
+  let boundary = -1;
+  for (const [index, message] of messages.entries()) {
+    // A live /btw reply owns its current turn even once that turn's Changes has been saved.
+    if (sidePanel && message.role === 'changes' && ((terminalChange && message.turnChanges?.id === terminalChange) || message.createdAt > current.startedAt)) break;
+    if (message.role === 'user' || message.role === 'coordination' || message.role === 'changes') boundary = index;
+  }
   const pending = [...current.accountSwitches], saved: LiveAccountSwitch[] = [];
   for (const message of messages.slice(boundary + 1)) {
     const detail = message.role === 'system' ? accountSwitchDetail(message.content) : null;
@@ -3653,9 +3660,9 @@ function liveVisibleMessages(messages: Message[], current: Stream): Message[] {
   current.accountSwitches = notes;
   return messages.slice(0, boundary + 1);
 }
-function visibleMessages(sessionId = state.sessionId, messages = state.messages): Message[] {
+function visibleMessages(sessionId = state.sessionId, messages = state.messages, sidePanel = false): Message[] {
   const current = state.streams.get(sessionId) ?? finishingStreams.get(sessionId)?.stream;
-  return current && !wakeHolds.has(sessionId) ? liveVisibleMessages(messages, current) : messages.slice();
+  return current && !wakeHolds.has(sessionId) ? liveVisibleMessages(messages, current, sidePanel) : messages.slice();
 }
 function renderStream(): void {
   if (!transcriptVisible() || wakeHolds.has(state.sessionId)) { updateWorkTimer(); return; }
@@ -4696,7 +4703,7 @@ function renderComposer(): void {
     : `<button type="submit" class="send-button" title="Send message (${shortcut('Enter')})" aria-label="Send message" ${togglingTeam ? 'disabled' : ''}>${icon('arrow')}</button>`;
   // The composer redraws on every session change; the orchestration slot's nodes outlive it.
   const orchestrationSlot = document.querySelector('#machine-orchestration');
-  $('#composer-area').innerHTML = `<form id="composer" class="composer ${running ? 'composer-running' : ''}">${wakeStrip(s.id)}${queuePanel({ entries: state.queues.get(s.id) ?? [], hold: state.queueHolds.get(s.id) ?? null, running, steerable: !team && !offline, sendable: !botProjects.has(s.projectId) && !offline, editingId: state.queueEditing || null, busy: state.queueBusy.has(s.id), steering: steeringQueued, notSteered, agentName: botForThread()?.name ?? provider(s.provider)?.name })}${s.remoteDevice ? '' : council.strip(s.id)}<div id="attachments" class="attachments">${attachmentBar(s)}</div>${running && !team ? `<div class="composer-steer-bar"><button type="button" class="icon-button composer-steer-edit" data-action="steer-edit" title="Edit draft" aria-label="Edit draft">${icon('edit')}</button><button type="button" class="steer-button" data-action="steer" title="Steer: send into the running turn (${shortcut('Enter')})" aria-label="Steer the running turn">${STEER_ICON}<span class="sr-only">Steer</span></button><button type="button" class="icon-button composer-steer-clear" data-action="steer-clear" title="Clear draft" aria-label="Clear draft">${icon('close')}</button></div>` : !team && finishingStreams.has(s.id) && !finishingStreams.get(s.id)!.error ? '<div class="composer-steer-bar" data-holding aria-hidden="true"></div>' : ''}<div class="composer-input"><textarea id="prompt" dir="auto" data-session-id="${escape(s.id)}" aria-label="Message your coding agent" placeholder="${running ? (team ? 'Queue a follow-up…' : 'Queue a follow-up · ⌘↩ steers now') : composerPlaceholder()}" aria-description="${escape(promptDescription())}" rows="2"></textarea><div class="composer-actions">${button('attach', 'Attach files for context', 'attach', '', 'type="button"')}${webMode ? '' : voiceButtonHtml}<span class="composer-pill">${sendControl}</span></div></div><div class="composer-toolbar composer-tray"><div class="composer-tools">${modelTriggerHtml(s, modelLocked, true)}${modeTriggerHtml(s, running || togglingTeam, true)}${teamButton(s)}${tokenSaver.button(s.id)}${newTaskView() ? '' : contextControl.button(s.id)}${s.remoteDevice ? '' : council.button(s.id)}</div>${contextBarHtml(s, newTaskView())}</div></form>`;
+  $('#composer-area').innerHTML = `<form id="composer" class="composer ${running ? 'composer-running' : ''}">${wakeStrip(s.id)}${queuePanel({ entries: state.queues.get(s.id) ?? [], hold: state.queueHolds.get(s.id) ?? null, running, steerable: !team && !offline, sendable: !botProjects.has(s.projectId) && !offline, editingId: state.queueEditing || null, busy: state.queueBusy.has(s.id), steering: steeringQueued, notSteered, agentName: botForThread()?.name ?? provider(s.provider)?.name })}${s.remoteDevice ? '' : council.strip(s.id)}<div id="attachments" class="attachments">${attachmentBar(s)}</div>${running && !team ? `<div class="composer-steer-bar"><button type="button" class="icon-button composer-steer-edit" data-action="steer-edit" title="Edit draft" aria-label="Edit draft">${icon('edit')}</button><button type="button" class="steer-button" data-action="steer" title="Steer: send into the running turn (${shortcut('Enter')})" aria-label="Steer the running turn">${STEER_ICON}<span class="sr-only">Steer</span></button><button type="button" class="icon-button composer-steer-clear" data-action="steer-clear" title="Clear draft" aria-label="Clear draft">${icon('close')}</button></div>` : !team && finishingStreams.has(s.id) && !finishingStreams.get(s.id)!.error ? '<div class="composer-steer-bar" data-holding aria-hidden="true"></div>' : ''}<div class="composer-input"><textarea id="prompt" dir="auto" data-session-id="${escape(s.id)}" aria-label="Message your coding agent" placeholder="${running ? (team ? 'Queue a follow-up…' : 'Queue a follow-up · ⌘↩ steers now') : composerPlaceholder()}" aria-description="${escape(promptDescription())}" rows="2"></textarea><div class="composer-actions">${button('attach', 'Attach files for context', 'attach', '', 'type="button"')}${webMode ? '' : voiceButtonHtml}<span class="composer-pill">${sendControl}</span></div></div><div class="composer-toolbar composer-tray"><div class="composer-tools">${modelTriggerHtml(s, modelLocked, true)}${modeTriggerHtml(s, running || togglingTeam, true)}${teamButton(s)}${tokenSaver.button(s.id)}${newTaskView() ? '' : contextControl.button(s.id)}${s.remoteDevice ? '' : council.button(s.id)}</div>${contextReadoutHtml(s)}${contextBarHtml(s, newTaskView())}</div></form>`;
   // A refresh replaces the textarea and its native undo history with it (#277); the same thread's node goes back in carrying the refresh's attributes.
   if (oldPrompt && oldPrompt.dataset.sessionId === s.id) {
     const fresh = document.querySelector<HTMLTextAreaElement>('#prompt');
@@ -5033,7 +5040,7 @@ async function editBoardTask(): Promise<void> {
 function showBoardTaskForm(task?: Session): void {
   const p = task ? state.projects.find(p => p.id === task.projectId) : project() ?? state.projects[0];
   if (!p) { notify('Open a project to add a task.'); return; }
-  modal(task ? 'Task details' : 'Add task', `<form id="board-task-form" class="board-task-form" data-project-id="${escape(p.id)}" ${task ? `data-session-id="${escape(task.id)}"` : ''}><p class="board-task-project">${icon('folder')}${escape(p.name)}</p><label class="field-label" for="board-task-title">Task title</label><input id="board-task-title" name="title" maxlength="200" placeholder="What needs to be done?" value="${escape(task?.title ?? '')}" required><label class="field-label" for="board-task-description">Task description</label><textarea id="board-task-description" name="description" rows="5" maxlength="${MESSAGE_LIMIT}" placeholder="Describe the outcome, context, and anything the agent should know.">${escape(task?.taskDescription ?? '')}</textarea><div class="dialog-footer"><button type="button" class="secondary-button" data-action="close-dialog">Cancel</button><button class="primary-button">${task ? 'Save details' : 'Add to pending'}</button></div></form>`);
+  modal(task ? 'Task details' : 'Add task', `<form id="board-task-form" class="board-task-form" data-project-id="${escape(p.id)}" ${task ? `data-session-id="${escape(task.id)}"` : ''}><p class="board-task-project">${icon('folder')}${escape(projectTitle(p))}</p><label class="field-label" for="board-task-title">Task title</label><input id="board-task-title" name="title" maxlength="200" placeholder="What needs to be done?" value="${escape(task?.title ?? '')}" required><label class="field-label" for="board-task-description">Task description</label><textarea id="board-task-description" name="description" rows="5" maxlength="${MESSAGE_LIMIT}" placeholder="Describe the outcome, context, and anything the agent should know.">${escape(task?.taskDescription ?? '')}</textarea><div class="dialog-footer"><button type="button" class="secondary-button" data-action="close-dialog">Cancel</button><button class="primary-button">${task ? 'Save details' : 'Add to pending'}</button></div></form>`);
   document.querySelector<HTMLInputElement>('#board-task-title')?.focus();
   const description = document.querySelector<HTMLTextAreaElement>('#board-task-description')!;
   description.setAttribute('aria-description', 'Type @ to mention a project file.');
@@ -5699,6 +5706,13 @@ function removeDeletedSessions(ids: string[]): void {
     render(); run(refreshInspector());
   } else { renderNavigation(); renderHeader(); }
 }
+/** Sets a project's in-app display name (empty clears it); the folder name and path stay put. */
+async function renameProject(id: string, name: string): Promise<Project> {
+  const renamed = await call<Project>('rename_project', { projectId: id, name });
+  state.projects = state.projects.map(project => project.id === id ? renamed : project);
+  renderNavigation(); renderHeader();
+  return renamed;
+}
 async function removeProject(id: string): Promise<void> {
   await call('remove_project', { projectId: id });
   // The listed threads the removal deleted (at most 500, no worker threads); drafts of the rest go
@@ -5722,12 +5736,12 @@ async function addProject(path: string): Promise<void> {
       await changeTaskProject(added.id);
       if (target === openingProjectForTask) { closeModal(); document.querySelector<HTMLTextAreaElement>('#prompt')?.focus(); }
     } else { if (target === openingProjectForTask) closeModal(); renderNavigation(); }
-    notify(`Opened ${added.name}`); return;
+    notify(`Opened ${projectTitle(added)}`); return;
   }
   leaveDraft(''); saveThreadPanel();
   const generation = ++state.generation; activateProject(added.id, false); setProjectFilter(added.id); clearOpenSession(); restoreThreadPanel(); renderInspector(); state.messages = []; state.attachments = []; state.hasOlder = false;
   closeModal(); render(); if (generation !== state.generation) return; await refreshInspector();
-  notify(`Opened ${added.name}`);
+  notify(`Opened ${projectTitle(added)}`);
 }
 /** A project folder renamed or moved outside PandaCode: pick its new location and repoint the project. */
 async function locateProjectFolder(): Promise<void> {
@@ -5783,6 +5797,24 @@ function updateStatusContext(task: Session): void {
   if (!line) return;
   const detail = contextDetail(task);
   if (line.textContent !== detail) line.textContent = detail;
+}
+
+function contextReadoutHtml(task: Session): string {
+  const summary = contextSummary(task.contextUsage);
+  return `<span id="composer-context-usage"${summary ? ` data-reported title="${escape(summary.detail)}"` : ''}><span aria-hidden="true">${escape(summary?.label ?? '')}</span><span class="sr-only" role="status">${escape(summary?.detail ?? '')}</span></span>`;
+}
+
+/** Update the live reading without rebuilding the composer, its open menus or the draft. */
+function updateContextReadout(task: Session): void {
+  if (task.id !== state.sessionId) return;
+  const counter = document.getElementById('composer-context-usage');
+  if (!counter) return;
+  const summary = contextSummary(task.contextUsage);
+  counter.toggleAttribute('data-reported', Boolean(summary));
+  if (summary) counter.title = summary.detail; else counter.removeAttribute('title');
+  const [label, status] = counter.children;
+  if (label.textContent !== (summary?.label ?? '')) label.textContent = summary?.label ?? '';
+  if (status.textContent !== (summary?.detail ?? '')) status.textContent = summary?.detail ?? '';
 }
 async function performSlashAction(action: string, argumentsText: string, task: Session): Promise<void> {
   if (action.startsWith('console:')) { await openHarnessConsole(task, `/${action.slice(8)}${argumentsText ? ' ' + argumentsText : ''}`); return; }
@@ -5847,7 +5879,7 @@ async function performSlashAction(action: string, argumentsText: string, task: S
     case 'copy': {
       const answer = [...state.messages].reverse().find(message => message.role === 'assistant' && message.content.trim());
       if (!answer) throw new Error('There is no agent response to copy yet.');
-      await navigator.clipboard.writeText(answer.content); notify('Response copied'); break;
+      await copyToClipboard(answer.content); notify('Response copied'); break;
     }
     case 'btw': { const refusal = btwRefusal(task); if (refusal) throw new Error(refusal); openBtw(); if (argumentsText) await sendBtw(argumentsText); else btwPanel.focus(); break; }
     case 'pwd': modal('Working directory', `<p class="dialog-description">${escape(workspacePath())}</p>`); break;
@@ -6719,13 +6751,13 @@ const btwPanel = new BtwPanel({
   setDraft: (sideId, text) => { if (text) state.drafts.set(sideId, text); else state.drafts.delete(sideId); },
   // Dismissed error rows leave the list the panel keys its redraws on; the rows themselves get the whole list, so
   // withErrorTurns can drop them and say how many went (dismissedNoteHtml).
-  visible: (sideId, messages) => visibleMessages(sideId, messages).filter(message => !(message.role === 'error' && hiddenErrors.has(message.id))),
+  visible: (sideId, messages) => visibleMessages(sideId, messages, true).filter(message => !(message.role === 'error' && hiddenErrors.has(message.id))),
   renderRows: (log, region, side, visible, all, follow) => {
     const toolViews = captureTools(log), groupViews = captureToolGroups(log), turnViews = captureTurns(log), changeViews = captureChangeCards(log);
     const switches = captureAccountSwitches(log);
     const previous = new Map([...log.querySelectorAll<HTMLElement>('[data-markdown]')].map(node => [node.dataset.markdown!, node]));
     for (const row of [...log.children]) if (row !== region) row.remove();
-    region.insertAdjacentHTML('beforebegin', turnRowsHtml(side.id, visibleMessages(side.id, all), { messages: all, provider: side.provider }));
+    region.insertAdjacentHTML('beforebegin', turnRowsHtml(side.id, visibleMessages(side.id, all, true), { messages: all, provider: side.provider }));
     paintSavedMarkdown(log, all, previous, workspaceContext(side), follow);
     restoreTurns(log, turnViews); restoreToolGroups(log, groupViews); restoreChangeCards(log, changeViews); restoreTools(log, toolViews);
     // A finished turn's live notes leave with the stream region; the saved rows inherit them.
@@ -6742,7 +6774,7 @@ const btwPanel = new BtwPanel({
     const side = shown ?? btwDraftTask();
     if (!side) return `<div class="composer-tools"></div><button type="submit" class="send-button btw-send" aria-label="Send to side thread" title="Send to side thread (${shortcut('Enter')})">${icon('arrow')}</button>`;
     // A pick made while /btw creates the side thread could miss it, so the pickers wait.
-    const running = isRunning(side.id), busy = configuringSession(side.id) || btwSending.has(state.sessionId);
+    const running = isRunning(side.id), busy = configuringSession(side.id) || btwSending.has(state.sessionId) || finishingStreams.has(side.id);
     const send = running
       ? `${teams.get(side.id) ? '' : `<button type="button" class="steer-button" data-btw="steer" title="Send into the side thread's running turn (${shortcut('Enter')})" aria-label="Steer the side thread">${icon('spark')}<span>Steer</span></button>`}<button type="button" class="send-button stop-button" data-action="stop" title="Stop the side thread" aria-label="Stop side thread">${icon('stop')}</button>`
       : `<button type="submit" class="send-button btw-send" aria-label="Send to side thread" title="Send to side thread (${shortcut('Enter')})" ${busy ? 'disabled' : ''}>${icon('arrow')}</button>`;
@@ -6912,7 +6944,7 @@ function sendBtw(text: string): Promise<void> {
 async function deliverBtw(main: Session, text: string): Promise<void> {
   const link = btwLink(main.id) ?? await createBtw(main, text);
   const side = state.sessions.find(task => task.id === link.sideId)!;
-  if (isRunning(side.id)) throw new Error('The side thread is still answering. Send this when it finishes.');
+  if (isRunning(side.id) || finishingStreams.has(side.id)) throw new Error('The side thread is still answering. Send this when it finishes.');
   // Running from here on: no second send can pass the check above, and a failure below tears down only this run.
   stream(side.id).status = 'Starting agent'; side.status = 'running';
   const showing = () => state.sessionId === main.id && state.inspectorTab === 'btw';
@@ -6959,7 +6991,7 @@ async function finishResponse(sessionId: string, finishing: FinishingStream): Pr
   try {
     await reloadSessions(); const generation = state.generation;
     if (!current()) return;
-    if (sessionId !== state.sessionId) { finishingStreams.delete(sessionId); return; }
+    if (sessionId !== state.sessionId && sessionId !== btwPanel.shownId()) { finishingStreams.delete(sessionId); return; }
     const saved = await latestMessagePage(sessionId);
     if (!current()) return;
     // The saved reply draws from the cache in the swap's own task, so the card is measured as it will stay.
@@ -6967,6 +6999,7 @@ async function finishResponse(sessionId: string, finishing: FinishingStream): Pr
     if (reply && !markdownCache.get(reply)) await (markdownCache.settle(reply) ?? markdownHtml(reply)).catch(() => undefined);
     if (!current()) return;
     finishingStreams.delete(sessionId);
+    btwPanel.finish(sessionId, saved);
     if (sessionId !== state.sessionId || generation !== state.generation) return;
     setMessagePage(saved); state.messagesLoading = false; state.messagesError = ''; mirrorPrompts.delete(sessionId);
     // The composer lets go of the steer row's space (held since the run ended) in the task the saved card arrives,
@@ -6977,6 +7010,7 @@ async function finishResponse(sessionId: string, finishing: FinishingStream): Pr
   } catch (error) {
     if (!current()) return;
     finishing.error = errorText(error); finishing.stream.revision++;
+    if (sessionId === btwPanel.shownId()) btwPanel.refresh();
     if (sessionId === state.sessionId) { renderStream(); renderComposer(); }
   }
 }
@@ -7074,6 +7108,8 @@ function onAgent(event: AgentEvent): void {
   queueMicrotask(() => tiles.event(event.sessionId));
   if (deletedSessions.has(event.sessionId)) return;
   noteStreamEvent(event.sessionId);
+  // Managed workers share the tool-health history even though they have no sidebar task.
+  if (event.kind === 'tool' && event.tool && event.tool.status !== 'running') recordTool(event.tool, event.sessionId);
   const s = state.sessions.find(item => item.id === event.sessionId);
   if (event.kind === 'done') cancelSession(event.sessionId);
   if (event.kind === 'approval_cancelled' && event.requestId) cancelRequest('approval', event.sessionId, event.requestId);
@@ -7136,6 +7172,7 @@ function onAgent(event: AgentEvent): void {
       s.contextUsage = usage;
       const current = state.streams.get(s.id); if (current) current.contextUsage = usage;
       updateStatusContext(s);
+      updateContextReadout(s);
       contextControl.refresh();
     }
     return;
@@ -7753,7 +7790,7 @@ function drawInspector(): void {
   }
   if (state.inspectorTab === 'files') {
     // Morphed once the tree is up, so a folder's chevron survives to turn.
-    const tree = `<section class="file-explorer" aria-label="File explorer"><div class="file-folder-path"><span title="${escape(workspacePath())}">${escape(project()?.name)}</span><div class="file-explorer-tools">${button('new-workspace-file', 'New file', 'file')}${button('new-workspace-folder', 'New folder', 'folder')}${button('file-menu', 'File actions', 'more', '', 'data-path="" data-directory="true" aria-haspopup="menu"')}${state.openFolders.size ? button('collapse-folders', 'Collapse folders', 'minimize') : ''}</div></div><div class="file-list">${fileTree(state.files, 0) || '<div class="inspector-empty">This folder is empty.</div>'}</div></section>`;
+    const tree = `<section class="file-explorer" aria-label="File explorer"><div class="file-folder-path"><span title="${escape(workspacePath())}">${escape(projectTitle(project()))}</span><div class="file-explorer-tools">${button('new-workspace-file', 'New file', 'file')}${button('new-workspace-folder', 'New folder', 'folder')}${button('file-menu', 'File actions', 'more', '', 'data-path="" data-directory="true" aria-haspopup="menu"')}${state.openFolders.size ? button('collapse-folders', 'Collapse folders', 'minimize') : ''}</div></div><div class="file-list">${fileTree(state.files, 0) || '<div class="inspector-empty">This folder is empty.</div>'}</div></section>`;
     if (target.querySelector(':scope>.file-explorer')) morph(target, tree, 6); else target.innerHTML = tree;
     return;
   }
@@ -8497,7 +8534,8 @@ async function showSidebarTaskMenu(row: HTMLElement, point?: { x: number; y: num
     }
     if (choice === 'export-debug') { await exportDebugBundle(task, anchor); return; }
     if (choice === 'copy-branch' || choice === 'copy-path' || choice === 'copy-id') {
-      await navigator.clipboard.writeText(choice === 'copy-branch' ? branch : choice === 'copy-path' ? path : id);
+      try { await copyToClipboard(choice === 'copy-branch' ? branch : choice === 'copy-path' ? path : id); }
+      catch (error) { notifyError(error instanceof Error ? error.message : String(error)); return; }
       notify(choice === 'copy-branch' ? 'Branch name copied' : choice === 'copy-path' ? 'Path copied' : 'Task ID copied'); return;
     }
     // Resolve the current list after an agent activity change or project filter.
@@ -8532,7 +8570,7 @@ async function showFolderMenu(heading: HTMLElement, point?: { x: number; y: numb
   } });
 }
 function showRemoveProject(project: Project): Promise<boolean> {
-  const dialog = modal(`Remove ${project.name}?`, `<form id="remove-project-form" data-project-id="${escape(project.id)}"><p class="dialog-description">Its tasks are removed from PandaCode. The folder stays on disk.</p><div class="dialog-footer"><button type="button" class="secondary-button" data-action="close-dialog">Cancel</button><button type="submit" class="primary-button danger">Remove project</button></div></form>`, 'compact-dialog');
+  const dialog = modal(`Remove ${projectTitle(project)}?`, `<form id="remove-project-form" data-project-id="${escape(project.id)}"><p class="dialog-description">Its tasks are removed from PandaCode. The folder stays on disk.</p><div class="dialog-footer"><button type="button" class="secondary-button" data-action="close-dialog">Cancel</button><button type="submit" class="primary-button danger">Remove project</button></div></form>`, 'compact-dialog');
   const form = dialog.querySelector<HTMLFormElement>('#remove-project-form')!;
   form.querySelector<HTMLButtonElement>('[data-action="close-dialog"]')!.focus();
   return new Promise(resolve => {
@@ -8627,7 +8665,7 @@ function projectAppIcon(projectId: string, name: string): string {
 async function showProjectFilter(anchor: HTMLElement): Promise<void> {
   await showChoices(anchor, { title: 'Filter projects', searchPlaceholder: 'Search projects…', width: 300, items: [
     { id: '', label: 'All projects', icon: 'folder', selected: !state.projectFilter },
-    ...userProjects().map(p => ({ id: p.id, label: p.name, description: p.path, leading: projectAppIcon(p.id, p.name), selected: p.id === state.projectFilter })),
+    ...userProjects().map(p => ({ id: p.id, label: projectTitle(p), description: p.path, leading: projectAppIcon(p.id, p.name), selected: p.id === state.projectFilter })),
   ], onSelect: async id => {
     setProjectFilter(id);
     if (id) await selectProject(id); else renderNavigation();
@@ -8737,13 +8775,13 @@ async function showSettings(section?: import('./settings').SettingsSection, inte
       providers: state.providers, defaultProvider: state.defaultProvider, defaultModel: defaultModelLabel(), activityExpanded: activityExpanded(), central: centralEnabled(),
       compact: document.body.classList.contains('compact'), wallpapers: wallpapers.preferences.enabled,
       theme: currentTheme(), preview, section, discover: discoverSettingsProviders, versionPending: providerVersionPending, listPending: providerListPending,
-      projects: { list: userProjects, remove: removeProject },
+      projects: { list: userProjects, remove: removeProject, rename: renameProject },
       turnChecks: turnChecksEnabled(),
       projectHint: projectHintEnabled(),
       github: target => github.mountSettings(target, project()?.id ?? state.projects[0]?.id ?? ''),
       teams: { loadModels, call },
       cloud: { call, listen: (name, callback) => (subscribe as (name: string, callback: (event: any) => void) => Promise<() => void>)(name, callback) },
-      skills: { call, projects: () => userProjects().map(p => ({ id: p.id, name: p.name })), activeProject: () => project()?.id ?? '' },
+      skills: { call, projects: () => userProjects().map(p => ({ id: p.id, name: projectTitle(p) })), activeProject: () => project()?.id ?? '' },
       remote: remoteHost,
       pandaos: {
         ...remoteHost,
@@ -9399,7 +9437,7 @@ async function sendRemote(s: Session, target: RemoteTarget, draft: string, text:
   configuringSessions.add(s.id); remoteChecks.add(s.id); renderComposer();
   try {
     const check = await call<RemoteRepoCheck>('remote_repo_check', { projectId: s.projectId });
-    if (!check.repo) throw new Error(`${project()?.name ?? 'This project'} has no GitHub remote, so it can’t run on another computer.`);
+    if (!check.repo) throw new Error(`${project() ? projectTitle(project()!) : 'This project'} has no GitHub remote, so it can’t run on another computer.`);
     if (behindText(check) && !await confirmBehind(target.name, check)) return;
     const contexts = await Promise.all(filePaths.map(path => fileContext(s, path)));
     const content = text + contexts.join('') + browserContextText(browserItems) + attachments.contextFor(promptItems) + await github.contextFor(s.projectId, s.id, text) + tokenSaver.contextFor(s.id);
@@ -9835,7 +9873,7 @@ const matchesWords = (text: string, query: string): boolean => { const hay = tex
 function renderCommands(query: string): void {
   const commands = [{ action: 'new-task', label: 'New task', icon: 'plus', shortcut: shortcut('N') }, { action: 'new-chat', label: 'New chat (no project)', icon: 'chat', shortcut: '' }, { action: 'schedules', label: 'Schedules', icon: 'clock', shortcut: '' }, { action: 'add-project', label: 'Open project', icon: 'folder', shortcut: '' }, { action: 'browser', label: 'Open browser', icon: 'globe', shortcut: '' }, { action: 'terminal', label: 'Toggle terminal', icon: 'terminal', shortcut: shortcut('J') }, { action: 'settings', label: 'Settings', icon: 'settings', shortcut: shortcut(',') }, { action: 'agent-usage', label: 'Agent usage', icon: 'activity', shortcut: '' }, { action: 'bots', label: 'Bots', icon: 'bot', shortcut: '' }, { action: 'import-conversations', label: 'Import conversations', icon: 'download', shortcut: '' }, { action: 'worktree', label: 'Create worktree', icon: 'branch', shortcut: '' }, { action: 'conversation-view', label: 'Conversation', icon: 'thread', shortcut: '' }, { action: 'board-view', label: 'Board', icon: 'kanban', shortcut: '' }, ...(session() && !session()!.archived ? [{ action: 'wake-later', label: 'Schedule a wake-up…', icon: 'clock', shortcut: '' }] : []), ...(session() ? [{ action: 'export-debug', label: 'Export debug session…', icon: 'download', shortcut: '' }] : []), ...(githubEnabled() ? [{ action: 'github-view', label: 'GitHub', icon: 'github', shortcut: '' }] : []), ...(query ? settingsPageCommands() : [])].filter(c => matchesWords(`${c.label} ${'keywords' in c ? c.keywords : ''}`, query));
   const tasks = listedSessions().filter(s => matchesWords(s.title, query)).slice(0, 12);
-  $('#command-results').innerHTML = `${commands.length ? '<div class="command-section">Commands</div>' : ''}${commands.map(c => `<button data-action="${c.action}"${'page' in c ? ` data-id="${c.page}"` : ''} data-command="true">${icon(c.icon)}<span>${c.label}</span><kbd>${c.shortcut}</kbd></button>`).join('')}${tasks.length ? '<div class="command-section">Tasks</div>' : ''}${tasks.map(s => `<button data-action="select-task" data-id="${escape(s.id)}" data-command="true">${providerLogo(s.provider)}<span>${escape(s.title)}<small>${escape(state.projects.find(p => p.id === s.projectId)?.name)} · ${shortProvider(s.provider)}</small></span></button>`).join('')}${!commands.length && !tasks.length ? '<div class="inspector-empty">No matching tasks or commands.</div>' : ''}`;
+  $('#command-results').innerHTML = `${commands.length ? '<div class="command-section">Commands</div>' : ''}${commands.map(c => `<button data-action="${c.action}"${'page' in c ? ` data-id="${c.page}"` : ''} data-command="true">${icon(c.icon)}<span>${c.label}</span><kbd>${c.shortcut}</kbd></button>`).join('')}${tasks.length ? '<div class="command-section">Tasks</div>' : ''}${tasks.map(s => `<button data-action="select-task" data-id="${escape(s.id)}" data-command="true">${providerLogo(s.provider)}<span>${escape(s.title)}<small>${escape(projectTitle(state.projects.find(p => p.id === s.projectId)))} · ${shortProvider(s.provider)}</small></span></button>`).join('')}${!commands.length && !tasks.length ? '<div class="inspector-empty">No matching tasks or commands.</div>' : ''}`;
   $('#command-results').querySelector('button')?.classList.add('command-selected');
 }
 async function toggleTerminal(): Promise<void> {
@@ -9992,8 +10030,8 @@ async function action(name: string, element: HTMLElement): Promise<void> {
     case 'default-provider': await showDefaultProvider(element); break;
     case 'default-model': await showDefaultModel(element); break;
     case 'close-dialog': closeModal(); break;
-    case 'copy-file': await navigator.clipboard.writeText(state.selectedContent); notify('File copied'); break;
-    case 'copy-path': await navigator.clipboard.writeText(workspacePath()); notify(session()?.worktreePath ? 'Worktree path copied' : 'Project path copied'); break;
+    case 'copy-file': await copyToClipboard(state.selectedContent); notify('File copied'); break;
+    case 'copy-path': await copyToClipboard(workspacePath()); notify(session()?.worktreePath ? 'Worktree path copied' : 'Project path copied'); break;
     case 'terminal': await toggleTerminal(); break;
     case 'toggle-inspector': state.inspector = chooseInspector(inspectorSuppressed || !state.inspector); inspectorSuppressed = false; renderInspector(); break;
     case 'toggle-files': state.inspector = chooseInspector(inspectorSuppressed || !state.inspector || state.inspectorTab !== 'files'); inspectorSuppressed = false; state.inspectorTab = 'files'; state.selectedKind = ''; renderInspector(); break;
@@ -10387,7 +10425,9 @@ async function boot(): Promise<void> {
     if (staleHold || payload.held !== true) await dispatchQueue(id);
   })())));
   // The launcher and Agents dock open a task in the desktop window; connected browser tabs keep their own.
-  if (!webMode) listening.push(subscribe('overlay-open-task', event => run((async () => {
+  type OverlayTask = { sessionId: string; workerId?: string; subagentId?: string };
+  let overlayReady = false, queuedOverlayTask: OverlayTask | undefined;
+  const openOverlayTask = async (event: OverlayTask): Promise<void> => {
     const request = ++overlayOpenRequest, initialGeneration = state.generation;
     await reloadSessions();
     if (request !== overlayOpenRequest || initialGeneration !== state.generation) return;
@@ -10403,7 +10443,16 @@ async function boot(): Promise<void> {
     } else if (event.subagentId) {
       await subagents.showAgent(event.subagentId);
     }
-  })())));
+  };
+  let pendingDeepLink: Promise<string | null> | undefined;
+  if (!webMode) {
+    const subscribed = subscribe('overlay-open-task', event => {
+      if (overlayReady) run(openOverlayTask(event));
+      else queuedOverlayTask = event;
+    });
+    listening.push(subscribed);
+    if (nativeDesktop) pendingDeepLink = subscribed.then(() => call<string | null>('take_pending_deep_link')).catch(() => null);
+  }
   // Agent UI actions drive the desktop window; a browser tab answering too would race it to resolve them.
   if (!webMode) listening.push(connectAgentUiActions(() => transcriptVisible() ? state.sessionId : '', performAgentUiAction));
   await Promise.all(listening);
@@ -10445,16 +10494,21 @@ async function boot(): Promise<void> {
   activateProject(reopened?.projectId ?? newTask ?? state.projects.find(p => p.id === savedProject)?.id ?? recent?.projectId ?? state.projects[0]?.id ?? '');
   // A remembered New task whose project is gone (removed elsewhere) falls back like any launch.
   const first = reopened ?? (fallback && !newTask ? candidates.find(s => s.projectId === state.projectId) : undefined);
+  const coldTask = await pendingDeepLink;
+  const startupTarget = queuedOverlayTask ?? (coldTask ? { sessionId: coldTask } : undefined);
+  queuedOverlayTask = undefined;
   // An explicit creation press is already waiting for boot. The saved text stays available to New task.
-  if (newTask && !pressInFlight) run(createTask(newTask));
+  if (!startupTarget && newTask && !pressInFlight) run(createTask(newTask));
   // selectSession bumps the generation before its first await; a later bump means the user picked a task meanwhile.
-  const selecting = first ? selectSession(first.id) : undefined, bootGeneration = state.generation;
+  const selecting = startupTarget ? openOverlayTask(startupTarget) : first ? selectSession(first.id) : undefined, bootGeneration = state.generation;
   showCrashNotice();
   // openThread marks the thread until it has painted and clears the mark when it fails.
   if (selecting) await selecting; else { render(); await refreshInspector(); }
   run(fileIconsReady.then(refreshFileIcons));
   window.addEventListener('pandacode-theme-change', refreshFileIcons);
   if (state.view !== 'conversation' && state.generation === bootGeneration) { state.boardPanel = false; renderInspector(); renderBoardView(); }
+  overlayReady = true;
+  if (queuedOverlayTask) await openOverlayTask(queuedOverlayTask);
 }
 /* Harnesses: `list_providers` answers at once (install state from path lookups, each version the cached one or ''), then
  * probes versions in the background and reports them with the `provider-versions` event. Until the list answers,

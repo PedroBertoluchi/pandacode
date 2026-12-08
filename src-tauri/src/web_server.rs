@@ -1969,7 +1969,7 @@ struct InvokeCall {
 /// tab, whatever the frontend asks. `tray_seen` stays allowed, so a task opened in a tab
 /// clears its unseen badge in the menu bar.
 fn web_blocked_command(command: &str) -> bool {
-    const DESKTOP_ONLY: [&str; 36] = [
+    const DESKTOP_ONLY: &[&str] = &[
         "notifications_show",
         "browser_open",
         "browser_inspect",
@@ -2007,8 +2007,16 @@ fn web_blocked_command(command: &str) -> bool {
         "open_support",
         "open_external_url",
         "save_debug_bundle",
+        "take_pending_deep_link",
+        // Host CLI installation belongs to the desktop. The gh installer probe also
+        // returns the host executable path; tabs can use github_status for the integration.
+        "gh_status",
+        "gh_install",
+        "simulator_axe_install",
+        "cloud_colab_install_cli",
+        "cloud_colab_uv_install",
     ];
-    DESKTOP_ONLY.contains(&command) || command == "schedules_windows" || ["overlay_", "plugin:"].iter().any(|prefix| command.starts_with(prefix))
+    DESKTOP_ONLY.contains(&command) || ["schedules_windows", "prepare_update_restart", "open_report"].contains(&command) || ["overlay_", "plugin:"].iter().any(|prefix| command.starts_with(prefix))
 }
 
 /// Every command the main window registers (in `main_invoke_handler`) that was reviewed
@@ -2080,7 +2088,7 @@ const WEB_ALLOWED_COMMANDS: &[&str] = &[
     "architect_start", "architect_control", "architect_worker_messages", "architect_team_messages", "task_goal",
     "codex_command", "codex_jobs", "set_task_preference", "fork_codex_task", "fork_session_at_message",
     "get_message_content", "archive_codex_task", "export_task", "save_task_export", "export_debug_bundle", "start_harness_terminal",
-    "list_projects", "add_project", "remove_project", "relink_project", "list_sessions", "pin_session",
+    "list_projects", "add_project", "remove_project", "rename_project", "relink_project", "list_sessions", "pin_session",
     "dismiss_error_messages", "reorder_sessions", "get_task", "create_session", "create_board_task",
     "update_task_details", "set_task_stage", "start_task", "configure_session", "set_reasoning_effort",
     "update_session", "delete_session", "chat_create", "chat_cleanup", "get_messages",
@@ -2102,7 +2110,7 @@ const WEB_ALLOWED_COMMANDS: &[&str] = &[
     "simulator_create_duo", "simulator_pose", "simulator_power", "simulator_frame", "simulator_input",
     "simulator_appearance", "simulator_capture", "android_setup", "vm_status", "vm_show", "vm_create",
     "vm_power", "vm_frame", "vm_input", "vm_desktop", "vm_setup", "cloud_connections", "cloud_connect",
-    "cloud_colab_config", "cloud_colab_install_cli", "cloud_colab_runtime_action", "cloud_colab_set_config",
+    "cloud_colab_config", "cloud_colab_runtime_action", "cloud_colab_set_config",
     "cloud_colab_sign_in_cancel", "cloud_colab_sign_in_start", "cloud_colab_sign_in_status",
     "cloud_colab_thread_runtimes", "cloud_colab_usage", "cloud_digitalocean_catalog",
     "cloud_digitalocean_set_options",
@@ -2113,7 +2121,7 @@ const WEB_ALLOWED_COMMANDS: &[&str] = &[
     "skill_manager_restore", "skill_manager_uninstall", "skill_manager_undo_uninstall", "skill_manager_preview",
     "skill_manager_add", "skill_manager_add_library", "skills_list", "skills_import_folder",
     "skills_import_github", "skills_activate", "skills_deactivate", "skills_deactivate_all", "skills_matrix",
-    "skills_scan", "skills_remove", "set_task_link", "import_prompt_image", "prompt_image", "read_document",
+    "skills_scan", "skills_remove", "skills_curate", "skills_set_pinned", "set_task_link", "import_prompt_image", "prompt_image", "read_document",
     "describe_folder", "list_files", "manage_workspace_entry", "write_workspace_file", "workspace_file_stamp",
     "search_files", "search_text", "read_file", "read_document_file", "design_list", "design_read",
     "design_comments", "design_save_comments", "progress_list", "progress_media", "progress_thumb",
@@ -4375,6 +4383,9 @@ mod tests {
         }
         // Spot checks on the review itself.
         for name in ["notifications_show", "browser_inspect", "voice_start", "overlay_toggle", "reveal_path"] {
+            assert!(commands.iter().any(|command| command == name) && web_blocked_command(name), "{name}");
+        }
+        for name in ["gh_status", "gh_install", "simulator_axe_install", "cloud_colab_install_cli", "cloud_colab_uv_install", "take_pending_deep_link"] {
             assert!(commands.iter().any(|command| command == name) && web_blocked_command(name), "{name}");
         }
         assert!(WEB_ALLOWED_COMMANDS.contains(&"tray_seen") && WEB_ALLOWED_COMMANDS.contains(&"send_message"));

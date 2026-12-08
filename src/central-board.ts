@@ -2,6 +2,7 @@
  * live state, leader trees) and returns one card per project with activity in the last 24 hours. See docs/central.md. */
 import type { Project, Session } from './types.ts';
 import { progressText, type LeadTree } from './lead-tree.ts';
+import { projectTitle } from './project-title.ts';
 
 export type CentralKind = 'needs' | 'limited' | 'failed' | 'running' | 'finished';
 export interface CentralEvent { taskId: string; projectId: string; projectName: string; title: string; kind: CentralKind; at: number }
@@ -75,8 +76,8 @@ export function buildCentral(input: CentralInput): CentralModel {
     if (!kind) continue;
     const at = eventTime(task, kind);
     if (kind === 'failed' && !counts(kind, at, input.now)) continue;
-    const event: CentralEvent = { taskId: task.id, projectId: project.id, projectName: project.name, title: task.title, kind, at };
-    const card = cards.get(project.id) ?? { projectId: project.id, name: project.name, leaders: [], running: 0, needs: 0, finished: 0, failed: 0, events: [], latest: 0 };
+    const event: CentralEvent = { taskId: task.id, projectId: project.id, projectName: projectTitle(project), title: task.title, kind, at };
+    const card = cards.get(project.id) ?? { projectId: project.id, name: projectTitle(project), leaders: [], running: 0, needs: 0, finished: 0, failed: 0, events: [], latest: 0 };
     cards.set(project.id, card);
     if (kind === 'needs' || kind === 'limited') card.needs++; else card[kind]++;
     if (kind === 'failed') failures.push(event); else if (kind === 'needs' || kind === 'limited') attention.push(event);

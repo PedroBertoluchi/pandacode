@@ -4,6 +4,7 @@
 import './schedules-settings.css';
 import { call, subscribe } from './bridge';
 import { escape, icon, isImeKey } from './dom';
+import { projectTitle } from './project-title';
 import { openChoiceMenu } from './choice-menu';
 import { trackSegment } from './motion';
 import { infoMark } from './tooltip';
@@ -168,7 +169,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
   /** Thread options by project; `projectId` keeps one project (a watched thread must share it), `exclude` drops a thread. */
   const sessionOptions = (selected: string, exclude?: string, projectId?: string) => projects.filter(project => !projectId || project.id === projectId).map(project => {
     const items = sessions.filter(session => session.projectId === project.id && session.id !== exclude);
-    return items.length ? `<optgroup label="${escape(project.name)}">${items.map(session => `<option value="${escape(session.id)}" ${session.id === selected ? 'selected' : ''}>${escape(session.title)}</option>`).join('')}</optgroup>` : '';
+    return items.length ? `<optgroup label="${escape(projectTitle(project))}">${items.map(session => `<option value="${escape(session.id)}" ${session.id === selected ? 'selected' : ''}>${escape(session.title)}</option>`).join('')}</optgroup>` : '';
   }).join('');
   const choose = (group: HTMLElement, attr: string, value: string) => {
     group.querySelectorAll<HTMLElement>(`[data-${attr}]`).forEach(button => button.setAttribute('aria-pressed', String(button.dataset[attr] === value)));
@@ -215,7 +216,8 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     const how = schedule.kind === 'after' && !step && schedule.maxRuns === 1 ? `Next time ${cadence(schedule).replace(/^A/, 'a')}` : cadence(schedule);
     const target = schedule.newTask ? `<span class="schedule-target">${icon('plus')}New task each time</span>`
       : `<button type="button" class="schedule-thread" data-thread="${escape(schedule.sessionId)}" title="Open thread">${escape(schedule.sessionTitle)}</button>`;
-    const project = schedule.projectName && spansProjects() ? `<span class="schedule-project">${escape(schedule.projectName)}</span>` : '';
+    const projectName = projectTitle(projects.find(item => item.id === schedule.projectId)) || schedule.projectName;
+    const project = projectName && spansProjects() ? `<span class="schedule-project">${escape(projectName)}</span>` : '';
     const controls = confirming === schedule.id ? confirmHtml(schedule.title)
       : `${step || spent ? '' : `<input type="checkbox" class="settings-switch" data-toggle aria-label="${escape(schedule.title)}" ${held()} ${schedule.enabled ? 'checked' : ''}>`}<button type="button" class="icon-button" data-more aria-haspopup="menu" aria-label="More for ${escape(schedule.title)}" title="More">${icon('more')}</button>`;
     return `<li class="schedule-row" data-id="${escape(schedule.id)}" data-origin="${schedule.createdBy}" data-enabled="${schedule.enabled}">
