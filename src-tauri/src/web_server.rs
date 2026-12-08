@@ -2016,7 +2016,7 @@ fn web_blocked_command(command: &str) -> bool {
         "cloud_colab_install_cli",
         "cloud_colab_uv_install",
     ];
-    DESKTOP_ONLY.contains(&command) || command == "schedules_windows" || ["overlay_", "plugin:"].iter().any(|prefix| command.starts_with(prefix))
+    DESKTOP_ONLY.contains(&command) || ["schedules_windows", "prepare_update_restart", "open_report"].contains(&command) || ["overlay_", "plugin:"].iter().any(|prefix| command.starts_with(prefix))
 }
 
 /// Every command the main window registers (in `main_invoke_handler`) that was reviewed

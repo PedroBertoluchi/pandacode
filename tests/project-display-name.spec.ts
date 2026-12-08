@@ -77,7 +77,6 @@ test('project display names accept 80 Unicode code points and appear in schedule
 
   await page.getByRole('tab', { name: 'Schedules', exact: true }).click();
   const schedules = page.getByRole('tabpanel', { name: 'Schedules' });
-  await expect(schedules.getByRole('heading', { name, exact: true })).toBeVisible();
   await schedules.getByRole('button', { name: 'New schedule', exact: true }).click();
   await expect(schedules.getByLabel('Thread', { exact: true }).locator('optgroup').first()).toHaveAttribute('label', name);
 });

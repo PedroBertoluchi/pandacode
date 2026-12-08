@@ -123,7 +123,7 @@ mod tests {
     use super::*;
 
     fn project(id: &str, path: &Path) -> Project {
-        Project { id: id.into(), name: id.into(), path: path.to_string_lossy().into_owned(), added_order: 1 }
+        Project { id: id.into(), name: id.into(), path: path.to_string_lossy().into_owned(), added_order: 1, display_name: None }
     }
     struct Tree(PathBuf);
     impl Tree {

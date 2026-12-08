@@ -521,7 +521,7 @@ fn regenerate_price_snapshot() {
 
 #[test]
 fn repeated_claude_replies_are_stored_once_and_old_caches_drop_them_on_load() {
-    let record = |key: Option<u64>| Record { key, hour: 1, model: "m".into(), class: 0, input: 1, cache_read: 0, cache_write: 0, cache_write_1h: 0, output: 1 };
+    let record = |key: Option<u64>| Record { key, hour: 1, model: "m".into(), class: 0, input: 1, cache_read: 0, cache_write: 0, cache_write_1h: 0, output: 1, logged_cost: None };
     let mut records = Vec::new();
     for key in [Some(7), Some(7), None, None, Some(8), Some(7)] {
         parse::push_reply(&mut records, record(key));

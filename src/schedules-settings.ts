@@ -216,7 +216,8 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     const how = schedule.kind === 'after' && !step && schedule.maxRuns === 1 ? `Next time ${cadence(schedule).replace(/^A/, 'a')}` : cadence(schedule);
     const target = schedule.newTask ? `<span class="schedule-target">${icon('plus')}New task each time</span>`
       : `<button type="button" class="schedule-thread" data-thread="${escape(schedule.sessionId)}" title="Open thread">${escape(schedule.sessionTitle)}</button>`;
-    const project = schedule.projectName && spansProjects() ? `<span class="schedule-project">${escape(schedule.projectName)}</span>` : '';
+    const projectName = projectTitle(projects.find(item => item.id === schedule.projectId)) || schedule.projectName;
+    const project = projectName && spansProjects() ? `<span class="schedule-project">${escape(projectName)}</span>` : '';
     const controls = confirming === schedule.id ? confirmHtml(schedule.title)
       : `${step || spent ? '' : `<input type="checkbox" class="settings-switch" data-toggle aria-label="${escape(schedule.title)}" ${held()} ${schedule.enabled ? 'checked' : ''}>`}<button type="button" class="icon-button" data-more aria-haspopup="menu" aria-label="More for ${escape(schedule.title)}" title="More">${icon('more')}</button>`;
     return `<li class="schedule-row" data-id="${escape(schedule.id)}" data-origin="${schedule.createdBy}" data-enabled="${schedule.enabled}">
