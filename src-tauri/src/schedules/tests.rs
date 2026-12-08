@@ -143,6 +143,8 @@ fn validation_explains_what_is_wrong() {
     assert_eq!(cadence(&weekly), "Mon, Fri at 09:05");
     let after = create(&store, &ScheduleInput { watch_session_id: Some("b".into()), only_on_success: true, ..input("after") }, "user", None, NOW).unwrap();
     assert_eq!((after.next_run_at, after.watch_session_title.as_deref(), after.project_name.as_str()), (None, Some("b"), "One"));
+    store.db.execute("UPDATE projects SET display_name='Uno' WHERE name='One'", []).unwrap();
+    assert_eq!(get(&store, &after.id).unwrap().project_name, "Uno", "schedules show a project's display name");
     assert_eq!(cadence(&after), "After “b” succeeds");
     // Sorted by next run, never-due last.
     assert_eq!(list(&store, Some("a")).unwrap().iter().map(|s| s.kind.as_str()).collect::<Vec<_>>(), ["weekly", "after"]);

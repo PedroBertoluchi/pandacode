@@ -2607,7 +2607,7 @@ function renderNavigation(): void {
   const projectGroups = grouping ? projectSections({
     projects: state.projects, tasks: matching.filter(s => !projectless(s)), listed: grouped.filter(s => !projectless(s)),
     running: s => isRunning(s.id), stage: taskStage, sort: sidebarSort.projects, manual: projectOrder,
-  }).map(group => section(`project:${group.project.id}`, `<span class="project-name">${escape(group.project.name)}</span><span class="project-stats">${group.running} running · ${group.active} active · ${group.finished} finished</span>`, escape(group.project.name), group.tasks.length, listed(group.project.id, group.tasks, false))).join('') : '';
+  }).map(group => section(`project:${group.project.id}`, `<span class="project-name">${escape(projectTitle(group.project))}</span><span class="project-stats">${group.running} running · ${group.active} active · ${group.finished} finished</span>`, escape(projectTitle(group.project)), group.tasks.length, listed(group.project.id, group.tasks, false))).join('') : '';
   // A selected project is already named by the filter above: list its tasks flat, with room for more.
   const project = single ? state.projects.find(p => p.id === state.projectFilter) : undefined;
   const projectTasks = project ? visible.filter(s => !s.pinned && s.projectId === project.id) : [];

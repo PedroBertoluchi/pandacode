@@ -614,7 +614,7 @@ dynamic tools at native thread creation. An upgrade does not start inference.
 `architect_team_messages` pages the current task's coordination history for the
 user interface, separately from the agent's recipient-scoped mailbox.
 
-The built-in rules also carry the lead's practice (check each worker result before accepting it, merge and publish only itself, keep no more workers running than the maximum, send small pieces to its harness's own subagents, hand off to a new lead with a summary when its context grows large); the user's guidance comes after and adds to it. Configuration includes one or more worker profiles, `maxParallel` (0 for Unlimited,
+The built-in rules also carry the lead's practice (check each worker result and send back failures, merge, push and publish only itself, send small pieces to its harness's own subagents, hand off to a new lead with a summary when its context is full; the worker limit is stated just before it); the user's guidance comes after and adds to it. Configuration includes one or more worker profiles, `maxParallel` (0 for Unlimited,
 or a positive integer for a finite limit), and optional `leadGuidance` (absent or blank means the
 app-wide guidance, else the built-in rules alone). `workspace` is currently `shared`. `maxRounds`, `maxAssignments` and `summaryLimit` still parse in saved setups and are ignored. These do not authorize
 broader permissions. Each assignment retains its original model selection even
