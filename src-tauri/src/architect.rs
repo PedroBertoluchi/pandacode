@@ -1325,7 +1325,8 @@ fn objective_excerpt(team: &TeamSnapshot, sid: &str, original: &str) -> String {
     original.replacen(objective, &format!("{head} […] {tail} (objective unchanged; full text in your first briefing)"), 1)
 }
 /// The lead's working habits, built in after the rules and before any user guidance, which adds to them and never replaces them.
-const LEAD_PRACTICE: &str = " Lead practice: check every worker result, return failures. Only you merge, push or publish. Small pieces go to your own harness's subagents. When full, hand off by passing a short summary to a new lead task.";
+const LEAD_PRACTICE: &str = " Lead practice: check every worker result, return failures. Only you merge, push or publish. When full, hand off by passing a short summary to a new lead task.";
+pub(crate) const RULES_HEAD: &str = "PandaCode architect mode. Coordinate the team with PandaCode tools:";
 /// Most teams the sidebar tree reads at once.
 pub(crate) const SIDEBAR_TEAM_LIMIT: usize = 40;
 /// The leads of teams that have workers, newest first: the sidebar draws each as a tree.

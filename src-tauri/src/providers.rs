@@ -154,6 +154,7 @@ pub(crate) const PROVIDERS: [(&str, &str); 27] = [
 
 /// Claude Code tools that only report back to a session that stays open after its turn.
 pub(crate) const CLAUDE_SESSION_BOUND_TOOLS: &str = "ScheduleWakeup,Monitor,CronCreate";
+const CLAUDE_WORKER_NO_SUBAGENTS: &str = ",Agent";
 
 /// Never runs an agent-reviewed task under some other policy.
 fn review_supported(provider: &str, mode: &str) -> Result<(), String> {
@@ -5090,9 +5091,13 @@ fn configure_command_with_agents(
                 command.arg("--allow-dangerously-skip-permissions");
             }
             // These wait on a live session; PandaCode's process ends with the turn.
+            let mut bound = CLAUDE_SESSION_BOUND_TOOLS.to_string();
+            if is_worker_run(&config.session_id) {
+                bound.push_str(CLAUDE_WORKER_NO_SUBAGENTS);
+            }
             command.arg(format!(
                 "--disallowedTools={}",
-                crate::skill_manager::claude_disallowed(CLAUDE_SESSION_BOUND_TOOLS, disabled)
+                crate::skill_manager::claude_disallowed(&bound, disabled)
             ));
             if use_model {
                 command.args(["--model", &config.model]);
