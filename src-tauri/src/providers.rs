@@ -154,6 +154,7 @@ pub(crate) const PROVIDERS: [(&str, &str); 27] = [
 
 /// Claude Code tools that only report back to a session that stays open after its turn.
 pub(crate) const CLAUDE_SESSION_BOUND_TOOLS: &str = "ScheduleWakeup,Monitor,CronCreate";
+const CLAUDE_WORKER_NO_SUBAGENTS: &str = ",Agent";
 
 /// Never runs an agent-reviewed task under some other policy.
 fn review_supported(provider: &str, mode: &str) -> Result<(), String> {
@@ -5090,9 +5091,13 @@ fn configure_command_with_agents(
                 command.arg("--allow-dangerously-skip-permissions");
             }
             // These wait on a live session; PandaCode's process ends with the turn.
+            let mut bound = CLAUDE_SESSION_BOUND_TOOLS.to_string();
+            if is_worker_run(&config.session_id) {
+                bound.push_str(CLAUDE_WORKER_NO_SUBAGENTS);
+            }
             command.arg(format!(
                 "--disallowedTools={}",
-                crate::skill_manager::claude_disallowed(CLAUDE_SESSION_BOUND_TOOLS, disabled)
+                crate::skill_manager::claude_disallowed(&bound, disabled)
             ));
             if use_model {
                 command.args(["--model", &config.model]);
@@ -7782,6 +7787,21 @@ mod tests {
                 )]
             );
         }
+    }
+
+    #[test]
+    fn claude_workers_launch_without_the_agent_tool_and_leads_keep_it() {
+        let disallowed = |worker: bool| {
+            let mut cfg = config("claude");
+            cfg.session_id = uuid::Uuid::new_v4().to_string();
+            mark_worker_run(&cfg.session_id, "run", worker);
+            let mut command = Command::new("claude");
+            configure_command_with_skills(&mut command, &cfg, &Default::default());
+            clear_worker_run(&cfg.session_id, "run");
+            command.as_std().get_args().map(|s| s.to_string_lossy().into_owned()).find(|s| s.starts_with("--disallowedTools=")).unwrap()
+        };
+        assert_eq!(disallowed(true), format!("--disallowedTools={CLAUDE_SESSION_BOUND_TOOLS},Agent"));
+        assert_eq!(disallowed(false), format!("--disallowedTools={CLAUDE_SESSION_BOUND_TOOLS}"));
     }
 
     #[test]

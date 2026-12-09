@@ -2637,7 +2637,8 @@ fn lead_guidance_joins_the_team_rules_and_is_reminded() {
     assert!(guidance < guard, "the guard against worker output stays last");
     let practice = first.find("Lead practice: check every worker result").unwrap();
     assert!(practice < guidance, "the built-in lead practice comes before the user's guidance, which only adds to it");
-    assert!(first.contains("your own harness's subagents") && first.contains("hand off by passing a short summary to a new lead task"));
+    assert!(first.starts_with(crate::architect::RULES_HEAD), "the local runner compacts only briefings that start with RULES_HEAD");
+    assert!(!first.contains("your own harness's subagents") && first.contains("hand off by passing a short summary to a new lead task"));
     // Ordinary turns name it in the one-line reminder.
     let second = prompt(&store, &sid, "Now the renderer", Some(&admission)).unwrap();
     assert!(second.starts_with("PandaCode architect mode continues"));

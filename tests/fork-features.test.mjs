@@ -9,6 +9,8 @@ const FORK_MARKERS = {
   'src/settings-sections.ts': ['suggest right project open there'],
   'src-tauri/src/lib.rs': ['lock_watchdog::watch(app.handle().clone());', 'auto_resume::start(app.handle().clone());'],
   'src/app-updates.ts': ["let mode: UpdateMode = 'automatic';"],
+  'src-tauri/src/providers.rs': ['bound.push_str(CLAUDE_WORKER_NO_SUBAGENTS);'],
+  'src-tauri/src/local_models/runner/context.rs': ['prompt.starts_with(crate::architect::RULES_HEAD)'],
   'src/main.ts': ['startIpcHeartbeat();', 'startLoopAnimations();'],
   'src-tauri/src/web_server.rs': ['["schedules_windows", "prepare_update_restart"', '"central_ensure"', '"project_hint_folders"', '"feature_requests_list"', '"architect_lead_teams"', '"handoff_to_new_chat"'],
 };
