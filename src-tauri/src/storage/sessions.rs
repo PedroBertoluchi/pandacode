@@ -166,6 +166,7 @@ impl Store {
     }
     /// Point a project at its folder's new location after the folder was renamed or
     /// moved outside PandaCode. Chats, tasks and history keep their ids.
+    #[cfg(test)]
     pub fn relink_project(&self, project_id: &str, path: &Path) -> Result<Project> {
         let project = self.project(project_id)?;
         if !path.is_absolute() {
@@ -466,18 +467,12 @@ impl Store {
         self.sessions()
     }
     /// Give an unstarted task its own checkout, keeping the draft and settings.
+    #[cfg(test)]
     pub fn attach_worktree(&self, sid: &str, path: &Path, branch: &str) -> Result<Session> {
         let path = path
             .canonicalize()
             .map_err(|e| format!("Worktree folder is unavailable: {e}"))?;
-        let changed = self.db.execute(
-            "UPDATE sessions SET worktree_path=?2,worktree_branch=?3,updated_at=?4 WHERE id=?1 AND worktree_path IS NULL AND resume_id IS NULL AND status NOT IN ('running','waiting') AND NOT EXISTS (SELECT 1 FROM messages WHERE session_id=?1)",
-            params![sid, path.to_string_lossy(), branch, now()],
-        ).map_err(|e| e.to_string())?;
-        if changed == 0 {
-            return Err("This conversation already started. Create a new task in a worktree instead.".into());
-        }
-        self.session(sid)
+        self.attach_canonical_worktree(sid, &path, branch)
     }
     /// Whether a task can still be converted in place.
     pub fn worktree_attachable(&self, sid: &str) -> Result<bool> {
@@ -496,35 +491,7 @@ impl Store {
         mode: &str,
     ) -> Result<Session> {
         self.project(project_id)?;
-        if ![
-            "claude",
-            "codex",
-            "kimi",
-            "opencode",
-            "glm",
-            "antigravity",
-            "grok",
-            "mimo",
-            "alibaba",
-            "pi",
-            "deepseek",
-            "commandcode",
-            "cline",
-            "kilo",
-            "goose",
-            "qwen",
-            "letta",
-            "fx",
-            "omp",
-            "github-copilot",
-            "muse",
-            "devin",
-            "zcode",
-            "hermes",
-            "cursor",
-            "vibe",
-        ]
-        .contains(&provider)
+        if !crate::providers::PROVIDERS.iter().any(|(id, _)| *id == provider)
         {
             return Err("Unknown provider.".into());
         }
@@ -534,6 +501,7 @@ impl Store {
         if model.len() > 200 {
             return Err("Model name is too long.".into());
         }
+        super::protect_cloud_provider_updates(&self.db)?;
         let sid = id();
         let t = now();
         self.db.execute("INSERT INTO sessions(id,project_id,title,provider,model,mode,status,created_at,updated_at,title_origin) VALUES (?1,?2,'New conversation',?3,?4,?5,'idle',?6,?6,'auto')",params![sid,project_id,provider,model,mode,t]).map_err(|e|e.to_string())?;
@@ -639,21 +607,26 @@ impl Store {
         resolve_workspace_root(project_path, worktree)
     }
 
+    #[cfg(test)]
     pub fn create_worktree_session_on(&self, source: &Session, path: &Path, branch: Option<&str>) -> Result<Session> {
-        self.project(&source.project_id)?;
         let path = path
             .canonicalize()
             .map_err(|e| format!("Worktree folder is unavailable: {e}"))?;
         if !path.is_dir() {
             return Err("Worktree folder is unavailable.".into());
         }
-        let sid = id();
-        let t = now();
-        self.db.execute("INSERT INTO sessions(id,project_id,title,provider,model,mode,status,created_at,updated_at,worktree_path,reasoning_effort,worktree_branch,title_origin)
-            VALUES (?1,?2,'New conversation',?3,?4,?8,'idle',?5,?5,?6,?7,?9,'auto')",
-            params![sid,source.project_id,source.provider,source.model,t,path.to_string_lossy(),source.reasoning_effort,source.mode,branch])
-            .map_err(|e| e.to_string())?;
-        self.session(&sid)
+        self.create_canonical_worktree_session(source, &path, branch)
+    }
+
+    pub(crate) fn check_provider_target(&self, sid: &str, provider: &str) -> Result<()> {
+        if provider == "local" && self.db.query_row(
+            "SELECT cloud IS NOT NULL FROM sessions WHERE id=?1",
+            [sid],
+            |row| row.get::<_, bool>(0),
+        ).optional().map_err(|error| error.to_string())?.unwrap_or(false) {
+            return Err(super::LOCAL_ON_CLOUD_ERROR.into());
+        }
+        Ok(())
     }
 
     pub fn configure(
@@ -665,35 +638,7 @@ impl Store {
     ) -> Result<Session> {
         crate::pandaos::enforce_install_provider_lock(provider, || self.is_pandaos_install_locked(sid))?;
         crate::architect::check_manual(self, sid)?;
-        if ![
-            "claude",
-            "codex",
-            "kimi",
-            "opencode",
-            "glm",
-            "antigravity",
-            "grok",
-            "mimo",
-            "alibaba",
-            "pi",
-            "deepseek",
-            "commandcode",
-            "cline",
-            "kilo",
-            "goose",
-            "qwen",
-            "letta",
-            "fx",
-            "omp",
-            "github-copilot",
-            "muse",
-            "devin",
-            "zcode",
-            "hermes",
-            "cursor",
-            "vibe",
-        ]
-        .contains(&provider)
+        if !crate::providers::PROVIDERS.iter().any(|(id, _)| *id == provider)
         {
             return Err("Unknown provider.".into());
         }
@@ -704,6 +649,10 @@ impl Store {
             self.project(project_id)?;
         }
         let current = self.session(sid)?;
+        if project_id.is_some_and(|project_id| project_id != current.project_id) {
+            crate::terminal::refuse_live_harness(sid)?;
+        }
+        self.check_provider_target(sid, provider)?;
         // Queue the handoff and replace the native context atomically. Keep the
         // project fixed once a conversation exists, but let another harness continue it.
         let switching = current.provider != provider;
@@ -787,7 +736,11 @@ impl Store {
     ) -> Result<()> {
         crate::pandaos::enforce_install_mode_lock(mode.as_deref(), || self.is_pandaos_install_locked(sid))?;
         crate::architect::check_manual(self, sid)?;
-        let status: String = self.session_columns("SELECT status FROM sessions WHERE id=?1", sid, |r| r.get(0))?;
+        let (status, current_mode): (String, String) = self.session_columns(
+            "SELECT status, mode FROM sessions WHERE id=?1",
+            sid,
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         if title
             .as_ref()
             .is_some_and(|s| s.trim().is_empty() || s.len() > 200)
@@ -804,6 +757,11 @@ impl Store {
             && matches!(status.as_str(), "running" | "waiting")
         {
             return Err("Stop the agent before changing its model or approval behavior.".into());
+        }
+        // Mode changes take the task-mode gate before locking Store, the same
+        // gate that serializes harness launch and exit.
+        if mode.as_deref().is_some_and(|mode| mode != current_mode) {
+            crate::terminal::refuse_live_harness(sid)?;
         }
         let changed = self.db.execute("UPDATE sessions SET title=COALESCE(?2,title),title_origin=CASE WHEN ?2 IS NOT NULL THEN 'manual' ELSE title_origin END,archived=COALESCE(?3,archived),model=COALESCE(?4,model),mode=COALESCE(?5,mode),
             completed_at=CASE WHEN archived=1 AND ?3=0 AND task_stage='completed' THEN ?6 ELSE completed_at END,
