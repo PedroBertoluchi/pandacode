@@ -7790,6 +7790,21 @@ mod tests {
     }
 
     #[test]
+    fn claude_workers_launch_without_the_agent_tool_and_leads_keep_it() {
+        let disallowed = |worker: bool| {
+            let mut cfg = config("claude");
+            cfg.session_id = uuid::Uuid::new_v4().to_string();
+            mark_worker_run(&cfg.session_id, "run", worker);
+            let mut command = Command::new("claude");
+            configure_command_with_skills(&mut command, &cfg, &Default::default());
+            clear_worker_run(&cfg.session_id, "run");
+            command.as_std().get_args().map(|s| s.to_string_lossy().into_owned()).find(|s| s.starts_with("--disallowedTools=")).unwrap()
+        };
+        assert_eq!(disallowed(true), format!("--disallowedTools={CLAUDE_SESSION_BOUND_TOOLS},Agent"));
+        assert_eq!(disallowed(false), format!("--disallowedTools={CLAUDE_SESSION_BOUND_TOOLS}"));
+    }
+
+    #[test]
     fn codex_launches_without_its_thread_limit_unless_the_user_set_one() {
         let dir = std::env::temp_dir().join(format!("pandacode-codex-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("home")).unwrap();
