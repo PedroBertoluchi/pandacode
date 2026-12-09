@@ -22,8 +22,8 @@ test('reply labels are highlighted and the proof block opens its report', async 
   }, REPORT);
   await page.locator('.task-item', { hasText: 'Tool gallery' }).click();
   const reply = page.locator('[data-markdown="9400"]');
-  const more = page.locator('.turn-card').last().getByRole('button', { name: 'Read more' });
-  if (await more.isVisible()) await more.click();
+  const more = page.locator('.turn-card-reply', { has: reply }).locator('.turn-card-more');
+  await more.click();
   await expect(reply.locator('p[data-reply-label]')).toHaveCount(4);
   await expect(reply.locator('p[data-reply-label="falta"]')).toContainText('publicar');
   await expect(reply.locator('p', { hasText: 'O que Falta' })).not.toHaveAttribute('data-reply-label', /./);

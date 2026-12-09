@@ -10876,7 +10876,7 @@ async function boot(): Promise<void> {
     subscribe('open-task', event => { if (event?.sessionId) run(openThread(event.sessionId, true)); }),
     subscribe('sessions-changed', () => run((async () => {
       await Promise.all([
-        call<Project[]>('list_projects').then(projects => { if (projects.length !== state.projects.length) { state.projects = projects; renderNavigation(); } }),
+        call<Project[]>('list_projects').then(projects => { const mudouAContagem = projects.length !== state.projects.length; state.projects = projects; if (mudouAContagem) renderNavigation(); }),
         reloadSessions(),
       ]);
       refreshCheckoutDesign();
