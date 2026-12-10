@@ -229,7 +229,7 @@ async fn deliver_inner(app: &tauri::AppHandle, schedule: &TaskSchedule, manual: 
     // (A manual run was checked by whoever ran it.)
     let remote_full_access = manual || crate::remote::full_access_for_remote_tasks(app);
     if schedule.new_task {
-        return start_new_task(app, schedule, manual, now, remote_full_access).await.map(Some);
+        return start_new_task(app, schedule, manual, now, remote_full_access).await;
     }
     let team = {
         let store = crate::run_requests::lock_store(&state.store)?;
@@ -346,15 +346,19 @@ pub(super) fn create_run_task(store: &Store, schedule: &TaskSchedule, now: i64) 
 /// Starts a new task in the template thread's project for a `new_task` schedule, with the
 /// template's harness, model and mode, and records the run against the new task. The template
 /// itself is never messaged, so it may be archived or busy.
-async fn start_new_task(app: &tauri::AppHandle, schedule: &TaskSchedule, manual: bool, now: i64, remote_full_access: bool) -> Result<ScheduleRun> {
+async fn start_new_task(app: &tauri::AppHandle, schedule: &TaskSchedule, manual: bool, now: i64, remote_full_access: bool) -> Result<Option<ScheduleRun>> {
     let state = app.state::<AppState>();
     let created = {
         let store = crate::run_requests::lock_store(&state.store)?;
+        // Quitting before the task exists: hand the claim back, as deliver_message does.
+        if !manual && state.shutdown.load(Ordering::SeqCst) != 0 {
+            return Ok(None);
+        }
         if let Some(reason) = super::remote_team_gate(&store, schedule, remote_full_access)? {
             let run = record_run(&store, schedule, now, "skipped", reason, manual)?;
             drop(store);
             changed(app, Some(&schedule.session_id));
-            return Ok(run);
+            return Ok(Some(run));
         }
         create_run_task(&store, schedule, now)
     };
@@ -379,7 +383,7 @@ async fn start_new_task(app: &tauri::AppHandle, schedule: &TaskSchedule, manual:
         }
     };
     changed(app, Some(&schedule.session_id));
-    Ok(run)
+    Ok(Some(run))
 }
 
 pub(super) async fn tick(app: &tauri::AppHandle) {
