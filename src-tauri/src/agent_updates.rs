@@ -728,6 +728,7 @@ pub async fn update_agent(
         match result {
             Ok(version) => {
                 crate::providers::warm::discard_all();
+                crate::providers::retire_parked_agents();
                 row.installed_version = Some(version.text);
                 row.status = "current".into();
                 row.can_update = false;
