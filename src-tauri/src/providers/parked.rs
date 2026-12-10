@@ -163,7 +163,7 @@ async fn watch(
             }
             pending.drain(..=end);
         }
-        if pending.len() > MAX_PENDING || pending.iter().any(|b| *b == b'\n') {
+        if pending.len() > MAX_PENDING || pending.contains(&b'\n') {
             break "a new turn started while it was parked";
         }
         tokio::select! {
