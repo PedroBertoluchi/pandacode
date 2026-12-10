@@ -286,7 +286,8 @@ export function coverList(motionCss) {
     for (const selector of rule.selectors) {
       const compact = selector.replace(/\s+/g, ' ').trim();
       if (!compact.startsWith(COVER_PREFIX)) continue;
-      const rest = compact.slice(COVER_PREFIX.length);
+      // The blur holds through the flat-look fade-in (motion.css "Blur order"), then drops like the rest of the list.
+      const rest = compact.slice(COVER_PREFIX.length).replace(/^:not\(\[data-flat-fade=in\]\)/, '');
       // The prefix must be followed by a descendant combinator: only then does every listed surface below <html> match.
       if (!/^ /.test(rest)) continue;
       list.push(...expandIs(rest.trim()));
@@ -391,7 +392,7 @@ test('the guard fails a stripped glass surface with no solid fill or a transluce
   );
   assert.deepEqual(
     withMotion(css => css
-      .replace(`${COVER_PREFIX} .colab-pip,\nhtml:is([data-idle-shed],[data-solid-surfaces]) .colab-pip{--cp-fill:var(--bg);--cp-ring:var(--bg)}`, '')
+      .replace(`${COVER_PREFIX} .colab-pip,\nhtml[data-solid-surfaces] .colab-pip{--cp-fill:var(--bg);--cp-ring:var(--bg)}`, '')
       .replace(`${COVER_PREFIX} :is(.web-modal-card,.web-conn-banner){background:color-mix(in srgb,var(--text) 3%,var(--bg))}`, '')),
     ['.cp-card', '.cp-pill', '.web-conn-banner', '.web-modal-card'],
   );
@@ -407,4 +408,30 @@ test('covers() compares subject and ancestors', () => {
   assert.ok(!covers('*', '.toast'), 'universal selectors are rejected');
   assert.ok(!covers(':root', '.toast'), 'empty pseudo-class subjects do not cover named surfaces');
   assert.ok(covers('dialog::backdrop', 'dialog.jev-dialog::backdrop'));
+});
+
+/** Rules keyed on html[data-idle-shed] that set anything but an animation (the shed only stops running pulses), as
+ * `file: selector { property }`. main.ts sets the attribute a few seconds after a turn and clears it on the next click:
+ * any look tied to it flashes the UI. */
+export function idleShedLooks(files) {
+  const found = [];
+  for (const { file, css } of files) {
+    for (const rule of parseRules(css)) {
+      const keyed = rule.selectors.filter(selector => selector.includes('data-idle-shed'));
+      const looks = rule.declarations.filter(({ property }) => !/^(-webkit-)?animation(-|$)/.test(property));
+      for (const selector of keyed) for (const { property } of looks) found.push(`${file}: ${selector.replace(/\s+/g, ' ')} { ${property} }`);
+    }
+  }
+  return found;
+}
+
+test('an idle memory shed changes no look: no src/ rule keyed on data-idle-shed sets more than an animation', () => {
+  const all = cssFiles(SRC).map(path => ({ file: relative(ROOT, path), css: readFileSync(path, 'utf8') }));
+  assert.ok(all.some(({ css }) => css.includes('data-idle-shed')), 'the scan sees the pulse rules that stop under a shed');
+  assert.deepEqual(idleShedLooks(all), []);
+});
+
+test('the idle-shed guard fails a planted look and passes a stopped pulse', () => {
+  const planted = [{ file: 'x.css', css: '@media(prefers-reduced-motion:no-preference){:where(html:not([data-idle-shed])) .a{animation:state-pulse 1s infinite}}html:is([data-streaming],[data-idle-shed]) .a{background:red;-webkit-animation-name:none}' }];
+  assert.deepEqual(idleShedLooks(planted), ['x.css: html:is([data-streaming],[data-idle-shed]) .a { background }']);
 });

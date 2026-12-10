@@ -400,9 +400,10 @@ test('a picker import that holds a send leaves Message not sent as the last toas
   assert.deepEqual(held.toasts, [['error', 'No images here.'], ['error', 'No images here. Message not sent.']]);
 });
 
-test('without a waiting send the Attached notice names the file that actually attached', async () => {
+test('without a waiting send a refusal stays the last toast over the batch’s Attached notice', async () => {
   const { toasts } = await mixedPicker(false);
-  assert.deepEqual(toasts, [['error', 'No images here.'], ['notice', 'Attached b.md']]);
+  assert.deepEqual(toasts.at(-1), ['error', 'No images here.']);
+  assert.equal(toasts.some(([, text]) => text.startsWith('Attached')), false);
 });
 
 test('every Enter on an import that already failed says Message not sent, with the sentence punctuated', async () => {
@@ -434,4 +435,39 @@ test('a fallback name says whether a waiting send captured its import', async ()
     await attachments.attachFiles([binary()], 'drop');
     assert.deepEqual(flags, [['t1', true], ['t1', false]]);
   });
+});
+
+test('a refused batch still says which file went into the draft as a path, after the refusal, in one toast', async () => {
+  const { mountPromptAttachments } = await loadPasteModule({ call: `async (cmd) => { if (cmd === "read_document") throw new Error("b.bin is not a text document."); }` });
+  const toasts = [], inserted = [];
+  const attachments = mountPromptAttachments({
+    taskId: () => 't1', blocked: () => '', otherImages: () => 0, rerender() {}, imagesUnsupported: () => 'No images here.',
+    report(error) { toasts.push(['error', error.message]); }, notify(message) { toasts.push(['notice', message]); },
+    insertText: (_taskId, text) => { inserted.push(text); return true; },
+  });
+  await attachments.attachPaths(['/tmp/a.png', '/tmp/b.bin'], 'files', true);
+  assert.deepEqual(inserted, ['/tmp/b.bin']);
+  assert.deepEqual(toasts.at(-1), ['error', 'No images here. Inserted path for b.bin.']);
+  assert.equal(toasts.some(([kind]) => kind === 'notice'), false);
+});
+
+test('a held send keeps Message not sent over a refused batch’s inserted path', async () => {
+  const { mountPromptAttachments } = await loadPasteModule({ call: `async (cmd) => {
+    if (cmd === "read_document") { await new Promise(resolve => { globalThis.__releaseDocument = resolve; }); throw new Error("b.bin is not a text document."); }
+  }` });
+  const toasts = [], inserted = [];
+  const attachments = mountPromptAttachments({
+    taskId: () => 't1', blocked: () => '', otherImages: () => 0, rerender() {}, imagesUnsupported: () => 'No images here.',
+    report(error) { toasts.push(['error', error.message]); }, notify(message) { toasts.push(['notice', message]); },
+    insertText: (_taskId, text) => { inserted.push(text); return true; },
+  });
+  const done = attachments.attachPaths(['/tmp/a.png', '/tmp/b.bin'], 'files', true);
+  while (!globalThis.__releaseDocument) await new Promise(resolve => setImmediate(resolve));
+  const captured = attachments.capturePending('t1');
+  globalThis.__releaseDocument(); delete globalThis.__releaseDocument;
+  await done;
+  assert.equal((await captured).ok, false);
+  assert.deepEqual(inserted, ['/tmp/b.bin']);
+  assert.deepEqual(toasts.at(-1), ['error', 'No images here. Message not sent.']);
+  assert.equal(toasts.some(([, text]) => text.includes('Inserted')), false);
 });

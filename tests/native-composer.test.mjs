@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import startNativeComposer, { canActivate, installNativeComposer, opaqueBackground, parseCssColor } from '../src/native-composer.ts';
+import { LATE_KEY_MS } from '../src/native-composer-merge.ts';
 
 test('computed RGB colors and translucent layers resolve to opaque sRGB', () => {
   assert.deepEqual(parseCssColor('rgba(255, 0, 128, 0.4)'), [1, 0, 128 / 255, .4]);
@@ -42,13 +43,14 @@ function fixture(t, { platform = 'MacIntel', missingIpc = false, forcedColors = 
   }
   const prompt = new Prompt(), doc = new EventTarget(), win = new EventTarget();
   const media = Object.assign(new EventTarget(), { matches: forcedColors });
+  const reducedMotion = Object.assign(new EventTarget(), { matches: false });
   let current = prompt, native = snapshot('', 0), opened = false, dictating = false, nextId = 0, now = 0;
   Object.assign(doc, { activeElement: prompt, documentElement: { dataset: { theme: 'light' } }, body: {}, hidden: false,
     hasFocus: () => true, querySelector: () => null, getElementById: () => null });
   Object.assign(win, {
     __TAURI_INTERNALS__: missingIpc ? undefined : { invoke() {}, transformCallback() {} },
     __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
-    matchMedia: () => media,
+    matchMedia: query => query.includes('reduced-motion') ? reducedMotion : media,
     requestAnimationFrame: fn => { frameRequests++; paints.set(++nextId, fn); return nextId; },
     cancelAnimationFrame: id => paints.delete(id),
     setTimeout: (fn, delay) => { timers.set(++nextId, { fn, due: now + delay }); return nextId; },
@@ -112,7 +114,7 @@ function fixture(t, { platform = 'MacIntel', missingIpc = false, forcedColors = 
       frame.forEach(fn => fn());
     }
   }
-  return { host, prompt, doc, win, media, ipc, sent, actions, keys, events, flush, promptEvent, hideArgs: hides,
+  return { host, prompt, doc, win, media, reducedMotion, ipc, sent, actions, keys, events, flush, promptEvent, hideArgs: hides,
     rectReads: () => rectReads, appearanceReads: () => appearanceReads, frameRequests: () => frameRequests,
     resize: next => { bounds = next; onResize(); },
     setTheme: theme => {
@@ -718,11 +720,14 @@ test('native edits mirror without a frame while resize, value replacement and ex
   assert.equal(h.sent.at(-1).rect.height, 70);
   assert.equal(h.sent.at(-1).text, undefined);
 
+  // A page write is rebased at the revision it was based on, never forced over newer AppKit keys.
   h.prompt.value = 'replacement';
   await h.flush();
   assert.equal(h.sent.length, syncs + 2);
   assert.equal(h.sent.at(-1).text, 'replacement');
-  assert.equal(h.sent.at(-1).forceText, true);
+  assert.equal(h.sent.at(-1).baseRev, 2);
+  assert.equal(h.sent.at(-1).forceText, undefined);
+  assert.equal(h.nativeSnapshot().text, 'replacement');
 
   h.prompt.placeholder = 'Updated by external input';
   h.promptEvent('input');
@@ -775,12 +780,12 @@ for (const known of [true, false]) {
   });
 }
 
-test('an IME commit received before the force conflict reply still includes the restored draft', async t => {
+test('an IME commit received before the write conflict reply still includes the restored draft', async t => {
   const h = fixture(t);
   const forced = Promise.withResolvers();
   const invoke = h.ipc.invoke;
   h.ipc.invoke = (command, args) => {
-    if (command === 'native_composer_sync' && args.state.forceText) {
+    if (command === 'native_composer_sync' && args.state.text === 'restored\n') {
       h.sent.push(args.state);
       return forced.promise;
     }
@@ -797,6 +802,239 @@ test('an IME commit received before the force conflict reply still includes the 
   assert.deepEqual(h.nativeSnapshot(), snapshot('restored\n漢', 4));
   assert.equal(h.prompt.value, 'restored\n漢');
 });
+
+/** A key WebKit accepted earlier and delivers now: trusted beforeinput, then WebKit's own edit unless it was cancelled. */
+function webKey(h, inputType, data = null) {
+  const event = new Event('beforeinput', { cancelable: true });
+  Object.defineProperties(event, { target: { value: h.prompt }, isTrusted: { value: true }, isComposing: { value: false },
+    inputType: { value: inputType }, data: { value: data } });
+  h.doc.dispatchEvent(event);
+  if (event.defaultPrevented) return;
+  // WebKit's own edit at the textarea caret: one UTF-16 unit, or back to a space, is enough for these fakes.
+  const { value: text, selectionStart: start, selectionEnd: end } = h.prompt;
+  const insert = inputType === 'insertText' ? data ?? '' : /^insert(LineBreak|Paragraph)$/.test(inputType) ? '\n' : '';
+  const from = start !== end ? start : inputType === 'deleteContentBackward' ? Math.max(0, start - 1)
+    : inputType === 'deleteWordBackward' ? text.lastIndexOf(' ', start - 2) + 1
+    : inputType === 'deleteSoftLineBackward' ? text.lastIndexOf('\n', start - 1) + 1 : start;
+  const to = start === end && inputType === 'deleteContentForward' ? Math.min(text.length, end + 1) : end;
+  setWebText(h, text.slice(0, from) + insert + text.slice(to));
+  h.prompt.setSelectionRange(from + insert.length, from + insert.length);
+  h.promptEvent('input');
+}
+
+/** WebKit's editing and setRangeText never call the page's value setter. */
+function setWebText(h, text) {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(h.prompt), 'value').set.call(h.prompt, text);
+}
+
+/** An attachment name the way main.ts inserts it: setRangeText after the draft, then an untrusted input event. */
+function pageAppend(h, text) {
+  setWebText(h, h.prompt.value + text);
+  h.promptEvent('input');
+}
+
+test('a key WebKit delivers after the takeover goes before newer AppKit keys and never overwrites them', async t => {
+  const h = fixture(t);
+  await installNativeComposer(h.host, false, h.ipc);
+  await h.flush();
+  assert.equal(h.prompt.dataset.nativeInput, '1');
+  h.native(snapshot('q', 2));
+  h.emit('change', { ...snapshot('q', 2), composing: false });
+  assert.equal(h.prompt.value, 'q');
+  // AppKit takes another key (its change is still batched) while WebKit delivers one typed before the takeover.
+  h.native(snapshot('qu', 3));
+  webKey(h, 'insertText', 't');
+  await h.flush();
+  assert.deepEqual(h.nativeSnapshot(), snapshot('tqu', 4));
+  assert.equal(h.prompt.value, 'tqu');
+  assert.ok(h.sent.every(state => !state.forceText));
+});
+
+test('a Backspace WebKit delivers after the takeover deletes its own text, not the newest AppKit key', async t => {
+  const h = fixture(t);
+  h.prompt.value = 'ab';
+  h.prompt.setSelectionRange(2, 2);
+  await installNativeComposer(h.host, false, h.ipc);
+  await h.flush();
+  h.native(snapshot('abc', 2));
+  h.emit('change', { ...snapshot('abc', 2), composing: false });
+  webKey(h, 'deleteContentBackward');
+  await h.flush();
+  assert.deepEqual(h.nativeSnapshot(), snapshot('ac', 3));
+  assert.equal(h.prompt.value, 'ac');
+});
+
+test('a page write keeps the AppKit keys typed after the text it was based on', async t => {
+  const h = fixture(t);
+  await installNativeComposer(h.host, false, h.ipc);
+  await h.flush();
+  h.native(snapshot('hello', 2));
+  h.emit('change', { ...snapshot('hello', 2), composing: false });
+  h.native(snapshot('hello world', 3));
+  h.prompt.value = '';
+  await h.flush();
+  assert.deepEqual(h.nativeSnapshot(), { text: ' world', selectionStart: 6, selectionEnd: 6, rev: 4 });
+  assert.equal(h.prompt.value, ' world');
+  assert.ok(h.sent.every(state => !state.forceText));
+});
+
+test('keys WebKit delivered before a hide stay ahead of the AppKit keys typed after the takeover', async t => {
+  const h = fixture(t);
+  await installNativeComposer(h.host, false, h.ipc);
+  await h.flush();
+  // Nothing is mirrored yet, so WebKit's caret is still its own.
+  webKey(h, 'insertText', 'a');
+  h.native(snapshot('b', 2));
+  h.cover();
+  h.mutate();
+  await h.flush();
+  assert.equal(h.hides(), 1);
+  assert.equal(h.prompt.value, 'ab');
+});
+
+/** The prompt shows 'hello', WebKit's caret at its end when AppKit took over; AppKit holds ' world', not yet mirrored. */
+async function helloWorld(t) {
+  const h = fixture(t);
+  h.prompt.value = 'hello';
+  h.prompt.setSelectionRange(5, 5);
+  await installNativeComposer(h.host, false, h.ipc);
+  await h.flush();
+  h.native(snapshot('hello', 2));
+  h.emit('change', { ...snapshot('hello', 2), composing: false });
+  h.native(snapshot('hello world', 3));
+  return h;
+}
+
+for (const delivery of ['synced', 'hidden before the next frame']) {
+  test(`a page write at the AppKit caret lands after AppKit's unmirrored keys (${delivery})`, async t => {
+    const h = await helloWorld(t);
+    pageAppend(h, ' file.txt');
+    if (delivery !== 'synced') { h.cover(); h.mutate(); }
+    await h.flush();
+    assert.equal(h.prompt.value, 'hello world file.txt');
+    if (delivery === 'synced') assert.deepEqual(h.nativeSnapshot(), snapshot('hello world file.txt', 4));
+    assert.ok(h.sent.every(state => !state.forceText));
+  });
+}
+
+test('a late WebKit key at the AppKit caret still lands before AppKit\'s unmirrored keys', async t => {
+  const h = await helloWorld(t);
+  webKey(h, 'insertText', '!');
+  await h.flush();
+  assert.deepEqual(h.nativeSnapshot(), { text: 'hello! world', selectionStart: 12, selectionEnd: 12, rev: 4 });
+  assert.equal(h.prompt.value, 'hello! world');
+});
+
+test('the late-key window closes once WebKit stops delivering queued keys, so a later key is not put at a stale offset', async t => {
+  const h = fixture(t);
+  await installNativeComposer(h.host, false, h.ipc);
+  await h.flush();
+  h.native(snapshot('abc', 2));
+  h.emit('change', { ...snapshot('abc', 2), composing: false });
+  // Each queued key that still arrives keeps the window open.
+  h.advance(LATE_KEY_MS - 1);
+  webKey(h, 'insertText', 'x');
+  await h.flush();
+  assert.equal(h.prompt.value, 'xabc');
+  h.advance(LATE_KEY_MS - 1);
+  webKey(h, 'insertText', 'y');
+  await h.flush();
+  assert.equal(h.prompt.value, 'xyabc');
+  h.advance(LATE_KEY_MS);
+  webKey(h, 'insertText', 'z');
+  await h.flush();
+  assert.equal(h.prompt.value, 'xyabcz');
+  assert.equal(h.nativeSnapshot().text, 'xyabcz');
+});
+
+for (const [inputType, expected] of [
+  ['deleteWordBackward', 'one  threeX'],
+  ['insertLineBreak', 'one two\n threeX'],
+  ['insertParagraph', 'one two\n threeX'],
+  ['deleteContentForward', 'one two three'],
+  ['deleteWordForward', 'one two three'],
+  // A line deletion needs layout to place: it is dropped rather than erasing AppKit's keys.
+  ['deleteSoftLineBackward', 'one two threeX'],
+]) {
+  test(`a late ${inputType} edits WebKit's own text around its takeover caret, not AppKit's newer keys`, async t => {
+    const h = fixture(t);
+    h.prompt.value = 'one twoX';
+    h.prompt.setSelectionRange(7, 7);
+    await installNativeComposer(h.host, false, h.ipc);
+    await h.flush();
+    // AppKit typed ' three' at WebKit's caret, then moved its own caret back to 'one |two'.
+    h.native({ ...snapshot('one two threeX', 2), selectionStart: 4, selectionEnd: 4 });
+    h.emit('change', { ...h.nativeSnapshot(), composing: false });
+    assert.equal(h.prompt.value, 'one two threeX');
+    webKey(h, inputType);
+    await h.flush();
+    assert.equal(h.prompt.value, expected);
+    assert.equal(h.nativeSnapshot().text, expected);
+  });
+}
+
+test('a late Backspace deletes a whole ZWJ emoji, not one code point of it', async t => {
+  const family = '👨‍👩‍👧';
+  const h = fixture(t);
+  h.prompt.value = `hi ${family}`;
+  h.prompt.setSelectionRange(h.prompt.value.length, h.prompt.value.length);
+  await installNativeComposer(h.host, false, h.ipc);
+  await h.flush();
+  h.native(snapshot(`hi ${family} there`, 2));
+  h.emit('change', { ...h.nativeSnapshot(), composing: false });
+  webKey(h, 'deleteContentBackward');
+  await h.flush();
+  assert.equal(h.prompt.value, 'hi  there');
+  assert.equal(h.nativeSnapshot().text, 'hi  there');
+});
+
+test('an AppKit change that meets a pending page write rebases the write at its revision and mirrors only accepted text', async t => {
+  const h = fixture(t);
+  await installNativeComposer(h.host, false, h.ipc);
+  await h.flush();
+  h.native(snapshot('hello', 2));
+  h.emit('change', { ...snapshot('hello', 2), composing: false });
+  h.actions.length = 0;
+  const syncs = h.sent.length;
+  pageAppend(h, ' file.txt');
+  h.native(snapshot('hello world', 3));
+  h.emit('change', { ...h.nativeSnapshot(), composing: false });
+  assert.equal(h.prompt.value, 'hello file.txt');
+  // AppKit takes another key before the rebase reaches it.
+  h.native(snapshot('hello world!', 4));
+  await h.flush();
+  assert.deepEqual(h.sent.slice(syncs).map(({ baseRev, text }) => [baseRev, text]),
+    [[3, 'hello world file.txt'], [4, 'hello world! file.txt']]);
+  assert.equal(h.prompt.value, 'hello world! file.txt');
+  assert.deepEqual(h.actions, [['input', 'hello world! file.txt']]);
+});
+
+for (const [during, expected] of [['a late WebKit key', 'hello!? world'], ['a page write', 'hello! world file.txt']]) {
+  test(`${during} made while a rebase is in flight merges onto the text AppKit accepted in typing order`, async t => {
+    const h = await helloWorld(t);
+    const reply = Promise.withResolvers();
+    const invoke = h.ipc.invoke;
+    h.ipc.invoke = async (command, args) => {
+      const result = await invoke(command, args);
+      if (args.state?.text === 'hello! world' && args.state.baseRev === 3) await reply.promise;
+      return result;
+    };
+    webKey(h, 'insertText', '!');
+    h.emit('change', { ...h.nativeSnapshot(), composing: false });
+    await h.flush();
+    assert.equal(h.nativeSnapshot().text, 'hello! world');
+    if (during === 'a page write') pageAppend(h, ' file.txt');
+    else webKey(h, 'insertText', '?');
+    reply.resolve();
+    await new Promise(setImmediate); // Settle IPC and microtasks without advancing animation frames.
+    assert.equal(h.prompt.value, expected);
+    assert.equal(h.nativeSnapshot().text, expected, 'AppKit has the merge before another frame');
+    await h.flush();
+    await h.flush();
+    assert.equal(h.prompt.value, expected);
+    assert.equal(h.nativeSnapshot().text, expected);
+  });
+}
 
 test('each composer sync pass reads prompt geometry once', async t => {
   const h = fixture(t);
@@ -1310,6 +1548,40 @@ test('surface-changing root attributes are observed and invalidate cached appear
     assert.equal(h.appearanceReads(), ++reads, `${attr} invalidates cached appearance`);
   }
 });
+
+for (const reduced of [false, true]) {
+  test(`the flat-look fade switches the native colour once, to the final fill${reduced ? ' at once under reduced motion' : ', when it ends'}`, async t => {
+    const h = fixture(t);
+    h.reducedMotion.matches = reduced;
+    const computed = globalThis.getComputedStyle;
+    let fill = 'rgb(255, 255, 255)';
+    Object.defineProperty(globalThis, 'getComputedStyle', { configurable: true,
+      value: (element, pseudo) => ({ ...computed(element, pseudo), backgroundColor: fill }) });
+    await installNativeComposer(h.host, false, h.ipc);
+    await h.flush();
+    assert.ok(h.rootObserverOptions().attributeFilter.includes('data-flat-fade'));
+    const root = h.doc.documentElement, colours = () => h.sent.slice(1).map(state => state.style.bg.join());
+    // A stream starts: the root flips and flat-look-fade.ts marks the fade. The fill eases toward black (reduced
+    // motion swaps it at once), and anything else that resamples during the fade must not catch it on the way.
+    root.dataset.streaming = '';
+    h.mutate([{ target: root, attributeName: 'data-streaming' }]);
+    root.dataset.flatFade = 'in';
+    h.mutate([{ target: root, attributeName: 'data-flat-fade' }]);
+    fill = reduced ? 'rgb(0, 0, 0)' : 'rgb(128, 128, 128)';
+    await h.flush();
+    h.advance(150);
+    h.win.dispatchEvent(new Event('resize'));
+    await h.flush();
+    assert.deepEqual(colours(), reduced ? ['0,0,0,1'] : []);
+    delete root.dataset.flatFade;
+    fill = 'rgb(0, 0, 0)';
+    h.mutate([{ target: root, attributeName: 'data-flat-fade' }]);
+    await h.flush();
+    h.advance(1_000);
+    await h.flush();
+    assert.deepEqual(colours(), ['0,0,0,1']);
+  });
+}
 
 for (const cls of ['.design-studio-full', '.design-studio-entering']) {
   test(`startNativeComposer yields when Design Studio full view (${cls}) is active`, async t => {

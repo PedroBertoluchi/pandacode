@@ -2,9 +2,13 @@ import { expect, test, type Page } from '@playwright/test';
 import { sky, open, paints, costlyPaint, glass, SURFACES, surfaceAlphas, instrumentSky, park, expectParkedQuiet, expectSilent, streamingAttr, flatFadeOver, maxShadowBlur, openThread, composerLook, flip, composerTransitions, layerPromoters } from '../helpers/sky-idle';
 
 /** Blurs the prompt and waits until its caret is no longer parked and the composer's transitions have settled, so a
- * read of the look at rest never catches the blur half-way. */
+ * read of the look at rest never catches the blur half-way. A focused empty prompt idle-parks after 2 s
+ * (src/caret-park.ts IDLE_PARK_MS), which blurs it and keeps data-caret-park until it is focused again: a slow step
+ * before this (a stream's fade under load) let that park win. Focusing first ends any park, and a blurred prompt
+ * arms no idle timer, so nothing can park it afterwards. */
 const blurSettled = async (page: Page) => {
   const prompt = page.locator('#prompt');
+  await prompt.focus();
   await prompt.blur();
   await expect(prompt).not.toBeFocused();
   await expect(prompt).not.toHaveAttribute('data-caret-park');
@@ -154,7 +158,7 @@ test('a hidden window holds the working pulses; a blurred but visible one keeps 
   expect(await state()).toEqual({ name: 'state-pulse', play: 'running', inactive: false });
 });
 
-test('a running indicator keeps its pulse while streaming, and drops it under idle shed or reduced motion', async ({ page }) => {
+test('a running indicator keeps its pulse while streaming, and drops it under idle shed (styles.css) or reduced motion', async ({ page }) => {
   await open(page);
   // Sampled synchronously, so page-state.ts cannot rewrite the attributes in between.
   const sample = () => page.evaluate(() => {
@@ -278,8 +282,10 @@ test('a streaming run keeps only hairlines on the panels, turn cards and compose
   await page.locator('#prompt').focus();
   await expect(composer).toHaveCSS('border-color', border);
   await expect(composer).toHaveCSS('box-shadow', shadow);
-  await pinStreaming(false);
+  // Blur first: the off edge waits out page-state's hold, long enough for a focused prompt to idle-park its caret.
   await blurSettled(page);
+  await pinStreaming(false);
+  await flatFadeOver(page);
   await expect.poll(() => Promise.all(targets.map(sel => maxShadowBlur(page, sel))), 'the look at rest comes back').toEqual(rest);
 });
 
@@ -341,7 +347,7 @@ test('the streaming flat look cross-fades at its edges and holds still in betwee
   await flatFadeOver(page);
   expect(await costlyPaint(page)).toBe(true);
   const start = await flipVisibleStream(page, true);
-  expect(start.fade).toBe('in');
+  expect(start.fade, 'the glass is already flat: only the shadows fade').toBe('shadow');
   expect(start.running, 'the shadow fades out instead of snapping').toContain('box-shadow');
   await expect(page.locator('html')).not.toHaveAttribute('data-flat-fade');
   await expect.poll(() => composerTransitions(page)).toEqual([]);
@@ -350,12 +356,13 @@ test('the streaming flat look cross-fades at its edges and holds still in betwee
   expect(await composerTransitions(page), 'nothing eases a shadow mid-stream').not.toContain('box-shadow');
   await page.locator('#prompt').blur();
   const end = await flipVisibleStream(page, false);
-  expect(end.fade).toBe('out');
+  expect(end.fade, 'costly paint keeps the glass flat: only the shadows fade').toBe('shadow');
   expect(end.running, 'the soft shadow fades back').toContain('box-shadow');
   await expect(page.locator('html')).not.toHaveAttribute('data-flat-fade');
 });
 
-for (const away of ['hidden', 'unfocused'] as const) {
+// Only a hidden window skips the fade (no frames paint). An unfocused but visible window still fades: see the flicker guards below.
+for (const away of ['hidden'] as const) {
   test(`the flat-look fade skips both edges while ${away} and cancels an existing fade`, async ({ page }) => {
     await openThread(page);
     await page.locator('#prompt').blur();
@@ -364,7 +371,6 @@ for (const away of ['hidden', 'unfocused'] as const) {
     expect(start.fade).toBe('in');
     await page.evaluate(mode => {
       if (mode === 'hidden') Object.defineProperty(document, 'hidden', { configurable: true, value: true });
-      else Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false });
       document.dispatchEvent(new Event('visibilitychange'));
       window.dispatchEvent(new Event('blur'));
     }, away);
@@ -394,6 +400,8 @@ test('while streaming and typing, nothing but the composer, transcript and sky a
   await openThread(page);
   await page.locator('#transcript').evaluate(node => node.setAttribute('data-running', ''));
   await expect.poll(() => streamingAttr(page)).toBe(true);
+  // The blur holds through the fade-in (motion.css "Blur order"): read the steady streaming state.
+  await flatFadeOver(page);
   await page.locator('#prompt').focus();
   await page.keyboard.type('typing while a stream paints');
   expect(await layerPromoters(page), 'will-change, backdrop filters or 3D transforms while streaming').toEqual([]);
@@ -426,4 +434,186 @@ test('outside streaming, hidden row actions and the idle voice waveform hold no 
   expect(await canvas.evaluate(el => getComputedStyle(el).display)).not.toBe('none');
   await page.locator('#composer').evaluate(el => el.removeAttribute('data-voice-recording'));
   await expect.poll(() => canvas.evaluate(el => getComputedStyle(el).display), 'it leaves once its fade ends').toBe('none');
+});
+
+
+/* UI flicker guards (0.3.179 report): an idle memory shed must not change the look, data-streaming must not flap as
+ * stream counts cross the threshold, and the flat look's edges always cross-fade (the blur switches under an opaque fill). */
+
+const settle = (page: Page) => page.locator('#composer').evaluate(el =>
+  Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished.catch(() => undefined))));
+
+const look = (page: Page) => page.evaluate(() => {
+  const read = (selector: string) => {
+    const style = getComputedStyle(document.querySelector(selector)!);
+    return { shadow: style.boxShadow, fill: style.backgroundColor, blur: style.backdropFilter || style.getPropertyValue('-webkit-backdrop-filter') };
+  };
+  return { pane: read('.workspace>.main-pane'), composer: read('#composer'), input: read('.composer-input') };
+});
+
+const frames = (page: Page, count: number) => page.evaluate(async n => {
+  for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame);
+}, count);
+
+test('an idle memory shed changes nothing on screen', async ({ page }) => {
+  await openThread(page);
+  await expect(page.locator('.workspace')).toHaveAttribute('data-scene', 'sky');
+  await page.locator('#prompt').blur();
+  await flatFadeOver(page);
+  await settle(page);
+  const before = await look(page);
+  await page.evaluate(() => window.dispatchEvent(new Event('pandacode:memory-shed')));
+  await expect(page.locator('html'), 'the shed ran').toHaveAttribute('data-idle-shed', '');
+  await frames(page, 2);
+  expect(await look(page)).toEqual(before);
+});
+
+test('data-streaming turns on at once and off only after the condition has held false', async ({ page }) => {
+  await openThread(page);
+  await expect(page.locator('html')).not.toHaveAttribute('data-streaming');
+  const result = await page.evaluate(async () => {
+    const root = document.documentElement;
+    const edges: { on: boolean; at: number }[] = [];
+    new MutationObserver(() => {
+      const on = root.hasAttribute('data-streaming');
+      if (edges.at(-1)?.on !== on) edges.push({ on, at: performance.now() });
+    }).observe(root, { attributeFilter: ['data-streaming'] });
+    const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    const area = document.querySelector('.work-area')!;
+    let lastOff = 0;
+    for (let i = 0; i < 4; i++) {
+      const tile = Object.assign(document.createElement('section'), { className: 'thread-tile flap-probe' });
+      tile.setAttribute('data-running', '');
+      area.append(tile);
+      await wait(100);
+      tile.remove();
+      lastOff = performance.now();
+      await wait(100);
+    }
+    await new Promise<void>(resolve => {
+      const done = () => root.hasAttribute('data-streaming') ? setTimeout(done, 50) : resolve();
+      done();
+    });
+    return { edges: edges.map(edge => edge.on), held: edges.length > 1 ? edges[1].at - lastOff : -1 };
+  });
+  expect(result.edges).toEqual([true, false]);
+  expect(result.held).toBeGreaterThanOrEqual(1400);
+});
+
+test('the flat look fades back even with a running sidebar task in an unfocused window, and the blur switches under an opaque fill', async ({ page }) => {
+  await openThread(page);
+  await page.locator('#prompt').blur();
+  await page.evaluate(() => {
+    document.querySelector('#navigation')!.insertAdjacentHTML('beforeend', '<span class="task-indicator running"></span>');
+    document.body.insertAdjacentHTML('beforeend', '<div id="blur-probe" class="floating-menu">Probe</div>');
+    Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false });
+  });
+  const flip = (on: boolean) => page.evaluate(async running => {
+    const root = document.documentElement;
+    const probe = document.querySelector('#blur-probe')!;
+    const blur = () => { const s = getComputedStyle(probe); return s.backdropFilter || s.getPropertyValue('-webkit-backdrop-filter'); };
+    await new Promise<void>(resolve => {
+      const observer = new MutationObserver(() => {
+        if (root.hasAttribute('data-streaming') !== running) return;
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(root, { attributeFilter: ['data-streaming'] });
+      if (running) {
+        const tile = Object.assign(document.createElement('section'), { id: 'fade-probe', className: 'thread-tile' });
+        tile.setAttribute('data-running', '');
+        document.querySelector('.work-area')!.append(tile);
+      } else document.querySelector('#fade-probe')!.remove();
+    });
+    await Promise.resolve();
+    return {
+      fade: root.getAttribute('data-flat-fade'),
+      blur: blur(),
+      running: document.querySelector('#composer')!.getAnimations().map(a => (a as CSSTransition).transitionProperty).sort(),
+    };
+  }, on);
+  const blurNow = () => page.locator('#blur-probe').evaluate(el => getComputedStyle(el).backdropFilter || getComputedStyle(el).getPropertyValue('-webkit-backdrop-filter'));
+  const start = await flip(true);
+  expect(start.fade).toBe('in');
+  expect(start.blur, 'the blur holds while the fill fades to opaque').toContain('blur');
+  await flatFadeOver(page);
+  expect(await blurNow(), 'the blur drops once the fill is opaque').toBe('none');
+  const end = await flip(false);
+  expect(end.fade, 'the restore fades').toBe('out');
+  expect(end.running).toContain('box-shadow');
+  expect(end.blur, 'the blur returns under the opaque fill as it starts to fade').toContain('blur');
+  await flatFadeOver(page);
+});
+
+test('a stream starting or ending under costly paint never brings the backdrop blur back', async ({ page }) => {
+  await openThread(page);
+  await page.locator('#prompt').blur();
+  const blurs = () => page.evaluate(() => ['#costly-menu', '#costly-scrim'].map(sel => {
+    const s = getComputedStyle(document.querySelector(sel)!);
+    return s.backdropFilter || s.getPropertyValue('-webkit-backdrop-filter');
+  }));
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div id="costly-menu" class="floating-menu">Probe</div><div id="costly-scrim" class="dialog-scrim"></div>'));
+  for (const blur of await blurs()) expect(blur, 'both probes are glass at rest').toContain('blur');
+  await page.locator('html').evaluate(root => root.setAttribute('data-costly-paint', ''));
+  await flatFadeOver(page);
+  expect(await blurs()).toEqual(['none', 'none']);
+  for (const running of [true, false]) {
+    // Sample in every mutation delivery for the stream and fade attributes, and on every frame until the fade is over.
+    const { seen, fades } = await page.evaluate(on => {
+      const root = document.documentElement;
+      const probes = ['#costly-menu', '#costly-scrim'].map(sel => document.querySelector(sel)!);
+      const seen: string[] = [], fades: (string | null)[] = [];
+      const sample = (when: string) => {
+        for (const el of probes) {
+          const s = getComputedStyle(el), blur = s.backdropFilter || s.getPropertyValue('-webkit-backdrop-filter');
+          if (blur && blur !== 'none') seen.push(`${when} #${el.id}: ${blur}`);
+        }
+      };
+      const observer = new MutationObserver(records => {
+        for (const record of records) if (record.attributeName === 'data-flat-fade') fades.push(root.getAttribute('data-flat-fade'));
+        sample(`mutation (fade ${root.getAttribute('data-flat-fade')})`);
+      });
+      observer.observe(root, { attributeFilter: ['data-streaming', 'data-flat-fade'] });
+      if (on) {
+        const tile = Object.assign(document.createElement('section'), { id: 'costly-stream', className: 'thread-tile' });
+        tile.setAttribute('data-running', '');
+        document.querySelector('.work-area')!.append(tile);
+      } else document.querySelector('#costly-stream')!.remove();
+      return new Promise<{ seen: string[]; fades: (string | null)[] }>(resolve => {
+        const frame = () => {
+          sample('frame');
+          if (root.hasAttribute('data-streaming') === on && fades.length && !root.hasAttribute('data-flat-fade')) {
+            observer.disconnect();
+            resolve({ seen, fades });
+          } else requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      });
+    }, running);
+    expect(fades[0], `the ${running ? 'start' : 'end'} still fades the shadow`).not.toBeNull();
+    expect(seen, `no blur at the ${running ? 'start' : 'end'} of a stream under costly paint`).toEqual([]);
+  }
+  expect(await blurs()).toEqual(['none', 'none']);
+});
+
+test('an idle memory shed leaves a running sidebar task looking the same', async ({ page }) => {
+  await openThread(page);
+  await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important}' });
+  await page.evaluate(() => document.querySelector('.sidebar')!.insertAdjacentHTML('beforeend',
+    '<div class="task-item task-oneline" id="shed-row"><div class="task-line"><span class="task-indicator running" aria-label="Running"></span></div></div>'));
+  const look = () => page.evaluate(() => {
+    const indicator = document.querySelector('#shed-row .task-indicator')!;
+    const read = (pseudo: string | null) => {
+      const s = getComputedStyle(indicator, pseudo);
+      return [s.content, s.backgroundColor, s.maskImage || s.getPropertyValue('-webkit-mask-image'), s.width, s.height, s.boxShadow, s.opacity, s.visibility].join(' | ');
+    };
+    return { indicator: read(null), ring: read('::before') };
+  });
+  for (const streaming of [false, true]) {
+    await page.locator('html').evaluate((root, on) => root.toggleAttribute('data-streaming', on), streaming);
+    const awake = await look();
+    await page.locator('html').evaluate(root => root.setAttribute('data-idle-shed', ''));
+    expect(await look(), `idle shed changes nothing${streaming ? ' while streaming' : ''}`).toEqual(awake);
+    await page.locator('html').evaluate(root => root.removeAttribute('data-idle-shed'));
+  }
 });
