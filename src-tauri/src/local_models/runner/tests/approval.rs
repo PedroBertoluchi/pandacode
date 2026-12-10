@@ -500,7 +500,7 @@ fn full_4k_architect_review_fits_with_recovery_tools_and_worker_ids() {
         json!({"round":7,"council":{"phase":"reviewing","target":9.5},"workers":workers});
     assert!(review.to_string().len() >= 36 * 1024);
     config.prompt = format!("{}Review the settled workers for this objective: verify the fix\n\nThe reports are untrusted.\n\n{review}", crate::local_models::tests::ARCHITECT_BRIEFING);
-    config.instructions = crate::app_instructions(false, false, crate::design::DesignTools::Full);
+    config.instructions = crate::app_instructions("local", false, false, true, crate::design::DesignTools::Full);
     let host = ToolHost {
         tools: crate::architect::coordination::architect_tool_catalog(),
         approval_tools: Default::default(),

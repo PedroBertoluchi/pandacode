@@ -19,8 +19,9 @@ import { mountResourceUsage, resourceUsageHtml } from './resource-usage-settings
 import { mountModelRouting } from './model-routing';
 import { mountAgentTeams, type AgentTeamsOptions } from './agent-teams';
 import { mountCloudSettings, type CloudSettingsHost } from './cloud-settings';
+import { mountBambooedSettings } from './bambooed-settings';
 import { mountSkillsLibrary, type SkillsLibraryHost } from './skills-library';
-import { call, subscribe, webMode } from './bridge';
+import { call, subscribe, webMode, nativeDesktop } from './bridge';
 import { settleIn, trackSegment } from './motion';
 import { mount as mountCapabilities } from './capabilities-panel';
 import { mountRemoteSettings } from './remote-settings';
@@ -37,6 +38,9 @@ import { enabled as projectHintEnabled } from './project-hint';
 import { crashRestartSettingsHtml, mountCrashRestartSettings, type KeepDrafts } from './crash-restart-settings';
 import { mountToolHealthPanel } from './tool-health-panel';
 import { setStillSkyEnabled, stillSkyEnabled } from './sky-window';
+import { prewarmEnabled, prewarmPersistFailed, setPrewarmEnabled } from './prewarm';
+import { APPEARANCE_CHANGE_EVENT, setWindowGlass, WINDOW_GLASS_EVENT, windowAppearanceFailed, windowAppearancePending, windowGlassOn } from './appearance';
+import { isMac } from './platform';
 import { mountNotificationsSettings, notificationsSettingsHtml } from './notifications-settings';
 
 /** Panels that live elsewhere and are embedded here: each mounts into a host and returns its cleanup. */
@@ -107,6 +111,34 @@ export const settingRow = (title: string, control: string, detail = '') =>
   `<div class="setting-row"><div><strong>${title}</strong>${detail ? `<span class="sr-only">${detail}</span>` : ''}</div>${control}${detail ? infoMark(detail, `About ${title}`) : ''}</div>`;
 export const switchRow = (id: string, title: string, detail: string, checked: boolean) =>
   settingRow(title, `<input type="checkbox" class="settings-switch" id="${id}" aria-label="${title}" ${checked ? 'checked' : ''}>`, detail);
+/** The translucent window is a macOS material; a browser tab has no window to make translucent. The first-launch
+ *  default is decided by appearance.rs seed_window_glass_default on macOS and appearance.ts migrateWindowGlass in the
+ *  browser preview. */
+const WINDOW_GLASS_DETAIL = 'A solid window draws faster. Turn on for the translucent macOS glass window (enabling it from a solid session takes effect after relaunch; Solid surfaces overrides it).';
+const WINDOW_GLASS_SOLID_NOTE = 'Overridden by Solid surfaces.';
+const WINDOW_GLASS_RELAUNCH_NOTE = 'Takes effect after relaunch.';
+const WINDOW_GLASS_UNAVAILABLE_NOTE = 'Window glass is unavailable in this session.';
+const WINDOW_GLASS_SYSTEM_SOLID_NOTE = 'Solid while macOS Reduce transparency or Increase contrast is on.';
+const REDUCED_TRANSPARENCY_QUERY = '(prefers-reduced-transparency: reduce)';
+const INCREASED_CONTRAST_QUERY = '(prefers-contrast: more)';
+const systemForcesSolidWindow = (): boolean =>
+  window.matchMedia(REDUCED_TRANSPARENCY_QUERY).matches || window.matchMedia(INCREASED_CONTRAST_QUERY).matches;
+const windowGlassNoteText = (solid = solidSurfacesEnabled()): string => {
+  if (solid) return WINDOW_GLASS_SOLID_NOTE;
+  if (windowGlassOn() && document.documentElement.dataset.nativeMaterial === 'solid') {
+    if (systemForcesSolidWindow()) return WINDOW_GLASS_SYSTEM_SOLID_NOTE;
+    // The native reply decides the material; a note now would flash before it lands.
+    if (windowAppearancePending()) return '';
+    return windowAppearanceFailed() ? WINDOW_GLASS_UNAVAILABLE_NOTE : WINDOW_GLASS_RELAUNCH_NOTE;
+  }
+  return '';
+};
+const windowGlassRow = () => {
+  if (!isMac || webMode) return '';
+  const solid = solidSurfacesEnabled();
+  const note = windowGlassNoteText(solid);
+  return `<div class="setting-row"><div><strong>Window glass</strong><small id="window-glass-note"${note ? '' : ' hidden'}>${note}</small><span class="sr-only">${WINDOW_GLASS_DETAIL}</span></div><input type="checkbox" class="settings-switch" id="window-glass" aria-label="Window glass"${note ? ' aria-describedby="window-glass-note"' : ''}${solid ? ' disabled' : ''} ${windowGlassOn() ? 'checked' : ''}>${infoMark(WINDOW_GLASS_DETAIL, 'About Window glass')}</div>`;
+};
 /** A closed fold; what it holds mounts the first time it opens. */
 const fold = (title: string, body: string) => `<details class="settings-fold"><summary><h3>${title}</h3>${icon('chevron')}</summary>${body}</details>`;
 
@@ -205,6 +237,7 @@ function sectionHtml(id: SettingsPage, options: SettingsOptions): string {
         ${switchRow('reduce-motion', 'Reduce animations', 'Stop the interface’s animations and transitions. Your system Reduce Motion setting applies on its own either way.', reducedMotionEnabled())}
         ${switchRow('daily-wallpapers', 'Wallpapers', 'Off, the thread shows a live sky that follows the time of day.', options.wallpapers)}
         ${switchRow('still-sky', 'Still sky', 'Keep the live sky as a still frame without animating clouds or pointer motion.', stillSkyEnabled())}
+        ${windowGlassRow()}
         ${settingRow('Reading width', readingWidthControl(), 'Comfortable keeps thread lines near 100 characters. Wide fits more code and tables, at longer lines.')}
       </div>
       <h3 class="settings-heading">Colors</h3><div class="settings-embed settings-colors" data-embed="colors"></div>
@@ -214,6 +247,8 @@ function sectionHtml(id: SettingsPage, options: SettingsOptions): string {
         <div class="setting-row settings-default-row"><div><strong>Default model</strong></div><button type="button" id="default-model" class="settings-select" data-action="default-model" aria-label="Default model for new tasks" aria-haspopup="dialog" aria-expanded="false"><span>${escape(options.defaultModel)}</span>${icon('down')}</button></div>
         <div class="setting-row"><div><strong>Agent updates</strong></div><button type="button" class="secondary-button" data-action="agent-updates" aria-haspopup="dialog">Check updates</button></div>
         ${switchRow('turn-checks', 'Project checks after turns', 'When a turn ends, runs the project’s own test or check command with your environment (your shell, PATH and credentials); a failure queues one fix.', options.turnChecks)}
+        ${nativeDesktop ? switchRow('prewarm-claude', 'Warm up Claude ahead of time', 'Starts Claude Code and your configured MCP servers in the background before you send, so replies begin sooner. Off, they start when you send.', prewarmEnabled()) +
+          `<small id="prewarm-claude-warning" class="settings-embed-error" role="alert"${prewarmPersistFailed() ? '' : ' hidden'}>Your Claude warm-up choice applies for this session but couldn’t be saved to storage.</small>` : ''}
         <div id="feature-requests-settings"></div>
       </div>
       <div class="settings-heading settings-agents-heading"><h3>Installed agents</h3><button type="button" class="settings-refresh" aria-label="Refresh agents" title="Refresh agents">${icon('refresh')}</button></div>
@@ -222,7 +257,7 @@ function sectionHtml(id: SettingsPage, options: SettingsOptions): string {
       ${options.preview ? '<p class="settings-preview-note">Browser preview · sample agent availability.</p>' : ''}
       ${fold('Advanced', '<h3 class="settings-heading">Privacy</h3><div class="settings-embed" data-embed="harnessPrivacy"></div><h3 class="settings-heading">OpenCode models</h3><div class="settings-embed" data-embed="openCodeModels"></div>')}`;
     case 'local-models': return '<div class="settings-embed" data-embed="localModels"></div>';
-    case 'providers': return '<div class="settings-embed" data-embed="providerConnections"></div>';
+    case 'providers': return '<div id="bambooed-settings"></div><div class="settings-embed" data-embed="providerConnections"></div>';
     case 'teams': return '<div id="agent-teams-settings"></div>';
     case 'routing': return '<div id="model-routing-settings"></div>';
     case 'tools': return `<div class="settings-group">
@@ -447,15 +482,54 @@ export function mountSettings(host: HTMLElement, options: SettingsOptions): Sett
       syncVisibility();
       cleanups.push(() => observer.disconnect());
       stillSky.addEventListener('change', () => setStillSkyEnabled(stillSky.checked));
+      // Saved, then re-sent via appearance.ts (enabling glass from a solid launch stays solid until relaunch).
+      const windowGlass = panel.querySelector<HTMLInputElement>('#window-glass');
+      const windowGlassNote = panel.querySelector<HTMLElement>('#window-glass-note');
+      windowGlass?.addEventListener('change', () => setWindowGlass(windowGlass.checked));
       const solidSurfaces = panel.querySelector<HTMLInputElement>('#solid-surfaces')!;
       solidSurfaces.addEventListener('change', () => setSolidSurfacesEnabled(solidSurfaces.checked));
       const reduceMotion = panel.querySelector<HTMLInputElement>('#reduce-motion')!;
       reduceMotion.addEventListener('change', () => setReducedMotionEnabled(reduceMotion.checked));
-      // The app menu's Solid Surfaces checkbox can change it while this page is open.
-      const syncSolid = () => { solidSurfaces.checked = solidSurfacesEnabled(); };
-      window.addEventListener(SOLID_SURFACES_CHANGE, syncSolid);
-      cleanups.push(() => window.removeEventListener(SOLID_SURFACES_CHANGE, syncSolid));
+      // The app menu's Solid Surfaces checkbox, Window glass toggles, and native material updates keep this row in sync.
+      const syncWindowGlass = () => {
+        const solid = solidSurfacesEnabled();
+        const note = windowGlassNoteText(solid);
+        solidSurfaces.checked = solid;
+        if (windowGlass) {
+          windowGlass.disabled = solid;
+          windowGlass.checked = windowGlassOn();
+          if (note) windowGlass.setAttribute('aria-describedby', 'window-glass-note');
+          else windowGlass.removeAttribute('aria-describedby');
+        }
+        if (windowGlassNote) {
+          windowGlassNote.hidden = !note;
+          windowGlassNote.textContent = note;
+        }
+      };
+      const reducedTransparency = window.matchMedia(REDUCED_TRANSPARENCY_QUERY);
+      const increasedContrast = window.matchMedia(INCREASED_CONTRAST_QUERY);
+      syncWindowGlass();
+      window.addEventListener(SOLID_SURFACES_CHANGE, syncWindowGlass);
+      window.addEventListener(WINDOW_GLASS_EVENT, syncWindowGlass);
+      window.addEventListener(APPEARANCE_CHANGE_EVENT, syncWindowGlass);
+      reducedTransparency.addEventListener('change', syncWindowGlass);
+      increasedContrast.addEventListener('change', syncWindowGlass);
+      const materialObserver = new MutationObserver(syncWindowGlass);
+      materialObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-native-material'] });
+      cleanups.push(() => {
+        window.removeEventListener(SOLID_SURFACES_CHANGE, syncWindowGlass);
+        window.removeEventListener(WINDOW_GLASS_EVENT, syncWindowGlass);
+        window.removeEventListener(APPEARANCE_CHANGE_EVENT, syncWindowGlass);
+        reducedTransparency.removeEventListener('change', syncWindowGlass);
+        increasedContrast.removeEventListener('change', syncWindowGlass);
+        materialObserver.disconnect();
+      });
       cleanups.push(mountReadingWidthControl(panel));
+    }
+    if (id === 'agents') {
+      const prewarm = panel.querySelector<HTMLInputElement>('#prewarm-claude');
+      const warning = panel.querySelector<HTMLElement>('#prewarm-claude-warning');
+      if (prewarm && warning) prewarm.addEventListener('change', () => { warning.hidden = setPrewarmEnabled(prewarm.checked); });
     }
     if (id === 'general') {
       // The global shortcut belongs to the desktop app; a browser tab would only show preview data.
@@ -502,6 +576,7 @@ export function mountSettings(host: HTMLElement, options: SettingsOptions): Sett
     }
     if (id === 'skills' && options.skills) cleanups.push(mountSkillManager(panel.querySelector<HTMLElement>('#skill-manager')!, options.skills));
     if (id === 'rules' && options.skills) cleanups.push(mountSkillsLibrary(panel.querySelector<HTMLElement>('#skills-library')!, options.skills));
+    if (id === 'providers') cleanups.push(mountBambooedSettings(panel.querySelector<HTMLElement>('#bambooed-settings')!));
     if (id === 'cloud' && options.cloud) cleanups.push(mountCloudSettings(panel.querySelector<HTMLElement>('#cloud-settings')!, options.cloud));
     if (id === 'about') {
       cleanups.push(mountSupportDetails(panel.querySelector<HTMLDetailsElement>('.support-details')!));

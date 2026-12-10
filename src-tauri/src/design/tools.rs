@@ -679,14 +679,42 @@ pub(super) fn read_only_catalog() -> Vec<Value> {
 /// ([`read_only_catalog`]), or the read tools without `pandacode_design_screenshot` (bot
 /// threads below Full, see `session_policy`).
 pub(super) fn catalog_for(tools: DesignTools) -> Vec<Value> {
+    catalog_for_with(tools, crate::bambooed::connected())
+}
+
+/// [`catalog_for`] with Bambooed's connection given: `pandacode_design_generate` joins the
+/// write tools only while connected.
+pub(super) fn catalog_for_with(tools: DesignTools, bambooed: bool) -> Vec<Value> {
     let catalog = if tools.read_only() {
         read_only_catalog()
     } else {
-        catalog()
+        let mut catalog = catalog();
+        catalog.extend(crate::bambooed::design_catalog(bambooed));
+        catalog
     };
     catalog
         .into_iter()
         .filter(|tool| tools.screenshots() || tool["name"] != "pandacode_design_screenshot")
+        .collect()
+}
+
+/// The design tools a harness lists for `tools`; `with_design` and the prewarm catalog share it.
+pub(crate) fn listed_catalog_for(tools: DesignTools) -> Vec<Value> {
+    if tools == DesignTools::None {
+        return Vec::new();
+    }
+    listed(catalog_for(tools))
+}
+
+/// The offered design tools that ask first: the mutating tools `own` actually lists. The host
+/// refuses an approval name with no registered tool ("Invalid host tool approval catalog"),
+/// which stops the whole agent, so an unlisted tool (a read-only catalog's write tools,
+/// `pandacode_design_generate` while Bambooed is signed out) must never be named here.
+pub(super) fn approval_names(own: &[Value]) -> Vec<String> {
+    own.iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .filter(|name| MUTATING_TOOLS.contains(name))
+        .map(str::to_owned)
         .collect()
 }
 
@@ -721,16 +749,14 @@ pub(crate) fn with_design(
     stopped: Arc<AtomicBool>,
 ) -> Option<ToolHost> {
     let read_only = design_tools.read_only();
-    let own = listed(catalog_for(design_tools));
+    let own = listed_catalog_for(design_tools);
     let mut tools = base
         .as_ref()
         .map_or_else(Vec::new, |host| host.tools.clone());
     let mut approval_tools = base
         .as_ref()
         .map_or_else(Default::default, |host| host.approval_tools.clone());
-    if !read_only {
-        approval_tools.extend(MUTATING_TOOLS.map(str::to_owned));
-    }
+    approval_tools.extend(approval_names(&own));
     tools.extend(own);
     Some(ToolHost {
         tools,
@@ -753,7 +779,23 @@ pub(crate) fn with_design(
                         None => Err("Unknown PandaCode tool.".into()),
                     };
                 }
-                crate::blocking(move || {
+                // Bambooed drafts the page, then it is saved exactly as pandacode_design_write.
+                let generated = name == crate::bambooed::DESIGN_TOOL;
+                let (name, args) = if generated {
+                    if read_only {
+                        return Err(READ_ONLY_WORKER.into());
+                    }
+                    let request = crate::bambooed::DesignRequest::parse(&args)?;
+                    preflight_generate(&app, &session_id, request.write_args("")).await?;
+                    let html = request.generate().await?;
+                    if stopped.load(Ordering::SeqCst) {
+                        return Err("Task has stopped.".into());
+                    }
+                    ("pandacode_design_write".to_owned(), request.write_args(&html))
+                } else {
+                    (name, args)
+                };
+                let result = crate::blocking(move || {
                     validate(&name, &args)?;
                     let changes = requires_approval(&name, &args);
                     if changes && read_only {
@@ -820,10 +862,29 @@ pub(crate) fn with_design(
                     }
                     result
                 })
-                .await
+                .await;
+                if generated {
+                    result.map(|saved| crate::bambooed::design_summary(&saved))
+                } else {
+                    result
+                }
             })
         }),
     })
+}
+
+/// Refuses a `pandacode_design_generate` the save would refuse (name, width, Plan mode,
+/// worker scope) before minutes of generation. The save checks all of it again.
+async fn preflight_generate(app: &tauri::AppHandle, session_id: &str, write_args: Value) -> Result<()> {
+    let (app, session_id) = (app.clone(), session_id.to_owned());
+    crate::blocking(move || {
+        validate("pandacode_design_write", &write_args)?;
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|error| error.to_string())?;
+        require_worker_design_scope(&store, &session_id, "pandacode_design_write", &write_args)?;
+        task_checkout_from(&store, &session_id, true).map(|_| ())
+    })
+    .await
 }
 
 #[cfg(test)]

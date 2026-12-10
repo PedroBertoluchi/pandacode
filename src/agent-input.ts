@@ -1,6 +1,6 @@
 import './agent-input.css';
 import { call } from './bridge';
-import { richMarkdown, type RichContext } from './rich-markdown';
+import type { RichContext } from './rich-markdown';
 import type { AgentInputResponse, AgentQuestion, Session } from './types';
 
 export interface AgentInput { element: HTMLFormElement; dispose(): void; }
@@ -123,7 +123,7 @@ export function createAgentInput(sessionId: string, requestId: string, data: unk
 /** Renders Markdown into `target`, keeping the plain text if rendering fails. */
 function rich(target: HTMLElement, source: string, context: RichContext): void {
   target.textContent = source;
-  void richMarkdown(target, source, context).catch(() => { target.textContent = source; });
+  void import('./rich-markdown').then(({ richMarkdown }) => richMarkdown(target, source, context)).catch(() => { target.textContent = source; });
 }
 
 function renderQuestion(host: HTMLElement, question: AgentQuestion, context: RichContext): () => string[] {

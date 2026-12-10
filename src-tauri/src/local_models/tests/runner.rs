@@ -494,7 +494,7 @@ async fn four_k_turns_preserve_disabled_skill_reminders_and_required_tools() {
         } else {
             prompt.into()
         };
-        config.instructions = crate::app_instructions(false, false, crate::design::DesignTools::Full);
+        config.instructions = crate::app_instructions("local", false, false, true, crate::design::DesignTools::Full);
         crate::skill_manager::apply_instructions(&mut config, &["disabled-fixture".into()].into());
         assert!(config.instructions.contains("Do not use these skills"));
         let (_keep_open, input) = tokio::sync::mpsc::unbounded_channel();

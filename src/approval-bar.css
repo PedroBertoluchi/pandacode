@@ -33,7 +33,8 @@ button.approval-summary:hover{color:var(--text)}
 .approval-actions button:disabled{opacity:.5;cursor:default}
 .approval-full{margin:0 0 6px 23px;padding:6px 8px;max-height:min(160px,36vh);overflow:auto;scroll-margin-block:4px;border-radius:var(--ds-inner-radius);background:var(--raised);font-family:var(--mono);font-size:var(--mono-size);line-height:var(--leading-code);white-space:pre-wrap;overflow-wrap:anywhere}
 .approval-full:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
-@media (prefers-contrast:more){.approval-bar{box-shadow:inset 0 0 0 1px var(--text)}}
+@media (prefers-contrast:more){.approval-bar,.conversation-pane .approval-bar{border-color:transparent;box-shadow:inset 0 0 0 1px var(--text)}}
+@media (forced-colors:active){.approval-bar,.conversation-pane .approval-bar{border:1px solid CanvasText}}
 
 /* Micro-interactions: only without reduced motion. */
 @media(prefers-reduced-motion:no-preference){.approval-summary,.approval-deny,.approval-review-btn,.approval-allow{transition:background-color var(--ds-ease-in) ease-out,color var(--ds-ease-in) ease-out}.approval-full{animation:ab-fade 160ms ease-out}@keyframes ab-fade{from{opacity:0}}}

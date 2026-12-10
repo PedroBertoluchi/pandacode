@@ -2581,6 +2581,7 @@ fn switching_to_design_only_stops_and_abandons_incompatible_workers_and_non_plan
             error: None,
             depends_on: vec![],
             files: vec![],
+            files_truncated: false,
             read_only: false,
             attempt: 1,
             created_at: now,
