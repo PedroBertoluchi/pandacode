@@ -8547,6 +8547,7 @@ function onAgent(event: AgentEvent): void {
   }
   const hiddenStream = !preview && sessionId !== state.sessionId && btwPanel.shownId() !== sessionId && !tiles.has(sessionId);
   let becameActive = false;
+  if ((kind === 'message_start' || (kind as string) === 'thinking') && current.status === 'Generating response') updateStreamStatus(current, 'Working…');
   if (kind === 'message_start') { if (!hiddenStream) finishLiveMessage(current, sessionId); }
   if (kind === 'text') {
     if (hiddenStream) {
