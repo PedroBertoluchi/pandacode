@@ -94,6 +94,7 @@ html[data-theme="dark"] .turn-card-more{color:color-mix(in srgb,var(--accent) 70
 .turn-card-reply.is-live .turn-card-reply-content{min-height:66px}
 .turn-card-reply-content:has(>.live-message:not([hidden]))>.turn-card-skeleton,.turn-card[data-done] .turn-card-skeleton{display:none}
 .turn-card[data-done]>.turn-card-reply:not(:has(.live-message:not([hidden]))){display:none}
+.turn-card:has(.activity-limit)>.turn-card-reply:not(:has(.live-message:not([hidden]))){display:none}
 /* Streaming text carries no mask: a gradient over the whole growing reply made WebKit keep (and re-render on every
  * chunk) a mask backing as tall as the reply, so the newest line simply lands at full ink. */
 
