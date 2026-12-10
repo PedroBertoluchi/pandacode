@@ -15,10 +15,12 @@ use tokio::{process::ChildStdout, sync::oneshot, time::Instant};
 pub(super) const MAX_IDLE: Duration = Duration::from_secs(55 * 60);
 const CLAIM_WAIT: Duration = Duration::from_secs(2);
 const MAX_PENDING: usize = 1 << 20;
+pub(super) const MAX_PARKED: usize = 6;
 
 #[cfg(test)]
 tokio::task_local! {
     pub(super) static TEST_IDLE: Duration;
+    pub(super) static TEST_CAP: (usize, String);
 }
 
 type Reclaim = (ChildStdout, Vec<u8>);
@@ -100,7 +102,22 @@ pub(super) fn has(session_id: &str) -> bool {
     slots().contains_key(session_id)
 }
 
-/// Parks a finished turn's process. An older one of the same task is closed.
+/// Past `MAX_PARKED` parked processes, the one parked longest ago. Tests cap only the tasks whose id
+/// starts with their scope, since the registry is shared by every test running in parallel.
+fn oldest_beyond_cap(slots: &HashMap<String, Slot>) -> Option<String> {
+    #[cfg(test)]
+    let (cap, scope) = TEST_CAP.try_with(Clone::clone).unwrap_or((usize::MAX, String::new()));
+    #[cfg(not(test))]
+    let (cap, scope) = (MAX_PARKED, String::new());
+    let counted: Vec<(&String, u64)> = slots.iter().filter(|(task, _)| task.starts_with(&scope)).map(|(task, slot)| (task, slot.id)).collect();
+    if counted.len() <= cap {
+        return None;
+    }
+    counted.into_iter().min_by_key(|(_, id)| *id).map(|(task, _)| task.clone())
+}
+
+/// Parks a finished turn's process. An older one of the same task is closed, and so is the oldest of
+/// all once more than `MAX_PARKED` rest, each one holding a Claude process and its memory.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn park(session_id: &str, cwd: &Path, live: Live) {
     let Live { key, remote_id, child, group, stdin, stdout, leftover, stderr, server, init } = live;
@@ -120,9 +137,18 @@ pub(super) fn park(session_id: &str, cwd: &Path, live: Live) {
         init,
         claim,
     };
-    let old = slots().insert(session_id.to_owned(), slot);
+    let (old, evicted) = {
+        let mut slots = slots();
+        let old = slots.insert(session_id.to_owned(), slot);
+        let evicted = oldest_beyond_cap(&slots).and_then(|task| slots.remove(&task));
+        (old, evicted)
+    };
     if let Some(old) = old {
         close(old);
+    }
+    if let Some(evicted) = evicted {
+        eprintln!("Parked Claude agent closed: more than {MAX_PARKED} were parked.");
+        close(evicted);
     }
     #[cfg(test)]
     let idle = TEST_IDLE.try_with(|idle| *idle).unwrap_or(MAX_IDLE);

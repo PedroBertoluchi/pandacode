@@ -223,11 +223,38 @@ async fn a_process_rests_past_its_limit_and_closes() {
 }
 
 #[tokio::test]
+async fn parking_a_seventh_process_closes_the_oldest() {
+    assert_eq!(parked::MAX_PARKED, 6);
+    let scope = format!("cap-{}-", uuid::Uuid::new_v4());
+    let mut fixtures = Vec::new();
+    for index in 0..7 {
+        let Some(mut fx) = Fixture::new() else { return };
+        fx.session = format!("{scope}{index}");
+        let (_input, rx) = unbounded_channel();
+        let sink: Sink = Arc::new(|_| {});
+        let run = run_launched_process(fx.config("one"), sink, rx, ProcessLaunch::Cold(Box::new(fx.command())), Vec::new(), None);
+        parked::TEST_CAP.scope((parked::MAX_PARKED, scope.clone()), run).await.unwrap();
+        fixtures.push(fx);
+    }
+    let parked_now = fixtures.iter().filter(|fx| parked::has(&fx.session)).count();
+    assert_eq!(parked_now, 6, "the seventh parked process leaves six");
+    assert!(!parked::has(&fixtures[0].session), "the oldest one is the one closed");
+    assert!(fixtures[0].gone().await, "and its process died");
+    assert!(fixtures[1..].iter().all(|fx| parked::has(&fx.session)), "the newer ones stay parked");
+    assert!(fixtures[6].beating().await, "including the one just parked");
+}
+
+#[tokio::test]
 async fn output_of_a_new_turn_while_parked_closes_the_process() {
     let Some(fx) = Fixture::new() else { return };
     fx.first_turn("burst").await.0.unwrap();
     assert!(parked::has(&fx.session));
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    for _ in 0..40 {
+        if !parked::has(&fx.session) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
     assert!(!parked::has(&fx.session), "Claude woke up on its own");
     assert!(fx.gone().await);
 }
