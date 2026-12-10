@@ -165,6 +165,7 @@ async fn a_changed_launch_closes_the_parked_process_and_resumes_cold() {
     for change in ["effort", "model", "mode", "folder", "instructions", "session"] {
         let Some(fx) = Fixture::new() else { return };
         fx.first_turn("one").await.0.unwrap();
+        assert!(parked::has(&fx.session), "{change}: the first turn parks");
         let mut next = fx.resumed("two");
         match change {
             "effort" => next.reasoning_effort = Some("high".into()),
@@ -188,6 +189,7 @@ async fn a_changed_launch_closes_the_parked_process_and_resumes_cold() {
 async fn a_changed_tool_catalog_is_a_changed_launch() {
     let Some(fx) = Fixture::new() else { return };
     fx.first_turn("one").await.0.unwrap();
+    assert!(parked::has(&fx.session));
     let tool = json!({"type":"function","name":"pandacode_new_tool","description":"x","inputSchema":{"type":"object","properties":{}}});
     let host = ToolHost { tools: vec![tool], approval_tools: HashSet::new(), handler: Arc::new(|_, args| Box::pin(async move { Ok(args) })) };
     assert!(adopt_parked(&fx.resumed("two"), Some(&host)).await.unwrap().is_none());
@@ -198,6 +200,7 @@ async fn a_changed_tool_catalog_is_a_changed_launch() {
 async fn a_process_that_exited_is_never_adopted() {
     let Some(fx) = Fixture::new() else { return };
     fx.first_turn("one").await.0.unwrap();
+    assert!(parked::has(&fx.session));
     kill_group(fx.pid());
     assert!(fx.gone().await);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -223,6 +226,7 @@ async fn a_process_rests_past_its_limit_and_closes() {
 async fn output_of_a_new_turn_while_parked_closes_the_process() {
     let Some(fx) = Fixture::new() else { return };
     fx.first_turn("burst").await.0.unwrap();
+    assert!(parked::has(&fx.session));
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert!(!parked::has(&fx.session), "Claude woke up on its own");
     assert!(fx.gone().await);
