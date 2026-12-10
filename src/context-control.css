@@ -5,6 +5,10 @@
 .composer-context-pill .ctx-meter{flex:none;width:28px;min-width:28px;height:4px}
 .composer-context-pill[data-tone="warn"] .ctx-meter{color:var(--ds-meter-warn,var(--ds-warn))}
 .composer-context-pill[data-tone="warn"] .ctx-percent{color:var(--ds-warn)}
+.composer-context-pill[data-alert="expired"]{color:var(--text);background:color-mix(in srgb,var(--ds-warn) 14%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ds-warn) 55%,transparent)}
+.composer-context-pill[data-alert="expired"]:hover,.composer-context-pill[data-alert="expired"][aria-expanded="true"]{background:color-mix(in srgb,var(--ds-warn) 22%,transparent)}
+.composer-context-pill[data-alert="expired"] .ctx-cache{min-width:0;color:var(--ds-warn)}
+.composer-context-pill[data-alert="expired"] .ctx-dot{background:var(--ds-warn)}
 /* Fixed boxes for the readings, so a new percent or a flip between warm and cold never moves what is to the right. */
 .composer-context-pill .ctx-percent{min-width:5ch;text-align:end}
 .composer-context-pill .ctx-cache{display:inline-block;min-width:17ch;text-align:start;overflow:hidden;text-overflow:ellipsis}
