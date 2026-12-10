@@ -2,7 +2,7 @@ import './context-control.css';
 import { escape } from './dom';
 import { hidePopover, showPopover } from './popover-motion';
 import { tokenCount } from './model-catalog';
-import { cacheState, cacheTtl, contextPercent, formatCountdown, needsTimer, pillText, recommend } from './context-status';
+import { NEW_CHAT_TOKENS, cacheExpiredAlert, cacheState, kilo, cacheTtl, contextPercent, formatCountdown, needsTimer, pillText, recommend } from './context-status';
 import { errorText } from './error-text';
 import type { ContextUsage } from './types';
 
@@ -41,18 +41,19 @@ export function createContextControl(host: ContextControlHost) {
     const text = pillText(snap?.usage, cache), advice = recommend(snap?.usage, cache);
     const percent = contextPercent(snap?.usage);
     const mark = cache?.estimated ? '~' : '';
+    const expired = cacheExpiredAlert(snap?.usage, cache);
     // Screen readers hear whole minutes, so the label changes once a minute, not every second.
     const minutes = cache ? Math.ceil(cache.remainingMs / 60000) : 0;
-    const cacheWords = !cache ? '' : cache.state === 'cold' ? `, ${mark}cache cold` : cache.live ? `, ${mark}cache warm, in use` : `, ${mark}cache warm, ${mark}${minutes} minute${minutes === 1 ? '' : 's'} left`;
+    const cacheWords = !cache ? '' : expired ? `, ${mark}cache expired, next message resends ${kilo(snap!.usage!.usedTokens)} tokens, new chat starts ~${kilo(NEW_CHAT_TOKENS)}` : cache.state === 'cold' ? `, ${mark}cache cold` : cache.live ? `, ${mark}cache warm, in use` : `, ${mark}cache warm, ${mark}${minutes} minute${minutes === 1 ? '' : 's'} left`;
     const reading = percent === null ? (snap?.usage ? `${tokenCount(snap.usage.usedTokens)} tokens used` : 'not reported yet') : `${percent}% used`;
-    return { snap, cache, text, advice, percent, label: `Context: ${reading}${cacheWords}` };
+    return { snap, cache, text, advice, percent, expired, label: `Context: ${reading}${cacheWords}` };
   }
 
   function button(sessionId: string): string {
-    const { text, advice, percent, label, cache } = view(sessionId);
+    const { text, advice, percent, label, cache, expired } = view(sessionId);
     queueMicrotask(schedule);
     const cacheMarkup = cache ? `<span class="ctx-sep" aria-hidden="true">·</span><span class="ctx-dot" aria-hidden="true"></span><span class="ctx-cache">${escape(text.cache)}</span>` : '';
-    return `<button type="button" class="composer-context-pill" data-action="context-control" data-tone="${advice.action === 'handoff' ? 'warn' : 'ok'}" data-cache="${cache?.state ?? 'none'}" aria-haspopup="dialog" aria-expanded="${panel && panelSession === sessionId ? 'true' : 'false'}" aria-label="${escape(label)}" ${panel && panelSession === sessionId ? '' : `data-tip="${escape(label)}"`}><span class="ds-meter ctx-meter" style="--ds-value:${percent ?? 0}%" aria-hidden="true"><span></span></span><span class="ctx-percent">${escape(text.percent)}</span>${cacheMarkup}</button>`;
+    return `<button type="button" class="composer-context-pill" data-action="context-control" data-tone="${advice.action === 'handoff' ? 'warn' : 'ok'}" data-cache="${cache?.state ?? 'none'}" data-alert="${expired ? 'expired' : 'none'}" aria-haspopup="dialog" aria-expanded="${panel && panelSession === sessionId ? 'true' : 'false'}" aria-label="${escape(label)}" ${panel && panelSession === sessionId ? '' : `data-tip="${escape(label)}"`}><span class="ds-meter ctx-meter" style="--ds-value:${percent ?? 0}%" aria-hidden="true"><span></span></span><span class="ctx-percent">${escape(text.percent)}</span>${cacheMarkup}</button>`;
   }
 
   function set(element: Element | null, value: string): void {
@@ -76,8 +77,9 @@ export function createContextControl(host: ContextControlHost) {
     const pill = document.querySelector<HTMLElement>(PILL);
     const sessionId = pill ? openSession() : '';
     if (pill && sessionId) {
-      const { text, advice, percent, label, cache } = view(sessionId);
+      const { text, advice, percent, label, cache, expired } = view(sessionId);
       set(pill.querySelector('.ctx-percent'), text.percent);
+      attr(pill, 'data-alert', expired ? 'expired' : 'none');
       set(pill.querySelector('.ctx-cache'), text.cache);
       attr(pill, 'data-cache', cache?.state ?? 'none');
       attr(pill.querySelector('.ctx-meter'), 'style', `--ds-value:${percent ?? 0}%`);
@@ -99,7 +101,7 @@ export function createContextControl(host: ContextControlHost) {
       : 'Not reported yet';
     const mark = cache?.estimated ? '~' : '';
     const cacheLine = !cache ? 'Not tracked for this harness' : cache.state === 'cold' ? `${mark}Cold` : cache.live ? `${mark}Warm, a turn is running` : `${mark}Warm, ${formatCountdown(cache.remainingMs)} left`;
-    const note = !cache ? 'Only Claude Code reports how its prompt cache is used.' : cache.estimated ? 'Cache lifetime guessed at 5 minutes: the harness has not said which tier it used, so a longer one can keep it warm longer.' : 'Cache lifetime reported by the harness.';
+    const note = !cache ? 'Only Claude Code reports how its prompt cache is used.' : cache.estimated ? 'Cache lifetime guessed at 60 minutes, the tier Claude Code uses here: the harness has not said which tier it used yet.' : 'Cache lifetime reported by the harness.';
     const count = (value: number | undefined) => (stats === undefined ? '…' : stats === null ? 'Unavailable' : String(value));
     const busy = Boolean(snap?.running), remote = Boolean(snap?.remote);
     const canHand = Boolean(stats?.lastMessageId) && !handingOff && !lead && !busy && !remote;

@@ -3,12 +3,12 @@ import type { ContextUsage } from './types';
 /* Pure rules behind the composer's Context control: how full the window is, whether the provider's
    prompt cache is still warm, and whether to keep going here or hand the work to a new chat. */
 
-/** Anthropic's prompt cache lasts 5 minutes from its last use unless the harness asks for the 1 hour tier. */
-export const CACHE_TTL_MS = 5 * 60_000;
+/** Until the stream reports a tier, Claude Code's cache is assumed to be the 1 hour tier: that is what it writes here. A reported 5 minute tier overrides it. */
+export const CACHE_TTL_MS = 60 * 60_000;
 /** At or above this share of the window the thread should move on. */
 export const HANDOFF_AT = 0.7;
-/** With a cold cache, the whole context is paid for again at the next message, so the bar is lower. */
-export const COLD_HANDOFF_AT = 0.5;
+export const COLD_HANDOFF_TOKENS = 100_000;
+export const NEW_CHAT_TOKENS = 65_000;
 /** Only Claude Code's caching is known; every other harness shows the window alone. */
 const CACHE_PROVIDERS = new Set(['claude']);
 
@@ -62,23 +62,35 @@ export function formatCountdown(ms: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
+export function kilo(tokens: number): string {
+  return tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens);
+}
+
+export function cacheExpiredAlert(usage: ContextUsage | null | undefined, cache: CacheState | null): boolean {
+  return Boolean(usage && cache && cache.state === 'cold' && usage.usedTokens >= COLD_HANDOFF_TOKENS);
+}
+
 export function recommend(usage: ContextUsage | null | undefined, cache: CacheState | null): Recommendation {
+  if (!usage) return { action: 'continue', reason: 'No context reading yet. Keep going here.' };
+  if (cacheExpiredAlert(usage, cache)) {
+    const expired = cache!.estimated ? 'probably expired' : 'expired';
+    return { action: 'handoff', reason: `The cache ${expired}: the next message would send ${kilo(usage.usedTokens)} tokens again. A new chat with the recent messages starts near ${kilo(NEW_CHAT_TOKENS)}.` };
+  }
   const percent = contextPercent(usage);
-  if (percent === null) return { action: 'continue', reason: usage ? 'The harness reported no context window, so there is nothing to compare against.' : 'No context reading yet. Keep going here.' };
+  if (percent === null) return { action: 'continue', reason: 'The harness reported no context window, so there is nothing to compare against.' };
   if (percent >= HANDOFF_AT * 100) return { action: 'handoff', reason: `Context is ${percent}% full: a new chat with the recent messages keeps replies fast and cheap.` };
   if (!cache) return { action: 'continue', reason: `Context has room (${percent}%).` };
   const cold = cache.estimated ? 'probably cold' : 'cold';
-  if (cache.state === 'cold' && percent >= COLD_HANDOFF_AT * 100) return { action: 'handoff', reason: `The cache is ${cold} and context is ${percent}% full: the next message would pay for all of it again.` };
-  if (cache.state === 'cold') return { action: 'continue', reason: `The cache is ${cold}, but only ${percent}% of the context is used, so a restart would save little.` };
+  if (cache.state === 'cold') return { action: 'continue', reason: `The cache is ${cold}, but only ${kilo(usage.usedTokens)} tokens are in use, so a new chat would save little.` };
   return { action: 'continue', reason: `Context has room (${percent}%) and the cache is warm.` };
 }
 
-/** The pill's short text: "62% · ~cache warm 3:12", "62% · ~cache cold", or "?%" before any reading. A leading ~ marks a guessed lifetime; harnesses without a known cache have no cache text. */
+/** The pill's short text: "62% · ~cache warm 47:12", "40% · ~cache cold", "62% · ~cache expired · resends 124k · new chat ~65k", or "?%" before any reading. A leading ~ marks a guessed lifetime; harnesses without a known cache have no cache text. */
 export function pillText(usage: ContextUsage | null | undefined, cache: CacheState | null): { percent: string; cache: string } {
   const percent = contextPercent(usage);
   const mark = cache?.estimated ? '~' : '';
   return {
     percent: percent === null ? '?%' : `${percent}%`,
-    cache: !cache ? '' : cache.state === 'cold' ? `${mark}cache cold` : cache.live ? `${mark}cache warm` : `${mark}cache warm ${formatCountdown(cache.remainingMs)}`,
+    cache: !cache ? '' : cacheExpiredAlert(usage, cache) ? `${mark}cache expired · resends ${kilo(usage!.usedTokens)} · new chat ~${kilo(NEW_CHAT_TOKENS)}` : cache.state === 'cold' ? `${mark}cache cold` : cache.live ? `${mark}cache warm` : `${mark}cache warm ${formatCountdown(cache.remainingMs)}`,
   };
 }
