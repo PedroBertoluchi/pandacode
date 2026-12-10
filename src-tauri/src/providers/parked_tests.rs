@@ -131,6 +131,10 @@ impl Drop for Fixture {
     }
 }
 
+/// `retire_parked_agents` closes every parked process of the test binary, so the test that calls it and the
+/// one that counts parked processes take turns.
+static RETIRE_ALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn said(events: &[AgentEvent]) -> String {
     events.iter().filter(|event| event.kind == "text").map(|event| event.text.as_str()).collect()
 }
@@ -225,6 +229,7 @@ async fn a_process_rests_past_its_limit_and_closes() {
 #[tokio::test]
 async fn parking_a_seventh_process_closes_the_oldest() {
     assert_eq!(parked::MAX_PARKED, 6);
+    let _turn = RETIRE_ALL.lock().await;
     let scope = format!("cap-{}-", uuid::Uuid::new_v4());
     let mut fixtures = Vec::new();
     for index in 0..7 {
@@ -277,6 +282,7 @@ async fn stop_ends_the_process_instead_of_parking_it() {
 
 #[tokio::test]
 async fn archiving_deleting_or_changing_the_task_closes_the_parked_process() {
+    let _turn = RETIRE_ALL.lock().await;
     for how in ["discard", "end", "folder", "update"] {
         let Some(fx) = Fixture::new() else { return };
         fx.first_turn("one").await.0.unwrap();
