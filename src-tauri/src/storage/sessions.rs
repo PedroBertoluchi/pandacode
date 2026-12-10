@@ -2,8 +2,10 @@
 
 use super::display;
 use super::helpers::active_team_snapshot;
+#[cfg(test)]
+use super::sql::DISCARD_EMPTY_DRAFTS_SQL;
 use super::sql::{
-    DISCARD_EMPTY_DRAFTS_SQL, IS_EMPTY_DRAFT_SQL, REORDER_SQL, SESSIONS_SQL, SESSION_SQL, SETTLE_ARCHIVED_SQL,
+    IS_EMPTY_DRAFT_SQL, REORDER_SQL, SESSIONS_SQL, SESSION_SQL, SETTLE_ARCHIVED_SQL,
 };
 use super::{
     id, now, resolve_workspace_root, valid_permission_mode, Project,
@@ -406,6 +408,7 @@ impl Store {
     }
 
     /// Removes drafts left from an earlier launch; none can be open yet.
+    #[cfg(test)]
     pub fn discard_empty_drafts(&self) -> Result<usize> {
         self.db.prepare_cached(DISCARD_EMPTY_DRAFTS_SQL).and_then(|mut statement| statement.execute([])).map_err(|e| e.to_string())
     }

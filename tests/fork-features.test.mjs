@@ -5,13 +5,15 @@ import { existsSync, readFileSync } from 'node:fs';
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
 const FORK_MARKERS = {
-  'src/main.ts': ['data-action="central"', 'data-action="schedules-panel"', 'renderCentral();\n  if (state.sessions.length) void loadLeadChildren();', "if (event.kind === 'text' || event.kind === 'usage' || event.kind === 'tool' || (event.kind as string) === 'thinking') contextControl.activity(event.sessionId);", 'projects.length !== state.projects.length'],
+  'src/main.ts': ['data-action="central"', 'data-action="schedules-panel"', 'renderCentral();\n  if (state.sessions.length) void loadLeadChildren();', "if (event.kind === 'text' || event.kind === 'usage' || event.kind === 'tool' || (event.kind as string) === 'thinking') contextControl.activity(event.sessionId);", 'startIpcHeartbeat();', 'startLoopAnimations();'],
+  'src/startup-coordination.ts': ['projects.length !== state.projects.length'],
   'src/settings-sections.ts': ['suggest right project open there'],
-  'src-tauri/src/lib.rs': ['lock_watchdog::watch(app.handle().clone());', 'auto_resume::start(app.handle().clone());'],
+  'src-tauri/src/lib.rs': ['lock_watchdog::watch(app.handle().clone());', 'auto_resume::start(app.handle().clone());', 'central::with_central(host,', 'feature_requests::with_feature_requests(host,'],
+  'src-tauri/src/schedules/firing.rs': ['if !new_task && console_held(&session_id)', '!schedule.new_task && console_only(&state, &schedule.session_id)'],
+  'src-tauri/src/schedules/wording.rs': ['let own = !schedule.new_task && creator'],
   'src/app-updates.ts': ["let mode: UpdateMode = 'automatic';"],
   'src-tauri/src/providers.rs': ['bound.push_str(CLAUDE_WORKER_NO_SUBAGENTS);'],
   'src-tauri/src/local_models/runner/context.rs': ['prompt.starts_with(crate::architect::RULES_HEAD)'],
-  'src/main.ts': ['startIpcHeartbeat();', 'startLoopAnimations();'],
   'src-tauri/src/web_server.rs': ['["schedules_windows", "prepare_update_restart"', '"central_ensure"', '"project_hint_folders"', '"feature_requests_list"', '"architect_lead_teams"', '"handoff_to_new_chat"'],
 };
 

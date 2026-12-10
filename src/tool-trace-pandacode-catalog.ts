@@ -1,6 +1,6 @@
 import { ROW_TEXT } from './tool-text.ts';
 import { escape, icon } from './dom.ts';
-import { normalizeBoardName, sameBoardName } from './design-board-embed.ts';
+import { normalizeBoardName, sameBoardName } from './design-board-owner.ts';
 import { COMPLETE, basename, clip, field, kvTable, lines, resultCard, excerptCard, text, type Fields } from './tool-trace.ts';
 import {
   action, actionCard, artboard, artboardCard, assignments, beyond, bubble, chip, cloudCard, codeCard, commentCard, count, device, deviceCard, simDevice,

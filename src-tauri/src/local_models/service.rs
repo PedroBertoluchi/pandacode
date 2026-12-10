@@ -59,6 +59,10 @@ impl LocalModelsState {
             reserved_download_bytes: Default::default(),
             mlx: Default::default(),
             mlx_inventory: Default::default(),
+            mlx_inventory_initialized: Arc::new(AtomicBool::new(false)),
+            mlx_inventory_init: Default::default(),
+            mlx_inventory_sync_init: Default::default(),
+            mlx_inventory_change_pending: AtomicBool::new(false),
             monitor,
             monitor_hardware: Default::default(),
             telemetry: Default::default(),
@@ -129,7 +133,98 @@ impl LocalModelsState {
             .map(|(model, _)| model)
     }
 
+    pub(super) fn needs_mlx_inventory_for_key(&self, key: &str) -> bool {
+        if !hardware::mlx_supported() || self.mlx_inventory_initialized.load(Ordering::Acquire) {
+            return false;
+        }
+        let published = self.monitor.published();
+        let resolved = if key.is_empty() || key == "default" {
+            published.catalog.config.default_model_key.as_deref()
+        } else {
+            Some(key)
+        };
+        resolved.is_some_and(|key| {
+            key.split_once('/').is_some_and(|(host, runtime_id)| {
+                host == hosts::MLX && self.mlx_inventory.model_path(runtime_id).is_none()
+            })
+        })
+    }
+
+    /// Runs the initial MLX inventory scan at most once, coalescing concurrent callers so early
+    /// sends before `defer_startup` never transiently fail and `start_mlx_inventory` skips
+    /// redundant work once initialized. The catalog is always published before
+    /// `mlx_inventory_initialized` is set, so a caller that sees it set never reads an empty catalog.
+    /// It never clears the pending `"inventory"` change: only `start_mlx_inventory` takes it, so
+    /// an early send cannot swallow the UI event.
+    pub(super) async fn ensure_mlx_inventory_initialized(&self) {
+        if self.mlx_inventory_initialized.load(Ordering::Acquire) {
+            return;
+        }
+        let _async_guard = self.mlx_inventory_init.lock().await;
+        if self.mlx_inventory_initialized.load(Ordering::Acquire) {
+            return;
+        }
+        let dir = self.dir.clone();
+        let inventory = self.mlx_inventory.clone();
+        let overlay = self.overlay.load();
+        let initialized = self.mlx_inventory_initialized.clone();
+        let sync_init = self.mlx_inventory_sync_init.clone();
+        // The scan runs off the async thread under the sync lock and leaves its result pending,
+        // so a sync caller arriving before it is published finishes it instead of rescanning.
+        let scanned = crate::blocking(move || {
+            let mut pending = lock(&sync_init);
+            if initialized.load(Ordering::Acquire) || pending.is_some() {
+                return Ok(None);
+            }
+            let changed = inventory.refresh(&dir, &overlay);
+            *pending = Some(changed);
+            Ok(Some(changed))
+        })
+        .await;
+        if let Err(error) = scanned {
+            eprintln!("Could not refresh the MLX inventory: {error}");
+            return;
+        }
+        let mut pending = lock(&self.mlx_inventory_sync_init);
+        if let Some(pending_changed) = pending.take() {
+            self.finish_mlx_inventory_init(pending_changed);
+        }
+    }
+
+    /// Returns (and clears) whether a published initial scan changed the catalog without an
+    /// `"inventory"` event yet, so exactly one caller (`start_mlx_inventory`) reports it.
+    pub(super) fn take_mlx_inventory_change(&self) -> bool {
+        self.mlx_inventory_change_pending.swap(false, Ordering::AcqRel)
+    }
+
+    pub(super) fn ensure_mlx_inventory_initialized_sync(&self) -> bool {
+        if self.mlx_inventory_initialized.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut pending = lock(&self.mlx_inventory_sync_init);
+        if self.mlx_inventory_initialized.load(Ordering::Acquire) {
+            return false;
+        }
+        let changed = pending.take().unwrap_or_else(|| self.mlx_inventory.refresh(&self.dir, &self.overlay.load()));
+        self.finish_mlx_inventory_init(changed);
+        changed
+    }
+
+    /// Publishes a completed scan, then marks the inventory initialized. Callers hold the sync
+    /// lock. A completed scan is final even while stopping (cancellation is terminal), so both
+    /// paths mark it initialized the same way.
+    fn finish_mlx_inventory_init(&self, changed: bool) {
+        if changed {
+            self.publish_monitor(&lock(&self.config));
+            self.mlx_inventory_change_pending.store(true, Ordering::Release);
+        }
+        self.mlx_inventory_initialized.store(true, Ordering::Release);
+    }
+
     pub(crate) async fn require_unattended_model(&self, key: &str) -> Result<()> {
+        if self.needs_mlx_inventory_for_key(key) {
+            self.ensure_mlx_inventory_initialized().await;
+        }
         let (model, revision) = self.inference_model(key)?;
         if model.runtime != LocalRuntime::Ollama {
             return Ok(());
@@ -150,6 +245,17 @@ impl LocalModelsState {
     }
 
     pub(super) fn inference_model(&self, key: &str) -> Result<(LocalCatalogModel, HostRevision)> {
+        match self.try_inference_model(key) {
+            Ok(found) => Ok(found),
+            Err(_) if self.needs_mlx_inventory_for_key(key) => {
+                self.ensure_mlx_inventory_initialized_sync();
+                self.try_inference_model(key)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn try_inference_model(&self, key: &str) -> Result<(LocalCatalogModel, HostRevision)> {
         let published = self.monitor.published();
         let catalog = &published.catalog;
         let config = &catalog.config;

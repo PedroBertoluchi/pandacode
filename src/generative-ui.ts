@@ -5,7 +5,7 @@ import typeBase from './type-base.css?inline';
 import shadowBase from './shadow-base.css?inline';
 import richCss from './rich-markdown.css?inline';
 import boardCss from './design-board-embed.css?inline';
-import { icon } from './dom';
+import { icon, scheduleUnobserveCodeScrollIn, syncCodeScrollIn, unobserveCodeScrollIn } from './dom';
 import { CAPTION_MAX, disposeBoardEmbeds, OPEN_FULL_LABEL, reviveBoardEmbeds, sweepDisconnectedBoardEmbeds } from './design-board-embed';
 import { stripHiddenText } from './design-studio-types';
 import { GU_CONTAINERS, markTightCustom } from './generative-ui-selectors.ts';
@@ -82,6 +82,10 @@ function markNested(view: Element | null | undefined, tier: HostTier, dialog: bo
   }
 }
 
+function syncViewCodeScroll(root: ShadowRoot): void {
+  syncCodeScrollIn(root, true);
+}
+
 class GenerativeView extends HTMLElement {
   static observedAttributes = ['class'];
   private drawn = '';
@@ -96,6 +100,7 @@ class GenerativeView extends HTMLElement {
   /** Gone from the document: free its board cards' frames and observers. A move within one task reconnects
    * before the microtask runs, so it costs nothing. */
   disconnectedCallback(): void {
+    scheduleUnobserveCodeScrollIn(this.shadowRoot);
     if (this.leaving) return;
     this.leaving = true;
     queueMicrotask(() => {
@@ -118,7 +123,11 @@ class GenerativeView extends HTMLElement {
     const pending = this.classList.contains('pending');
     const key = `${pending}\u0000${kind}\u0000${source}`;
     const tier = hostTier(this);
-    if (key === this.drawn) { markNested(this.shadowRoot?.firstElementChild, tier, inDialog(this)); return; }
+    if (key === this.drawn) {
+      markNested(this.shadowRoot?.firstElementChild, tier, inDialog(this));
+      if (this.shadowRoot && this.isConnected) syncViewCodeScroll(this.shadowRoot);
+      return;
+    }
     this.drawn = key;
     const root = this.shadowRoot ?? this.attachShadow({ mode: 'open' });
     root.adoptedStyleSheets = [generativeSheet()];
@@ -126,6 +135,7 @@ class GenerativeView extends HTMLElement {
       disposeBoardEmbeds(root);
       const note = placeholder(kind, source);
       markNested(note, tier, inDialog(this));
+      unobserveCodeScrollIn(root);
       root.replaceChildren(note);
       return;
     }
@@ -156,16 +166,18 @@ class GenerativeView extends HTMLElement {
       }
       disposeBoardEmbeds(root);
       markNested(view, hostTier(this), inDialog(this));
+      unobserveCodeScrollIn(root);
       root.replaceChildren(view);
       // A slow draw (over the sweep's grace) may have had its cards swept as orphans: bring them back to life.
       reviveBoardEmbeds(root);
       // Agents also write HTML and SVG as examples: the light-DOM source (slotted, not copied) is one click away.
       if (kind === 'html' || kind === 'svg') root.append(sourceToggle());
+      if (this.isConnected) syncViewCodeScroll(root);
     } catch {
       // Cards built before a sibling threw never reach the document: free them now and after their grace.
       sweepDisconnectedBoardEmbeds();
       setTimeout(sweepDisconnectedBoardEmbeds, 1200);
-      if (this.drawn === key) { disposeBoardEmbeds(root); const note = document.createElement('p'); note.className = 'gu-error'; note.textContent = 'This view could not be shown.'; root.replaceChildren(note); }
+      if (this.drawn === key) { disposeBoardEmbeds(root); unobserveCodeScrollIn(root); const note = document.createElement('p'); note.className = 'gu-error'; note.textContent = 'This view could not be shown.'; root.replaceChildren(note); }
     }
   }
 }

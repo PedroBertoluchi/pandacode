@@ -360,3 +360,103 @@ fn mutate_turn_host(state: &super::LocalModelsState, host: &super::hosts::Host, 
     )
     .unwrap();
 }
+
+#[tokio::test]
+async fn on_demand_mlx_inventory_initializes_once_before_deferred_startup_scan() {
+    use sha2::{Digest, Sha256};
+
+    let dir = Temp::new();
+    let entry = curated()
+        .iter()
+        .find(|entry| entry.runtime == LocalCatalogRuntime::Mlx)
+        .unwrap();
+    let runtime_id = &entry.model.runtime_model_id;
+    let mlx_key = model_key(super::hosts::MLX, runtime_id);
+    let path = super::installer::managed_path(&dir.0, runtime_id).unwrap();
+    std::fs::create_dir_all(&path).unwrap();
+    let files = [
+        ("config.json", "{}"),
+        ("model.safetensors", "weights"),
+        ("tokenizer.json", "{}"),
+    ];
+    let mut manifest = Vec::new();
+    for (name, text) in files {
+        std::fs::write(path.join(name), text).unwrap();
+        manifest.push(serde_json::json!({
+            "path": name,
+            "size": text.len(),
+            "sha256": format!("{:x}", Sha256::digest(text)),
+        }));
+    }
+    std::fs::write(
+        path.join(".pandacode-verified-manifest.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    // 0. A sync caller arriving while the async scan holds the sync lock waits, then publishes
+    // the scan's stored result without rescanning; the change is still announced exactly once.
+    {
+        let state = std::sync::Arc::new(super::LocalModelsState::new(dir.0.clone()).unwrap());
+        let waiter = {
+            let mut held = state.mlx_inventory_sync_init.lock().unwrap();
+            let waiter = {
+                let state = state.clone();
+                std::thread::spawn(move || state.ensure_mlx_inventory_initialized_sync())
+            };
+            // Simulate the async scan's blocking work (it then gets cancelled before publishing).
+            assert!(state.mlx_inventory.refresh(&state.dir, &state.overlay.load()));
+            std::fs::rename(&path, dir.0.join("moved-away")).unwrap();
+            *held = Some(true);
+            waiter
+        };
+        assert!(waiter.join().unwrap(), "sync waiter publishes the stored scan result");
+        std::fs::rename(dir.0.join("moved-away"), &path).unwrap();
+        assert!(state.mlx_inventory_initialized.load(std::sync::atomic::Ordering::Acquire));
+        // A rescan would have missed the moved-away model.
+        assert!(state.mlx_inventory.model_path(runtime_id).is_some(), "no duplicate scan");
+        assert!(state.inference_model(&mlx_key).is_ok_and(|(model, _)| model.installed));
+        state.ensure_mlx_inventory_initialized().await;
+        assert!(state.take_mlx_inventory_change(), "unannounced change is reported");
+        assert!(!state.take_mlx_inventory_change(), "and reported only once");
+    }
+
+    // 1. Fresh state starts with zero-I/O empty MLX inventory (simulating <450ms before defer_startup).
+    let state = std::sync::Arc::new(super::LocalModelsState::new(dir.0.clone()).unwrap());
+    assert!(!state.mlx_inventory_initialized.load(std::sync::atomic::Ordering::Acquire));
+    assert!(state.mlx_inventory.model_path(runtime_id).is_none());
+
+    // 2. Concurrent callers to `ensure_mlx_inventory_initialized` coalesce into a single scan,
+    // and subsequent calls (like `start_mlx_inventory` firing at 450ms) skip redundant work.
+    // These simulate early sends (`runner.rs`), which must not steal the pending change event.
+    tokio::join!(
+        state.ensure_mlx_inventory_initialized(),
+        state.ensure_mlx_inventory_initialized(),
+    );
+    assert!(state.mlx_inventory_initialized.load(std::sync::atomic::Ordering::Acquire));
+    assert!(state.mlx_inventory.model_path(runtime_id).is_some());
+    // The catalog was published before `initialized` was set, so a lookup that now skips the
+    // scan still finds the model.
+    assert!(state.inference_model(&mlx_key).is_ok_and(|(model, _)| model.installed));
+    // The deferred `start_mlx_inventory` path still receives the change exactly once.
+    state.ensure_mlx_inventory_initialized().await;
+    assert!(state.take_mlx_inventory_change(), "early sends must not steal the inventory event");
+    assert!(!state.take_mlx_inventory_change(), "the inventory event is reported only once");
+
+    // 3. On Apple Silicon, `inference_model` itself triggers on-demand initialization on a cold
+    // state before `start_mlx_inventory` runs, instead of transiently failing with
+    // "Install or discover this model before starting a conversation.".
+    if super::hardware::mlx_supported() {
+        let cold = super::LocalModelsState::new(dir.0.clone()).unwrap();
+        assert!(!cold.mlx_inventory_initialized.load(std::sync::atomic::Ordering::Acquire));
+        assert!(cold.needs_mlx_inventory_for_key(&mlx_key));
+        assert!(!cold.needs_mlx_inventory_for_key("ollama/llama3.2"));
+        let (model, _) = cold
+            .inference_model(&mlx_key)
+            .expect("cold inference_model must initialize MLX inventory on demand");
+        assert!(model.installed);
+        assert_eq!(model.runtime_model_id, *runtime_id);
+        assert!(cold.mlx_inventory_initialized.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!cold.needs_mlx_inventory_for_key(&mlx_key));
+    }
+}

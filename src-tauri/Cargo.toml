@@ -1,6 +1,6 @@
 [package]
 name = "pandacode"
-version = "0.3.175"
+version = "0.3.180"
 description = "A lightweight native workspace for coding agents"
 authors = ["PandaCode contributors"]
 edition = "2021"
@@ -88,9 +88,9 @@ security-framework = "3"
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"] }
 objc2 = "0.6.4"
 block2 = "0.6"
-objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKWebView", "WKSnapshotConfiguration", "WKNavigation", "block2", "objc2-app-kit"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKWebView", "WKWebViewConfiguration", "WKPreferences", "WKSnapshotConfiguration", "WKNavigation", "block2", "objc2-app-kit"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSAppearance", "NSColor", "NSGlassEffectView", "NSResponder", "NSSound", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace", "objc2-core-foundation", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSObject", "NSGeometry", "NSData", "NSDictionary", "NSString", "NSError", "NSURL"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSObject", "NSGeometry", "NSData", "NSDictionary", "NSString", "NSError", "NSURL"] }
 
 # These use the platform webview already required by Tauri; none enters the Mac build.
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -115,10 +115,11 @@ tokio = { version = "1", features = ["test-util"] }
 # Application-defined SQL functions for the JSON parse probe in architect tests (test builds only).
 rusqlite = { version = "0.38", features = ["functions"] }
 
+# Full optimization for release builds; thin LTO across one codegen unit keeps build times tractable.
 [profile.release]
 lto = "thin"
 codegen-units = 1
-opt-level = "s"
+opt-level = 3
 strip = true
 panic = "abort"
 

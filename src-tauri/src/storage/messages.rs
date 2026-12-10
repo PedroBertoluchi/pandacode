@@ -642,10 +642,24 @@ impl Store {
     /// One transcript page, newest 100 rows within a 2 MiB budget, in order. A damaged row keeps
     /// its ID and place. Unreadable fields are named in the wire row.
     fn listed_messages(&self, sid: &str, before: Option<i64>) -> Result<Vec<ListedMessage>> {
-        const PAGE_BYTES: usize = 2 * 1024 * 1024;
+        self.listed_messages_within(sid, before, super::PAGE_LIMIT, super::PAGE_MAX_BYTES)
+    }
+
+    /// One transcript page within caller-specified row and byte budgets, oldest first. The newest
+    /// row is always kept so a tight budget never hides the history (`has_older` is read from the
+    /// first row returned).
+    fn listed_messages_within(
+        &self,
+        sid: &str,
+        before: Option<i64>,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<ListedMessage>> {
+        const PAGE_BYTES: usize = super::PAGE_MAX_BYTES;
         // The SQL below spells `ASSISTANT_PREVIEW_READ` as a literal.
         const _: () = assert!(ASSISTANT_PREVIEW_READ == 131076);
         self.require_session(sid)?;
+        let limit = i64::try_from(limit.clamp(1, super::PAGE_LIMIT)).unwrap_or(super::PAGE_LIMIT as i64);
         // Read only the assistant preview before allocating the saved response.
         // BLOB substr preserves embedded NUL; four extra bytes keep any partial
         // UTF-8 code point beyond the existing byte-safe display truncation.
@@ -655,9 +669,9 @@ impl Store {
             ELSE m.content END,m.created_at,m.turn_duration_ms,t.summary,
             CASE WHEN m.role='assistant' AND octet_length(m.content)>131076 THEN 1 ELSE 0 END
             FROM messages m LEFT JOIN turn_changes t ON t.message_id=m.id
-            WHERE m.session_id=?1 AND m.id<?2 ORDER BY m.id DESC LIMIT 100").map_err(|e| e.to_string())?;
+            WHERE m.session_id=?1 AND m.id<?2 ORDER BY m.id DESC LIMIT ?3").map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map(params![sid, before.unwrap_or(i64::MAX)], |r| {
+            .query_map(params![sid, before.unwrap_or(i64::MAX), limit], |r| {
                 // An unreadable role could hide an app-origin prompt: its row shows only the notice.
                 let role = optional_text(r, 2)?;
                 let content = match (role, r.get_ref(3)?) {
@@ -719,11 +733,11 @@ impl Store {
                 message.content.truncate(end);
                 message.content.push_str(NOTICE);
             }
-            if message.content.len() + metadata_bytes > PAGE_BYTES {
+            if message.content.len() + metadata_bytes > max_bytes {
                 message.turn_changes = None;
                 metadata_bytes = 0;
             }
-            if bytes + message.content.len() + metadata_bytes > PAGE_BYTES {
+            if !page.is_empty() && bytes + message.content.len() + metadata_bytes > max_bytes {
                 break;
             }
             bytes += message.content.len() + metadata_bytes;
@@ -771,7 +785,18 @@ impl Store {
         Ok(())
     }
     pub fn message_page(&self, sid: &str, before: Option<i64>) -> Result<MessagePage> {
-        let page = self.listed_message_page(sid, before)?;
+        self.message_page_within(sid, before, super::PAGE_LIMIT, super::PAGE_MAX_BYTES)
+    }
+
+    /// `message_page` within caller-specified row and byte bounds: thread open asks for a tighter tail.
+    pub fn message_page_within(
+        &self,
+        sid: &str,
+        before: Option<i64>,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Result<MessagePage> {
+        let page = self.listed_message_page_within(sid, before, limit, max_bytes)?;
         Ok(MessagePage {
             messages: page.messages.into_iter().map(|row| row.message).collect(),
             has_older: page.has_older,
@@ -779,7 +804,17 @@ impl Store {
     }
 
     pub(crate) fn listed_message_page(&self, sid: &str, before: Option<i64>) -> Result<ListedMessagePage> {
-        let messages = self.listed_messages(sid, before)?;
+        self.listed_message_page_within(sid, before, super::PAGE_LIMIT, super::PAGE_MAX_BYTES)
+    }
+
+    pub(crate) fn listed_message_page_within(
+        &self,
+        sid: &str,
+        before: Option<i64>,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Result<ListedMessagePage> {
+        let messages = self.listed_messages_within(sid, before, limit, max_bytes)?;
         // IDs are shared by every task, so the first ID alone cannot tell us
         // whether this task has earlier history. The session/id index keeps
         // this lookup bounded even when the returned page hit its byte limit.

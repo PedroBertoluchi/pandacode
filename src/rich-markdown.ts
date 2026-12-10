@@ -1,7 +1,7 @@
 import typeBase from './type-base.css?inline';
 import shadowBase from './shadow-base.css?inline';
 import './rich-markdown.css';
-import { markdownHtml } from './dom';
+import { markdownHtml, scheduleUnobserveCodeScrollIn, syncCodeScrollIn, unobserveCodeScrollIn } from './dom';
 import { HOST_GUARD, stripHostSelectors } from './generative-ui-components';
 import { offlineCss, previewImageBudget, previewUrl } from './design-tokens.ts';
 
@@ -23,6 +23,14 @@ const TOKEN = 'PANDACODERICH';
 const FENCE = /```(chart|svg|html)[ \t]*\n([\s\S]*?)```/g;
 const IMAGE = /!\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g;
 const BLOCK_LIMIT = 64 * 1024;
+const RICH_HTML = 'pandacode-rich-html';
+
+class RichHtmlView extends HTMLElement {
+  connectedCallback(): void { if (this.shadowRoot) syncCodeScrollIn(this.shadowRoot); }
+  disconnectedCallback(): void { scheduleUnobserveCodeScrollIn(this.shadowRoot); }
+}
+
+if (!customElements.get(RICH_HTML)) customElements.define(RICH_HTML, RichHtmlView);
 const SAFE_LINK = /^(?:https?:|mailto:)/i;
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
 const SVG_CSS_ATTRS = new Set(['style', 'fill', 'stroke', 'filter', 'clip-path', 'mask', 'mask-image', 'cursor', 'marker', 'marker-start', 'marker-mid', 'marker-end']);
@@ -31,7 +39,7 @@ const isSafeDataImage = (value: string, budget: ReturnType<typeof previewImageBu
 const isSafeFragment = (value: string): boolean =>
   value.startsWith('#') && value.length > 1 && previewUrl(value);
 const SVG_BASE = 'svg{display:block;width:auto;max-width:min(100%,520px);height:auto;max-height:280px}svg:not([width]){width:min(100%,520px)}';
-const HTML_BASE = '*{max-width:100%}table{border-collapse:collapse}td,th{padding:4px 8px}th{background:var(--fill-hover)}tr:nth-child(even) td{background:var(--fill-hover)}';
+const HTML_BASE = '*{max-width:100%}pre{overflow:auto}table{border-collapse:collapse}td,th{padding:4px 8px}th{background:var(--fill-hover)}tr:nth-child(even) td{background:var(--fill-hover)}';
 const scrubRichCss = (css: string, budget: ReturnType<typeof previewImageBudget>): string =>
   stripHostSelectors(offlineCss(css.slice(0, BLOCK_LIMIT), {}, false, budget))
     .replace(/\bexpression\s*\(/gi, ' none(')
@@ -50,8 +58,10 @@ export async function richMarkdown(target: HTMLElement, source: string, context:
   // Sanitized Markdown; the form may not be on screen yet, so render detached.
   const html = await markdownHtml(text);
   if (target.dataset.richSource !== source) return;
+  unobserveCodeScrollIn(target);
   target.innerHTML = html;
   safeLinks(target);
+  if (html.includes('<pre')) syncCodeScrollIn(target);
   if (!blocks.length && !pictures.length) return;
   const pending: Promise<void>[] = [];
   const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
@@ -206,8 +216,9 @@ function block({ kind, code }: Block, pending: Promise<void>[]): HTMLElement {
     }
     // The outer box maintains containment even if the author stylesheet addresses its inner host.
     figure.style.contain = 'layout style paint';
-    const host = document.createElement('div');
+    const host = document.createElement(kind === 'html' ? RICH_HTML : 'div');
     host.className = `rich-${kind}`;
+    if (kind === 'html') host.style.display = 'block';
     const root = host.attachShadow({ mode: 'open' });
     const base = document.createElement('style');
     base.textContent = typeBase + shadowBase + extraCss;
@@ -215,6 +226,7 @@ function block({ kind, code }: Block, pending: Promise<void>[]): HTMLElement {
     guard.textContent = HOST_GUARD;
     root.append(base, clean, guard);
     figure.append(host);
+    if (kind === 'html' && host.isConnected) syncCodeScrollIn(root);
   }).catch(() => failed(figure, 'This view could not be shown.', code)));
   return figure;
 }
@@ -224,6 +236,7 @@ function failed(figure: HTMLElement, message: string, code: string): void {
   const note = document.createElement('p'); note.textContent = message;
   const pre = document.createElement('pre'); pre.textContent = code.slice(0, 2000);
   figure.replaceChildren(note, pre);
+  syncCodeScrollIn(pre);
 }
 
 /* ---------- charts ---------- */

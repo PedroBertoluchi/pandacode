@@ -117,9 +117,13 @@ fn local_id(store: &Store, device: &str, session: &str) -> Option<String> {
 /// which the caller then handles as always.
 pub(crate) async fn route(app: &tauri::AppHandle, state: &AppState, local: &str, method: &str, params: Value) -> Result<Option<Value>> {
     let Some(routed) = prepare(&*lock(state)?, local, method, params)? else { return Ok(None) };
+    if routed.before.as_deref().is_some_and(|status| status != "running") {
+        crate::agents_dock::notify_activity();
+    }
     let result = client::call(app, &routed.device, method, routed.params).await;
     if let (Err(_), Some(status)) = (&result, routed.before) {
         lock(state)?.status(local, &status)?;
+        crate::agents_dock::notify_activity();
     }
     result.map(Some)
 }
@@ -467,6 +471,8 @@ fn show(app: &tauri::AppHandle, from: &str, list: &[Value]) {
         let _ = app.emit("agent-event", event);
     }
     if changed {
+        // A text delta can bring a mirror into running state.
+        crate::agents_dock::notify_activity();
         let _ = app.emit("sessions-changed", ());
     }
 }
@@ -818,7 +824,7 @@ fn finish(app: &tauri::AppHandle, local: &str, successful: bool, stopped: bool, 
     // The window drops a turn's cards when it ends.
     remote(app).lock().viewer.cards.remove(local);
     match lock(&app.state::<AppState>()).and_then(|store| finish_once(&store, local, successful, stopped)) {
-        Ok(true) => {}
+        Ok(true) => crate::agents_dock::notify_activity(),
         Ok(false) => return,
         Err(error) => eprintln!("PandaCode Connect: could not end a remote task's turn: {error}"),
     }
@@ -1529,6 +1535,7 @@ fn catch_up(app: &tauri::AppHandle, device: &str, reply: &Value, requested: &[St
         }
     }
     if changed {
+        crate::agents_dock::notify_activity();
         let _ = app.emit("sessions-changed", ());
     }
     pending
@@ -1817,10 +1824,16 @@ fn abandon(state: &AppState, local: &str, created: bool) {
     if !waiting {
         return;
     }
-    if created {
-        let _ = crate::task_deletion::delete_state(state, local);
-    } else if let Ok(store) = lock(state) {
-        let _ = store.db.execute("UPDATE sessions SET remote_device=NULL,remote_session=NULL,draft=1,status='idle' WHERE id=?1 AND remote_device IS NOT NULL AND remote_session IS NULL", [local]);
+    let changed = if created {
+        crate::task_deletion::delete_state(state, local).is_ok()
+    } else {
+        lock(state).is_ok_and(|store| store.db.execute(
+            "UPDATE sessions SET remote_device=NULL,remote_session=NULL,draft=1,status='idle' WHERE id=?1 AND remote_device IS NOT NULL AND remote_session IS NULL",
+            [local],
+        ).is_ok_and(|rows| rows != 0))
+    };
+    if changed {
+        crate::agents_dock::notify_activity();
     }
 }
 
@@ -1964,6 +1977,7 @@ pub(crate) async fn commit(app: &tauri::AppHandle, mut request: Launch) -> Resul
         let store = lock(&state)?;
         commit_row(&mut inner, &store, &mut request, &cancel)?
     };
+    crate::agents_dock::notify_activity();
     let _ = app.emit("sessions-changed", ());
     let mode = request.mode.clone();
     let body = start_body(request, &repo, branch.as_deref(), start_id.as_deref(), &image_ids);

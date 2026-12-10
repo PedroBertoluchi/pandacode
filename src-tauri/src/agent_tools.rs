@@ -145,7 +145,7 @@ pub(crate) fn spec(name: &str, description: &str, properties: Value, required: &
         "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
 
-fn preview_catalog() -> Vec<Value> {
+pub(crate) fn preview_catalog() -> Vec<Value> {
     vec![
         spec("run_project", "Run this task's pandacode-run.sh in a managed PandaCode terminal and open its declared preview when ready. Reuses an already-running Run terminal. Requires this task to be visible and authorization to execute the script. Read/review the script before running it. Returns launch status, not test success; inspect the app separately.", json!({}), &[]),
         spec("preview_file", "Open an HTML or SVG file from this task's checkout in PandaCode's browser. Use for static visual output after edits. Path must be relative to the checkout; requires this task to be visible. Opening a preview does not establish that tests passed.", json!({"path":{"type":"string","maxLength":4096}}), &["path"]),
@@ -885,7 +885,11 @@ fn mutate_task(
             Ok(json!({"renamed":true}))
         }
         "pandacode_archive_task" => {
-            store.update(id, None, args["archived"].as_bool(), None, None)?;
+            let archived = args["archived"].as_bool();
+            store.update(id, None, archived, None, None)?;
+            if archived == Some(true) {
+                crate::providers::discard_warm_agent(id);
+            }
             Ok(json!({"updated":true}))
         }
         "pandacode_set_task_stage" => {
@@ -2162,6 +2166,23 @@ for await (const line of createInterface({input: process.stdin})) {
             &stopped
         )
         .is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_archive_discards_the_warm_spare() {
+        let (state, current) = fixture();
+        crate::providers::test_archive_discards_warm_spare(&current.id, || {
+            mutate_task(
+                &state,
+                &current.project_id,
+                &current.id,
+                "pandacode_archive_task",
+                &json!({"archived":true}),
+                &AtomicBool::new(false),
+            ).unwrap();
+            assert!(state.store.lock().unwrap().session(&current.id).unwrap().archived);
+        }).await;
     }
 
     #[test]

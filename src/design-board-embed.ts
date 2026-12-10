@@ -14,8 +14,8 @@ import { isBoardGone } from './design-errors.ts';
 /** The theme helpers moved to design-board-theme.ts; re-exported so existing importers keep one entry point. */
 export { applyPreviewColorScheme, backgroundTheme, colorLuminance, computedBoardTheme, explicitAuthoredTheme, inferBoardTheme, resolveBoardTheme, rewritePrefersColorSchemeCss, syncBoardFrameTheme } from './design-board-theme.ts';
 
-export const BOARD_NAME = /^[A-Za-z0-9._-]{1,64}\.html$/;
-export const OPEN_BOARD_EVENT = 'pandacode-open-design-board';
+import { BOARD_NAME, galleryCheckoutReaders, normalizeBoardName, OPEN_BOARD_EVENT, OWNER_ATTRIBUTES, sameBoardName } from './design-board-owner.ts';
+export { BOARD_NAME, galleryCheckoutReaders, normalizeBoardName, OPEN_BOARD_EVENT, OWNER_ATTRIBUTES, sameBoardName } from './design-board-owner.ts';
 /** Live sandboxed miniatures kept at once; past this, cards scrolled out of view drop back to their skeleton. */
 export const MAX_LIVE_BOARDS = 6;
 /** A card shows its new frame on the frame's load, or after this long if load never fires. */
@@ -39,21 +39,6 @@ export type BoardEmbedParse = { ok: true; spec: BoardEmbedSpec } | { ok: false; 
  *  landing on its canvas from a deliberate click. */
 export type OpenBoardDetail = { name: string; theme?: BoardTheme; checkoutId?: string; sourceRect?: DOMRect; trigger?: HTMLElement | null; mode?: 'full' | 'tab'; projectId?: string; sessionId?: string | null; point?: { x: number; y: number } };
 
-const WINDOWS_RESERVED_DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
-
-/** `home`, `home.html` or `.pandacode/design/home.html` → `home.html`; anything else (paths,
- * traversal, hidden, reserved Windows device or over-long names) → null. Mirrors the native `artboard_name` rules. */
-export function normalizeBoardName(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  let name = raw.trim().replace(/^\.pandacode\/design\//, '');
-  if (!name.endsWith('.html')) name += '.html';
-  const stem = name.slice(0, -5);
-  if (!BOARD_NAME.test(name) || stem.startsWith('.') || stem.endsWith('.') || stem.includes('..')) return null;
-  const firstSegment = stem.split('.', 1)[0];
-  if (WINDOWS_RESERVED_DEVICE.test(firstSegment)) return null;
-  return name;
-}
-
 /** The item named `wanted`: an exact match first, else the one whose name matches ignoring case (`Home.html` finds
  *  `home.html`), for legacy placement keys and other lookups that accept aliases. Undefined when neither matches. */
 export function findByBoardName<T>(items: Iterable<T>, wanted: string | null | undefined, nameOf: (item: T) => string): T | undefined {
@@ -68,8 +53,6 @@ export function boardPlacement<P>(boards: Readonly<Record<string, P>> | null | u
   if (Object.prototype.hasOwnProperty.call(boards, name)) return boards[name];
   return findByBoardName(Object.entries(boards), name, ([key]) => key)?.[1];
 }
-/** True when `a` and `b` name the same board (case-insensitively, as `findByBoardName` falls back to). */
-export const sameBoardName = (a: string | null | undefined, b: string | null | undefined): boolean => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
 const text = (value: unknown, max: number): string | undefined =>
   typeof value === 'string' ? stripHiddenText(value).trim().slice(0, max) || undefined : undefined;
@@ -134,10 +117,6 @@ export const MAX_CACHED_SHARED = 16;
 export const LIVE_CEILING = 32;
 /** A card that was built but never reached a document (its view threw or was replaced) is freed after this long. */
 const ORPHAN_GRACE_MS = 1000;
-/** Owner tags a transcript container carries (`data-design-project-id`, `data-design-session-id`, `data-design-checkout`). */
-export const OWNER_ATTRIBUTES = { project: 'data-design-project-id', session: 'data-design-session-id', checkout: 'data-design-checkout' } as const;
-/** Registered by the desktop transcript owner. A gallery can await its checkout token before reading an image. */
-export const galleryCheckoutReaders = new WeakMap<Element, () => Promise<string | undefined>>();
 const NO_OWNER = 'Open this thread to preview its board.';
 
 let host: BoardEmbedHost | undefined;

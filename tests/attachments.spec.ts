@@ -63,7 +63,7 @@ test('a paste that carries no files reads the clipboard image natively', async (
 });
 
 test('pasting text never reads the clipboard, and an empty clipboard read leaves the paste alone', async ({ page }) => {
-  await probe(page, `if (command === 'read_clipboard_image') throw new Error('clipboard read refused');`);
+  await probe(page, `if (command === 'read_clipboard_image') return null;`);
   await prompt(page).focus();
   const prevented = await pasteWithoutFiles(page, ['text/plain']);
   expect(prevented).toBe(false);
@@ -71,12 +71,22 @@ test('pasting text never reads the clipboard, and an empty clipboard read leaves
   await expect(chips(page)).toHaveCount(0);
   await expect(prompt(page)).toBeFocused();
   expect(await calls(page, 'read_clipboard_image')).toHaveLength(0);
-  // An unreadable or imageless clipboard: the paste is cancelled but nothing attaches.
+  // An unreadable or imageless clipboard returns null: the paste is cancelled and nothing attaches.
   const second = await pasteWithoutFiles(page);
   expect(second).toBe(true);
   await expect(chips(page)).toHaveCount(0);
   expect(await calls(page, 'read_clipboard_image')).toHaveLength(1);
-  await expect(page.locator('#toast')).not.toContainText('clipboard');
+  await expect(page.locator('#toast')).toBeHidden();
+});
+
+test('a clipboard image validation error surfaces to the user instead of failing silently', async ({ page }) => {
+  await probe(page, `if (command === 'read_clipboard_image') throw new Error('Each image must be 24 MB or smaller.');`);
+  await prompt(page).focus();
+  const prevented = await pasteWithoutFiles(page);
+  expect(prevented).toBe(true);
+  await expect(chips(page)).toHaveCount(0);
+  expect(await calls(page, 'read_clipboard_image')).toHaveLength(1);
+  await expect(page.locator('#toast')).toContainText('Each image must be 24 MB or smaller.');
 });
 
 test('the attach menu offers files, a folder, project files and a sketch, and attaches picker results as chips', async ({ page }) => {
@@ -398,4 +408,221 @@ test('a restored image whose capture was pruned stays as a File missing chip tha
   const sent = await calls(page, 'send_message');
   expect(sent.at(-1)?.args.text ?? sent.at(-1)?.args.prompt ?? '').not.toContain('Attached image');
   expect(sent.at(-1)?.args.imageIds ?? []).toEqual([]);
+});
+
+test('Enter during a mixed paste sends the inserted file name with the message, once', async ({ page }) => {
+  await probe(page, `if (command === 'import_prompt_image') await new Promise(resolve => { window.__releaseImport = resolve; });`);
+  await prompt(page).fill('Review these.');
+  await page.evaluate(base64 => {
+    const data = new DataTransfer();
+    data.items.add(new File([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], 'shot.png', { type: 'image/png' }));
+    data.items.add(new File(['%PDF\0binary'], 'report.pdf', { type: 'application/pdf' }));
+    document.querySelector('#prompt')!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, PNG);
+  await expect.poll(() => page.evaluate(() => typeof (window as any).__releaseImport)).toBe('function');
+  await prompt(page).focus();
+  await page.keyboard.press('Enter');
+  await page.evaluate(() => (window as any).__releaseImport());
+  await expect.poll(() => calls(page, 'send_message')).toHaveLength(1);
+  const sent = (await calls(page, 'send_message'))[0].args;
+  expect(sent.text).toMatch(/^Review these\. report\.pdf \(pasted file, content not attached\)\n/);
+  expect(sent.imageIds).toHaveLength(1);
+  await expect(prompt(page)).toHaveValue('');
+});
+
+const HELD_IMPORT = `if (command === 'import_prompt_image' && window.__holdImport !== false) await new Promise(resolve => { window.__releaseImport = resolve; });`;
+/** Pastes the given files at once; images hold in import_prompt_image until `releaseImport`. */
+async function pasteFiles(page: Page, files: { name: string; type: string; text?: string }[]): Promise<void> {
+  await page.evaluate(([base64, files]) => {
+    const data = new DataTransfer();
+    for (const file of files) data.items.add(new File([file.text ?? Uint8Array.from(atob(base64), c => c.charCodeAt(0))], file.name, { type: file.type }));
+    document.querySelector('#prompt')!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, [PNG, files] as const);
+}
+const MIXED = [{ name: 'shot.png', type: 'image/png' }, { name: 'report.pdf', type: 'application/pdf', text: '%PDF\0binary' }];
+const NAME = 'report.pdf (pasted file, content not attached)';
+async function enterThenRelease(page: Page, between?: () => Promise<void>): Promise<void> {
+  await expect.poll(() => page.evaluate(() => typeof (window as any).__releaseImport)).toBe('function');
+  await page.locator('#prompt').focus();
+  await page.keyboard.press('Enter');
+  await between?.();
+  await page.evaluate(() => (window as any).__releaseImport());
+}
+const count = (text: string, part: string) => text.split(part).length - 1;
+
+test('a slash command sent during a mixed paste runs bare and the file name goes back to the composer', async ({ page }) => {
+  await probe(page, HELD_IMPORT);
+  await prompt(page).fill('/export ');
+  await pasteFiles(page, MIXED);
+  await enterThenRelease(page);
+  await expect.poll(() => calls(page, 'resolve_slash_command')).toHaveLength(1);
+  expect((await calls(page, 'resolve_slash_command'))[0].args.text).toBe('/export');
+  await expect.poll(() => page.locator('#prompt').inputValue()).toContain(NAME);
+  expect(count(await page.locator('#prompt').inputValue(), NAME)).toBe(1);
+  expect(await calls(page, 'send_message')).toHaveLength(0);
+});
+
+test('a draft edited while a mixed paste settles is not sent and keeps the file name once', async ({ page }) => {
+  await probe(page, HELD_IMPORT);
+  await prompt(page).fill('Review these.');
+  await pasteFiles(page, MIXED);
+  await enterThenRelease(page, () => page.keyboard.type(' More.'));
+  await expect.poll(() => prompt(page).inputValue()).toContain(NAME);
+  const value = await prompt(page).inputValue();
+  expect(value).toContain('Review these. More.');
+  expect(count(value, NAME)).toBe(1);
+  expect(await calls(page, 'send_message')).toHaveLength(0);
+});
+
+test('Enter during a mixed paste while the agent runs queues the file name once', async ({ page }) => {
+  await probe(page, `if (!window.__madeRunning) { window.__madeRunning = true; session('session-1').status = 'running'; }\n${HELD_IMPORT}`);
+  await expect(page.getByRole('button', { name: 'Stop task', exact: true })).toBeVisible();
+  await prompt(page).fill('Review these.');
+  await pasteFiles(page, MIXED);
+  await enterThenRelease(page);
+  await expect.poll(() => calls(page, 'queue_add')).toHaveLength(1);
+  const queued = (await calls(page, 'queue_add'))[0].args.text;
+  expect(queued).toContain('Review these.');
+  expect(count(queued, NAME)).toBe(1);
+  expect(await calls(page, 'send_message')).toHaveLength(0);
+});
+
+test('a duplicate refusal during Enter is reported and the message still sends', async ({ page }) => {
+  await probe(page, HELD_IMPORT);
+  await page.evaluate(() => { (window as any).__holdImport = false; });
+  await pasteFiles(page, [{ name: 'first.png', type: 'image/png' }, { name: 'notes.md', type: 'text/markdown', text: '# Notes' }]);
+  await expect(chips(page)).toHaveCount(2);
+  await page.evaluate(() => { (window as any).__holdImport = true; });
+  await prompt(page).fill('Review these.');
+  await pasteFiles(page, [{ name: 'shot.png', type: 'image/png' }, { name: 'notes.md', type: 'text/markdown', text: '# Notes' }]);
+  await enterThenRelease(page);
+  await expect(page.locator('#toast')).toContainText('notes.md is already attached.');
+  await expect.poll(() => calls(page, 'send_message')).toHaveLength(1);
+  await expect(page.locator('#toast')).not.toContainText('Message not sent');
+});
+
+test('an image past the cap during Enter holds the send, keeps the draft and says it was not sent', async ({ page }) => {
+  await probe(page, HELD_IMPORT);
+  await page.evaluate(() => { (window as any).__holdImport = false; });
+  for (let index = 0; index < 4; index++) await pasteImage(page, `shot-${index}.png`);
+  await expect(chips(page)).toHaveCount(4);
+  await page.evaluate(() => { (window as any).__holdImport = true; });
+  await prompt(page).fill('Look.');
+  await pasteFiles(page, [{ name: 'extra.png', type: 'image/png' }]);
+  await enterThenRelease(page);
+  await expect(page.locator('#toast')).toContainText('Attach up to 4 images per message, including browser screenshots. Message not sent.');
+  await expect(prompt(page)).toHaveValue('Look.');
+  expect(await calls(page, 'send_message')).toHaveLength(0);
+});
+
+/** Counts every error toast raised with `Message not sent.` (report logs each one). */
+function heldReports(page: Page): () => number {
+  let seen = 0;
+  page.on('console', message => { if (message.type() === 'error' && message.text().includes('Message not sent.')) seen++; });
+  return () => seen;
+}
+
+test('a held mixed paste leaves Message not sent as the last toast, not the inserted-name notice', async ({ page }) => {
+  await probe(page, HELD_IMPORT);
+  await page.evaluate(() => { (window as any).__holdImport = false; });
+  for (let index = 0; index < 4; index++) await pasteImage(page, `shot-${index}.png`);
+  await expect(chips(page)).toHaveCount(4);
+  await page.evaluate(() => { (window as any).__holdImport = true; });
+  await prompt(page).fill('Look.');
+  await pasteFiles(page, [{ name: 'extra.png', type: 'image/png' }, MIXED[1]]);
+  await enterThenRelease(page);
+  await expect.poll(() => prompt(page).inputValue()).toContain(NAME);
+  await expect(page.locator('#toast')).toContainText('Attach up to 4 images per message, including browser screenshots. Message not sent.');
+  await expect(page.locator('#toast')).not.toContainText('Inserted');
+  expect(count(await prompt(page).inputValue(), NAME)).toBe(1);
+  expect(await calls(page, 'send_message')).toHaveLength(0);
+});
+
+test('a dropped path that settles after Cmd/Ctrl+Enter steers with the message, once', async ({ page }) => {
+  await probe(page, `if (!window.__madeRunning) { window.__madeRunning = true; session('session-1').status = 'running'; }
+    if (command === 'describe_folder') await new Promise(resolve => { window.__releaseImport = resolve; });`);
+  await expect(page.getByRole('button', { name: 'Stop task', exact: true })).toBeVisible();
+  await prompt(page).fill('Look at');
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('pandacode-preview-drop', { detail: ['/Users/you/Downloads/build.zip'] })));
+  await expect.poll(() => page.evaluate(() => typeof (window as any).__releaseImport)).toBe('function');
+  await prompt(page).focus();
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await page.evaluate(() => (window as any).__releaseImport());
+  await expect.poll(() => calls(page, 'steer_task')).toHaveLength(1);
+  const steered = (await calls(page, 'steer_task'))[0].args.text;
+  expect(steered).toBe('Look at /Users/you/Downloads/build.zip');
+  await expect(prompt(page)).toHaveValue('');
+});
+
+test('a thread switch while a mixed paste settles keeps the file name once in the first thread’s draft', async ({ page }) => {
+  await probe(page, HELD_IMPORT);
+  await prompt(page).fill('Review these.');
+  await pasteFiles(page, MIXED);
+  await enterThenRelease(page, async () => {
+    await page.locator('.task-item[data-id="session-2"]').click();
+    await expect(page.locator('.task-item.selected')).toHaveAttribute('data-id', 'session-2');
+  });
+  await expect.poll(() => storedDraft(page, 'pandacode.draft:session-1')).toContain('report.pdf (pasted file');
+  await expect(prompt(page)).not.toHaveValue(/report\.pdf/);
+  await page.locator('.task-item[data-id="session-1"]').click();
+  await expect(prompt(page)).toHaveValue(/Review these\./);
+  expect(count(await prompt(page).inputValue(), NAME)).toBe(1);
+  expect(await calls(page, 'send_message')).toHaveLength(0);
+});
+
+test('a file dropped after Enter waits for the next draft instead of riding with the held send', async ({ page }) => {
+  await probe(page, HELD_IMPORT);
+  await prompt(page).fill('Review these.');
+  await pasteFiles(page, [MIXED[0]]);
+  await enterThenRelease(page, async () => {
+    await dropFile(page, 'firmware.bin');
+    await expect.poll(() => page.evaluate(() => (window as any).__attachCalls.filter((entry: any) => entry.command === 'dragged_file_paths').length)).toBe(1);
+  });
+  await expect.poll(() => calls(page, 'send_message')).toHaveLength(1);
+  expect((await calls(page, 'send_message'))[0].args.text).not.toContain('firmware.bin');
+  await expect(prompt(page)).toHaveValue(/^firmware\.bin \(dropped file; /);
+});
+
+test('a file name inserted with the caret mid-draft goes after the text, never inside it', async ({ page }) => {
+  await probe(page, HELD_IMPORT);
+  await prompt(page).fill('Review these.');
+  await page.locator('#prompt').evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(6, 6));
+  await pasteFiles(page, MIXED);
+  await expect.poll(() => page.evaluate(() => typeof (window as any).__releaseImport)).toBe('function');
+  await page.locator('#prompt').evaluate((field: HTMLTextAreaElement) => { field.focus(); field.setSelectionRange(6, 6); });
+  await page.keyboard.press('Enter');
+  await page.evaluate(() => (window as any).__releaseImport());
+  await expect.poll(() => calls(page, 'send_message')).toHaveLength(1);
+  expect((await calls(page, 'send_message'))[0].args.text).toMatch(/^Review these\. report\.pdf \(pasted file, content not attached\)\n/);
+});
+
+test('an import that failed before Enter while its batch still runs says Message not sent on every Enter', async ({ page }) => {
+  await probe(page, `if (command === 'import_prompt_image') { if (args.name === 'bad.png') throw new Error('Could not decode bad.png'); await new Promise(resolve => { window.__releaseImport = resolve; }); }`);
+  const held = heldReports(page);
+  await prompt(page).fill('Look.');
+  await pasteFiles(page, [{ name: 'bad.png', type: 'image/png' }, { name: 'good.png', type: 'image/png' }]);
+  await expect.poll(() => page.evaluate(() => typeof (window as any).__releaseImport)).toBe('function');
+  await expect(page.locator('#toast')).toContainText('Could not decode bad.png');
+  await page.locator('#prompt').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#toast')).toContainText('Could not decode bad.png. Message not sent.');
+  await expect.poll(held).toBe(1);
+  await page.keyboard.press('Enter');
+  await expect.poll(held).toBe(2);
+  await page.evaluate(() => (window as any).__releaseImport());
+  await expect(chips(page)).toHaveCount(1);
+  await expect(page.locator('#toast')).toContainText('Message not sent.');
+  await expect(prompt(page)).toHaveValue('Look.');
+  expect(await calls(page, 'send_message')).toHaveLength(0);
+});
+
+test('a native clipboard image error during Enter holds the send and says it was not sent', async ({ page }) => {
+  await probe(page, `if (command === 'read_clipboard_image') { await new Promise(resolve => { window.__releaseImport = resolve; }); throw new Error('Each image must be 24 MB or smaller.'); }`);
+  await prompt(page).fill('Look.');
+  await prompt(page).focus();
+  expect(await pasteWithoutFiles(page)).toBe(true);
+  await enterThenRelease(page);
+  await expect(page.locator('#toast')).toContainText('Each image must be 24 MB or smaller. Message not sent.');
+  await expect(prompt(page)).toHaveValue('Look.');
+  expect(await calls(page, 'send_message')).toHaveLength(0);
 });

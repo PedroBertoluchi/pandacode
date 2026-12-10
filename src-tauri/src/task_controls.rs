@@ -253,8 +253,12 @@ pub(super) async fn set_task_preference(
     if state.store.lock().map_err(|e| e.to_string())?.session(&session_id)?.provider == "claude" {
         // Claude reads fast mode at launch, so the choice applies from the next turn.
         let delta = json!({"serviceTier": claude_tier(request)?});
-        let store = state.store.lock().map_err(|e| e.to_string())?;
-        return save_preference(&store, &session_id, &delta);
+        let session = {
+            let store = state.store.lock().map_err(|e| e.to_string())?;
+            save_preference(&store, &session_id, &delta)?
+        };
+        crate::providers::discard_warm_agent(&session_id);
+        return Ok(session);
     }
     let running = state
         .agents
@@ -935,6 +939,8 @@ fn console_task(state: &AppState, session_id: &str) -> Result<(TaskLease, Sessio
     let paths = db.workspace_paths(&task.project_id, Some(session_id))?;
     drop(db);
     let cwd = Store::resolve_workspace_paths(paths)?;
+    // The lease already owns this conversation. Retire its spare before the console can resume it.
+    crate::providers::discard_warm_agent(session_id);
     Ok((lease, task, cwd))
 }
 
@@ -1055,6 +1061,21 @@ mod command_tests {
         let session = store.session(&worker).unwrap();
         let error = verify_console_task(&store, &session).err().unwrap();
         assert!(error.contains("managed by its architect"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn taking_console_ownership_discards_the_warm_spare_and_pending_prewarm() {
+        let state = state();
+        let task = {
+            let store = state.store.lock().unwrap();
+            let project = store.add_project(&std::env::temp_dir()).unwrap();
+            store.create_session(&project.id, "claude", "default", "ask").unwrap()
+        };
+        crate::providers::test_archive_discards_warm_spare(&task.id, || {
+            let (_lease, leased, _) = console_task(&state, &task.id).unwrap();
+            assert_eq!(leased.id, task.id);
+        }).await;
     }
 
     #[tokio::test]

@@ -15,6 +15,21 @@ const TITLE_SERVER: &str = "pandacode_title";
 /// Versions this loopback server speaks. `2026-07-28` is the revision ZCode
 /// probes for; the older two are what the other harnesses negotiate.
 const MCP_VERSIONS: &[&str] = &["2026-07-28", "2025-06-18", "2025-03-26"];
+/// Claude Code keeps MCP tools behind ToolSearch, so a deferred title tool costs one more
+/// request (resending the whole context) on nearly every titled turn. Its small schema is
+/// always loaded instead (`anthropic/alwaysLoad`; other clients ignore `_meta`).
+const ALWAYS_LOADED: &[&str] = &[crate::session_titles::TOOL];
+
+/// One `tools/list` entry: name, description and input schema from the run's catalog, and
+/// the always-load hint for the tools in [`ALWAYS_LOADED`].
+fn listed_tool(spec: &Value) -> Value {
+    let (name, description, schema) = (&spec["name"], &spec["description"], &spec["inputSchema"]);
+    if name.as_str().is_some_and(|name| ALWAYS_LOADED.contains(&name)) {
+        json!({"name":name,"description":description,"inputSchema":schema,"_meta":{"anthropic/alwaysLoad":true}})
+    } else {
+        json!({"name":name,"description":description,"inputSchema":schema})
+    }
+}
 
 /// Providers that load third-party/project MCP configs dynamically get a per-run
 /// unguessable server name so a user/project MCP server named `pandacode_architect`
@@ -41,8 +56,12 @@ pub(super) fn uses_ephemeral_server_name(provider: &str) -> bool {
 }
 
 fn server_name_for(provider: &str) -> String {
-    if uses_ephemeral_server_name(provider) {
-        let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    if provider == "antigravity" {
+        // agy declares each tool as `mcp_<server>_<tool>` and drops any name over 64
+        // characters, so this 22-character name leaves room for 37-character tool names.
+        format!("pandacode_{}", &suffix[..12])
+    } else if uses_ephemeral_server_name(provider) {
         format!("{SERVER_NAME}_{}", &suffix[..16])
     } else {
         SERVER_NAME.to_owned()
@@ -803,15 +822,15 @@ impl Context {
             // `resultType` outright, and legacy SDKs ignore the extra keys.
             // `ttlMs: 0` means immediately stale, so a client must not replay a
             // host-tool call from cache. Each tool is name, description and
-            // input schema from this run's catalog — nothing else.
+            // input schema from this run's catalog (see `listed_tool`).
             "tools/list" => {
                 let catalog: Vec<Value> = self.host.tools.iter().filter(|spec| listed(&spec["name"])).map(|spec| {
-                    let mut schema = spec["inputSchema"].clone();
+                    let mut tool = listed_tool(spec);
                     if spec["name"] == "pandacode_colab_run_python" {
-                        schema["properties"]["timeoutSeconds"] =
+                        tool["inputSchema"]["properties"]["timeoutSeconds"] =
                             crate::cloud::colab_tools::http_python_timeout_schema(self.client_tool_budget());
                     }
-                    json!({"name":spec["name"],"description":spec["description"],"inputSchema":schema})
+                    tool
                 }).collect();
                 let tools = if self.portable {
                     let (tools, names) = schema::portable_tools(&catalog);
@@ -1338,6 +1357,24 @@ mod tests {
         assert_eq!(refused["error"]["code"], -32602, "the title entry must not reach other tools");
         let (status, _) = raw(&server, header("/mcp/title", "wrong", body.len()), body).await;
         assert_eq!(status, 401);
+    }
+    #[tokio::test]
+    async fn only_the_title_tool_is_listed_as_always_loaded() {
+        let tool = |name: &str| json!({"type":"function","name":name,"description":"d","inputSchema":{"type":"object"}});
+        let catalog = ToolHost {
+            tools: vec![tool(crate::session_titles::TOOL), tool(crate::turn_changes::TRACK_TOOL), tool("pandacode_delegate")],
+            approval_tools: HashSet::new(),
+            handler: Arc::new(|_, _| Box::pin(async { Ok(json!({})) })),
+        };
+        let server = Server::start_for_run(catalog, "task".into(), Arc::new(|_| {}), "ask").await.unwrap().unwrap();
+        let (_, list) = request(&server, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}), "").await;
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools[0]["_meta"], json!({"anthropic/alwaysLoad":true}));
+        assert_eq!(tools[0].as_object().unwrap().len(), 4);
+        for deferred in &tools[1..] {
+            assert_eq!(deferred.as_object().unwrap().len(), 3, "{deferred}");
+            assert!(deferred.get("type").is_none() && deferred.get("_meta").is_none());
+        }
     }
     #[tokio::test]
     async fn title_metadata_is_optional_and_does_not_emit_transcript_activity() {
@@ -2720,8 +2757,10 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_ne!(first.server_name(), SERVER_NAME, "{provider}");
-            assert!(first.server_name().starts_with("pandacode_architect_"), "{provider}");
-            assert_eq!(first.server_name().len(), "pandacode_architect_".len() + 16);
+            let prefix = if provider == "antigravity" { "pandacode_" } else { "pandacode_architect_" };
+            let suffix = first.server_name().strip_prefix(prefix).unwrap_or_else(|| panic!("{provider}"));
+            assert_eq!(suffix.len(), if provider == "antigravity" { 12 } else { 16 }, "{provider}");
+            assert!(suffix.bytes().all(|b| b.is_ascii_hexdigit()), "{provider}");
             assert_ne!(first.server_name(), second.server_name(), "{provider} must mint fresh name per run");
             assert_eq!(first.kimi_config()["name"], first.server_name());
             assert_eq!(first.zcode_config()["name"], first.server_name());
@@ -2735,6 +2774,51 @@ mod tests {
                 .unwrap();
             assert_eq!(server.server_name(), SERVER_NAME, "{provider}");
             assert_eq!(server.kimi_config()["name"], SERVER_NAME);
+        }
+    }
+
+    /// agy declares each MCP tool to Gemini as `mcp_<server>_<tool>` and saves any name
+    /// that breaks `^[a-zA-Z0-9_-]{1,64}$` with `"parameters": null`, out of the model's
+    /// reach. Every catalog an Antigravity run can get must list names that fit.
+    #[tokio::test]
+    async fn every_tool_antigravity_lists_fits_its_64_character_declaration_name() {
+        let mut tools = crate::base_tool_catalog_with_design(crate::design::DesignTools::Full);
+        for catalog in [
+            crate::architect::coordination::architect_tool_catalog(),
+            crate::architect::coordination::worker_tool_catalog(),
+            crate::agent_tools::preview_catalog(),
+            crate::agent_tools::jev_catalog(),
+            crate::agent_tools::jev_assist_catalog(),
+            crate::bots::tools::catalog(),
+            crate::cloud::colab_tools::catalog(),
+            crate::cloud::deploy::catalog(),
+            crate::simulator::tools::catalog(),
+            crate::vm::tools::catalog(),
+            crate::remote::orchestrate::catalog().to_vec(),
+        ] {
+            tools.extend(catalog);
+        }
+        for name in [crate::session_titles::TOOL, crate::turn_changes::TRACK_TOOL] {
+            tools.push(json!({"type":"function","name":name,"description":"d","inputSchema":{"type":"object","properties":{}}}));
+        }
+        let mut seen = HashSet::new();
+        tools.retain(|tool| seen.insert(tool["name"].as_str().unwrap().to_owned()));
+        assert!(tools.len() > 100, "{} tools", tools.len());
+        let host = ToolHost { tools, approval_tools: HashSet::new(), handler: Arc::new(|_, args| Box::pin(async move { Ok(args) })) };
+        let server = Server::start_for_provider_portable("antigravity", host, "s".into(), Arc::new(|_| {}), "plan", true)
+            .await
+            .unwrap()
+            .unwrap();
+        let (_, list) = request(&server, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}), "").await;
+        let listed = list["result"]["tools"].as_array().unwrap();
+        assert_eq!(listed.len(), seen.len());
+        for tool in listed {
+            let declared = format!("mcp_{}_{}", server.server_name(), tool["name"].as_str().unwrap());
+            assert!(
+                declared.len() <= 64 && declared.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+                "agy drops {declared} ({} characters)",
+                declared.len()
+            );
         }
     }
 

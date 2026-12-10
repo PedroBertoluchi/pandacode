@@ -102,6 +102,13 @@ pub(crate) struct LocalModelsState {
     reserved_download_bytes: Mutex<u64>,
     mlx: mlx_runtime::Runtime,
     mlx_inventory: Arc<catalog::MlxInventory>,
+    mlx_inventory_initialized: Arc<AtomicBool>,
+    mlx_inventory_init: tokio::sync::Mutex<()>,
+    /// Holds a finished initial scan (its `changed` result) until it is published.
+    mlx_inventory_sync_init: Arc<Mutex<Option<bool>>>,
+    /// Set when the initial scan published a changed catalog that no `"inventory"` event has
+    /// announced yet (e.g. a sync caller published a cancelled async scan's result).
+    mlx_inventory_change_pending: AtomicBool,
     monitor: monitor_window::Monitor,
     monitor_hardware: monitor_window::HardwareCache,
     telemetry: Mutex<InferenceRuns>,
@@ -386,7 +393,8 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) fn start_mlx_inventory(app: AppHandle, state: Arc<LocalModelsState>) {
     if hardware::mlx_supported() {
         tauri::async_runtime::spawn(async move {
-            if state.refresh_mlx_inventory().await {
+            state.ensure_mlx_inventory_initialized().await;
+            if state.take_mlx_inventory_change() {
                 changed(&app, "inventory");
             }
         });
