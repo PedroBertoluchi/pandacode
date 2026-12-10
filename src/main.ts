@@ -1451,9 +1451,10 @@ const { loadVoiceDictation, voiceDictation } = createLazyVoiceDictation({
 function insertAttachmentFallback(text: string): boolean {
   const prompt = promptField();
   if (!prompt || prompt.disabled || prompt.dataset.sessionId !== state.sessionId) return false;
-  // Names go after the draft, never at the caret, so they cannot split a sentence the user is writing.
-  const before = prompt.value, end = before.length;
-  prompt.setRangeText((before && !/\s$/.test(before) ? (text.includes('\n') ? '\n' : ' ') : '') + text, end, end, 'end');
+  // Names go after the draft, never at the caret, so they cannot split a sentence the user is writing; the caret and
+  // selection stay where the user left them (a caret at the end moves past the names).
+  const before = prompt.value, end = before.length, atEnd = prompt.selectionStart === end && prompt.selectionEnd === end;
+  prompt.setRangeText((before && !/\s$/.test(before) ? (text.includes('\n') ? '\n' : ' ') : '') + text, end, end, atEnd ? 'end' : 'preserve');
   prompt.dispatchEvent(new Event('input', { bubbles: true }));
   prompt.focus();
   return true;
@@ -5695,7 +5696,7 @@ function dialogEl(): HTMLDialogElement { return document.querySelector<HTMLDialo
 const caretOwnedElsewhere = (): boolean => Boolean(document.querySelector('#prompt[data-native-input], dialog[open], .floating-menu:not(.agent-updates-popup)')) || popoverOpen();
 // The streaming / costly-paint flat look cross-fades at its edges only (src/flat-look-fade.ts).
 installFlatLookFade();
-// Away park (src/caret-park.ts): a visible prompt keeps focus and its visible caret; only a hidden document blurs and parks it while still routing keys, paste and input back.
+// Caret park (src/caret-park.ts): a hidden document, or a focused empty prompt left idle for IDLE_PARK_MS (2 s), blurs and parks the prompt while still routing keys, paste and input back.
 const caretPark = installCaretPark({
   prompt: promptField,
   ownedElsewhere: caretOwnedElsewhere,
@@ -7382,7 +7383,9 @@ async function submitRunningDraft(mode: 'command' | 'queue' | 'steer'): Promise<
     if (remoteOffline(s)) { renderComposer(); return; }
     const submitted = mode === 'steer' ? steerDraft(s, text, promptItems) : enqueueDraft(s, text, promptItems);
     // Queue/steer consume their captured draft before their first await. Later fallbacks can now land in the next draft.
-    finishDraftWait(waiting);
+    // `/wake` clears the composer only after it loads, so its names wait for the `finally` (as the local slash commands
+    // above do) and land in the cleared composer.
+    if (!isWake(text)) finishDraftWait(waiting);
     await submitted;
   } finally { finishDraftWait(waiting); }
 }
