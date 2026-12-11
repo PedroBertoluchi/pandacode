@@ -22,6 +22,7 @@ mod goals;
 mod host_inputs;
 pub(crate) mod host_tools;
 mod mcp_host;
+mod parked;
 mod schema;
 pub(crate) mod warm;
 mod streamed_path;
@@ -49,6 +50,8 @@ pub(crate) mod acp;
 pub(crate) mod acp_catalog;
 #[cfg(test)]
 mod claude_stream_tests;
+#[cfg(test)]
+mod parked_tests;
 #[cfg(test)]
 mod install_consent_tests;
 mod pool;
@@ -4672,6 +4675,11 @@ pub fn shutdown_all() {
     }
 }
 
+/// An updated CLI must not answer the next turn from the process it left parked.
+pub fn retire_parked_agents() {
+    parked::retire_all();
+}
+
 pub(crate) struct ProcessGroup(Option<u32>);
 impl ProcessGroup {
     pub(crate) fn register(pid: Option<u32>) -> Self {
@@ -4994,6 +5002,7 @@ fn linger_agent(
 /// concurrent caller. The shutdown is sent before the first await, so a caller dropped mid-wait
 /// (a Stop) still leaves the agent closing and reaping in its own task.
 pub(crate) async fn end_lingering(session_id: &str) {
+    parked::end(session_id).await;
     lingering_ended(signal_lingering(session_id)).await;
 }
 
@@ -5051,6 +5060,7 @@ async fn antigravity_spawn_gate() {
 /// is removed: on Windows a process's working directory cannot be deleted.
 pub(crate) async fn end_lingering_in(folder: &Path) {
     let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
+    parked::end_in(&folder).await;
     let tasks: Vec<String> = lingering()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -5453,7 +5463,7 @@ fn configure_command_with_agents(
             if config.mode == "full" {
                 command.arg("--allow-dangerously-skip-permissions");
             }
-            // These wait on a live session; PandaCode's process ends with the turn.
+            // These wait on a live session; PandaCode may close the process after any turn.
             let mut bound = format!("{CLAUDE_SESSION_BOUND_TOOLS},{CLAUDE_UNSURFACED_TOOLS}");
             if is_worker_run(&config.session_id) {
                 bound.push_str(CLAUDE_WORKER_NO_SUBAGENTS);
@@ -5582,6 +5592,33 @@ async fn run_inner_reporting(
     run_inner_with(config, sink, input, host, announce, None).await
 }
 
+/// The task's parked Claude process, when it was started for exactly this launch.
+async fn adopt_parked(config: &RunConfig, host: Option<&ToolHost>) -> Result<Option<parked::Live>, String> {
+    if !parked::has(&config.session_id) {
+        return Ok(None);
+    }
+    if !parked::eligible(config) {
+        parked::retire(&config.session_id);
+        return Ok(None);
+    }
+    let probe = config.clone();
+    let tools = host.map(|host| host.tools.clone()).unwrap_or_default();
+    let held = crate::blocking(move || {
+        Ok(match warm::run_key_unprepared(&probe, &tools) {
+            Some(key) => parked::reserve(&probe.session_id, &key, probe.resume_id.as_deref()),
+            None => {
+                parked::retire(&probe.session_id);
+                None
+            }
+        })
+    })
+    .await?;
+    Ok(match held {
+        Some(held) => held.reclaim().await,
+        None => None,
+    })
+}
+
 async fn run_inner_with(
     mut config: RunConfig,
     sink: Sink,
@@ -5601,6 +5638,16 @@ async fn run_inner_with(
         crate::pandaos::ensure_prompting_launch(&config.provider, &config.mode)?;
     }
     validate_reasoning_effort(&config.provider, config.reasoning_effort.as_deref())?;
+    if let Some(live) = adopt_parked(&config, host.as_ref()).await? {
+        warm::discard_for_session(&config.session_id);
+        config.cwd = external_path(&config.cwd);
+        let images = attachments::load(&config.provider, &config.images).await?;
+        let connection = crate::connections::for_task(&config.session_id, &config.provider)
+            .and_then(|connection| crate::connections::launch(&connection).ok());
+        return run_launched_process(config, sink, input, ProcessLaunch::Live(Box::new(live)), images, host)
+            .await
+            .map_err(|error| connection.as_ref().map_or(error.clone(), |connection| connection.redact(&error)));
+    }
     // Switches, the installed-skill scan and OpenCode's agent files are read off the runtime.
     // Unrecoverable switches never refuse a launch: they deny or ask (`launch_disabled`).
     let (prepared, host, spare, disabled, opencode_agents) = crate::blocking(move || {
@@ -5884,6 +5931,7 @@ async fn run_process_with_tools(
 enum ProcessLaunch {
     Cold(Box<Command>),
     Warm(Box<warm::Spare>),
+    Live(Box<parked::Live>),
 }
 
 async fn run_launched_process(
@@ -5894,11 +5942,26 @@ async fn run_launched_process(
     image_blocks: Vec<Value>,
     host: Option<ToolHost>,
 ) -> Result<(), String> {
-    let (mut command, mut spare) = match launch {
-        ProcessLaunch::Cold(command) => (Some(*command), None),
-        ProcessLaunch::Warm(spare) => (None, Some(*spare)),
+    let (mut command, mut spare, mut live) = match launch {
+        ProcessLaunch::Cold(command) => (Some(*command), None, None),
+        ProcessLaunch::Warm(spare) => (None, Some(*spare), None),
+        ProcessLaunch::Live(live) => (None, None, Some(*live)),
     };
-    let primed = spare.is_some();
+    let primed = spare.is_some() || live.is_some();
+    let mut live_init = live.as_ref().map(|live| live.init.clone());
+    let mut init_reply = live_init.clone();
+    let park_tools: Option<(Vec<Value>, HashSet<String>)> = host.as_ref().map(|host| (host.tools.clone(), host.approval_tools.clone()));
+    let park_key: Option<String> = if let Some(live) = &live {
+        Some(live.key.clone())
+    } else if let Some(spare) = &spare {
+        Some(spare.key().to_owned())
+    } else if parked::eligible(&config) {
+        let probe = config.clone();
+        let tools = park_tools.as_ref().map(|(tools, _)| tools.clone()).unwrap_or_default();
+        crate::blocking(move || Ok(warm::run_key(&probe, &tools))).await?
+    } else {
+        None
+    };
     let raw_mcp_tool_names: Vec<String> = host
         .as_ref()
         .into_iter()
@@ -5908,8 +5971,11 @@ async fn run_launched_process(
         .map(str::to_owned)
         .collect();
     let (host, mcp) = match (config.provider.as_str(), host) {
-        ("claude", Some(host)) if spare.is_some() => {
-            let server = spare.as_mut().and_then(|spare| spare.server.take());
+        ("claude", Some(host)) if primed => {
+            let server = spare
+                .as_mut()
+                .and_then(|spare| spare.server.take())
+                .or_else(|| live.as_mut().and_then(|live| live.server.take()));
             if let Some(server) = &server {
                 server.rebind(host, config.session_id.clone(), sink.clone(), &config.mode)?;
             }
@@ -6031,7 +6097,13 @@ async fn run_launched_process(
     let mut agent_temp = None;
     // An adopted spare's `initialize` is already answered or on its way: the prompt is written
     // the moment that reply is read, with no round trip after Enter.
-    let (mut child, mut group) = if let Some(spare) = spare {
+    let mut carried = Vec::new();
+    let mut live_io = None;
+    let (mut child, mut group) = if let Some(parked::Live { child, group, stdin, stdout, leftover, stderr, .. }) = live.take() {
+        live_io = Some((stdin, stdout, stderr));
+        carried = leftover;
+        (child, group)
+    } else if let Some(spare) = spare {
         (spare.child, spare.group)
     } else {
         let mut command = command.expect("a cold launch has a command");
@@ -6083,10 +6155,15 @@ async fn run_launched_process(
         let group = ProcessGroup::register(child.id());
         (child, group)
     };
-    let mut stdin = child.stdin.take().ok_or("Provider stdin unavailable")?;
-    let mut stdout = child.stdout.take().ok_or("Provider stdout unavailable")?;
-    let stderr = child.stderr.take().ok_or("Provider stderr unavailable")?;
-    let mut stderr_task = StderrReader(tokio::spawn(read_stderr(stderr)));
+    let (mut stdin, mut stdout, mut stderr_task) = match live_io {
+        Some(io) => io,
+        None => {
+            let stdin = child.stdin.take().ok_or("Provider stdin unavailable")?;
+            let stdout = child.stdout.take().ok_or("Provider stdout unavailable")?;
+            let stderr = child.stderr.take().ok_or("Provider stderr unavailable")?;
+            (stdin, stdout, StderrReader(tokio::spawn(read_stderr(stderr))))
+        }
+    };
     let mut protocol = Protocol::new(config);
     if !local {
         protocol.claude_over_cloud();
@@ -6117,7 +6194,8 @@ async fn run_launched_process(
     protocol.mcp_tool_names = if mcp.is_some() { mcp_tool_names } else { HashSet::new() };
     let mut jobs = tokio::task::JoinSet::new();
     let mut queued = VecDeque::new();
-    let mut bytes = Vec::new();
+    let mut bytes = carried;
+    let mut tail_after_done = Vec::new();
     let mut buf = [0u8; 8192];
     let mut stopped = false;
     let mut input_open = true;
@@ -6131,6 +6209,16 @@ async fn run_launched_process(
     let result=async {
         if !primed {
             write_json(&mut stdin,&protocol.initial()).await?;
+        }
+        if let Some(init) = live_init.take() {
+            let mut step = Step::default();
+            protocol.claude_open_prompt(&init, &mut step)?;
+            for prompt in step.write.drain(..) {
+                write_json(&mut stdin, &prompt).await?;
+            }
+            protocol.commands_changed(&init, &mut step);
+            protocol.claude_send_held(&mut step);
+            if apply_step(&mut protocol,step,&sink,&mut stdin,&mut jobs,&mut queued).await? {return Ok(());}
         }
         if protocol.config.provider == "antigravity" {
             sink(protocol.event("status", "Waiting for Antigravity startup", None));
@@ -6273,6 +6361,9 @@ async fn run_launched_process(
                         stray_stdout=0;
                         stray_notes.clear();
                         if protocol.phase==0 {deadline=startup_deadline(started,tokio::time::Instant::now(),step_limit);}
+                        if init_reply.is_none() && park_key.is_some() && value["type"] == "control_response" && value["response"]["request_id"] == "pandacode-init" {
+                            init_reply = Some(value.clone());
+                        }
                         let mut step = if primed && protocol.phase == 0
                             && value["type"] == "control_response"
                             && value["response"]["request_id"] == "pandacode-init"
@@ -6319,7 +6410,10 @@ async fn run_launched_process(
                                 }
                             }
                         }
-                        if apply_step(&mut protocol,step,&sink,&mut stdin,&mut jobs,&mut queued).await? {return Ok(());}
+                        if apply_step(&mut protocol,step,&sink,&mut stdin,&mut jobs,&mut queued).await? {
+                            tail_after_done = bytes[consumed..].to_vec();
+                            return Ok(());
+                        }
                     }
                     bytes.drain(..consumed);
                     if should_shrink(bytes.len(),bytes.capacity()){bytes.shrink_to(FRAME_KEEP);}
@@ -6328,8 +6422,27 @@ async fn run_launched_process(
             }
         }
     }.await;
-    if let Some(server) = &mcp {
-        server.stop();
+    let session_id = protocol.config.session_id.clone();
+    let mut parkable = result.is_ok()
+        && !stopped
+        && park_key.is_some()
+        && init_reply.is_some()
+        && terminal_limit_error.is_none()
+        && protocol.claude_parkable()
+        && !protocol.remote_id.is_empty()
+        && matches!(child.try_wait(), Ok(None));
+    if parkable {
+        if let Some(server) = &mcp {
+            let (tools, approval_tools) = park_tools.clone().unwrap_or_default();
+            let idle = ToolHost { tools, approval_tools, handler: Arc::new(|_, _| Box::pin(async { Err("This turn has not started yet.".to_string()) })) };
+            let sink: Sink = Arc::new(|_| {});
+            parkable = server.rebind(idle, session_id.clone(), sink, &protocol.config.mode).is_ok();
+        }
+    }
+    if !parkable {
+        if let Some(server) = &mcp {
+            server.stop();
+        }
     }
     jobs.abort_all();
     queued.clear();
@@ -6348,6 +6461,13 @@ async fn run_launched_process(
     }
     for event in protocol.cancel_requests().events {
         sink(event);
+    }
+    if parkable {
+        if let (Some(key), Some(init)) = (park_key, init_reply) {
+            let live = parked::Live { key, remote_id: protocol.remote_id.clone(), child, group, stdin, stdout, leftover: tail_after_done, stderr: stderr_task, server: mcp, init };
+            parked::park(&session_id, &protocol.config.cwd, live);
+            return Ok(());
+        }
     }
     if lingers && result.is_ok() && !stopped {
         let close = Some((protocol.acp_can_close, protocol.remote_id.clone()));

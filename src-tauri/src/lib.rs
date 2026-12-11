@@ -1699,7 +1699,7 @@ fn turn_tool_host(
 pub(crate) const MESSAGE_LIMIT: usize = 16 * 1024 * 1024;
 /// PandaCode closes the harness when a turn ends, so background waits never come back.
 /// Claude Code's background agents are the exception: the run stays open until they hand back.
-const TURN_ENDS: &str = "\n\nYour turn ends when you reply; PandaCode closes the process. Background commands, monitors and wakeups never return, except pandacode_schedule_wakeup and Claude Code background Agent subagents. Otherwise wait for every subagent you started (Codex: its wait tool) and long commands before replying.";
+const TURN_ENDS: &str = "\n\nYour turn ends when you reply. PandaCode may keep the process open for your next message and may close it at any time. Background commands, monitors and wakeups never return, except pandacode_schedule_wakeup and Claude Code background Agent subagents. Otherwise wait for every subagent you started (Codex: its wait tool) and long commands before replying.";
 
 /// Questions to the user render rich Markdown in PandaCode; agents only use it if told.
 const RICH_QUESTIONS: &str = "\n\nQuestions through request_user_input render Markdown, ```chart, ```svg and static ```html; no scripts.";

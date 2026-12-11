@@ -68,6 +68,9 @@ pub(super) struct Steers {
     prompt_answered: bool,
     /// Claude's last turn ended with `result` and no later turn has started.
     idle: bool,
+    /// That `result` closed the run with nothing owed and no subagent command left running, so
+    /// the process may be kept for the next message (`parked`).
+    parked_ok: bool,
     /// The running turn followed `result` with no steer waiting, so it should be a hand-back.
     hand_back_turn: bool,
     /// The last `result` was a leftover notification's, before Claude took this run's prompt.
@@ -227,6 +230,7 @@ impl Protocol {
         };
         if turn && self.steers.idle {
             self.steers.idle = false;
+            self.steers.parked_ok = false;
             self.steers.waiting_since = None;
             self.steers.child_shell_ended = false;
             self.steers.prompt_hooks = 0;
@@ -422,7 +426,9 @@ impl Protocol {
         }
         self.steers.hand_back_turn = false;
         self.steers.idle = true;
+        let had_shells = !self.steers.child_shells.is_empty();
         let finished = !self.claude_owed();
+        self.steers.parked_ok = finished && !had_shells;
         if finished {
             self.claude_shell_note(step);
         }
@@ -467,6 +473,10 @@ impl Protocol {
 
     pub(super) fn claude_idle(&self) -> bool {
         self.steers.idle
+    }
+
+    pub(super) fn claude_parkable(&self) -> bool {
+        self.steers.idle && self.steers.parked_ok
     }
 
     /// When the wait for an owed turn ends. Derived, so what is owed can change during the wait.
@@ -514,6 +524,7 @@ impl Protocol {
     /// report was lost. An `error` event would mark the turn failed and hold the queue.
     pub(super) fn claude_end_idle(&mut self) -> Step {
         let mut step = Step { done: true, ..Step::default() };
+        self.steers.parked_ok = false;
         self.steers.waiting_since = None;
         // Ending clean here would report an unanswered message as a finished turn.
         if self.steers.prompt_owed {

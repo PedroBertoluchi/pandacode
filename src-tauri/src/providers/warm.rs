@@ -51,6 +51,10 @@ pub(super) struct Spare {
 }
 
 impl Spare {
+    pub(super) fn key(&self) -> &str {
+        &self.key
+    }
+
     fn remaining(&self) -> Duration {
         IDLE.saturating_sub(self.touched.elapsed())
     }
@@ -185,6 +189,19 @@ fn key_with(config: &RunConfig, tools: &[Value], connection: &str) -> String {
     let disabled = crate::skill_manager::disabled_for(&config.session_id);
     let path = launch_executable(config);
     key_with_disabled(config, tools, connection, &disabled, &local_stdio(), path.as_deref().map(stamped_executable))
+}
+
+/// The launch key of a config that already went through `prepare_turn`.
+pub(super) fn run_key(config: &RunConfig, tools: &[Value]) -> Option<String> {
+    let disabled = crate::skill_manager::disabled_for(&config.session_id);
+    launch_key(config, tools, &disabled, &local_stdio(), launch_executable(config).as_deref())
+}
+
+/// The launch key `run_key` gives the same turn once `prepare_turn` has run.
+pub(super) fn run_key_unprepared(config: &RunConfig, tools: &[Value]) -> Option<String> {
+    let disabled = crate::skill_manager::disabled_for(&config.session_id);
+    let config = prepared(config.clone(), &disabled);
+    launch_key(&config, tools, &disabled, &local_stdio(), launch_executable(&config).as_deref())
 }
 
 fn local_stdio() -> Vec<mcp_host::Stdio> {
@@ -492,6 +509,7 @@ fn miss(alive: bool, spare_key: &str, key: &str, remaining: Duration) -> Option<
 
 /// Drop a task's warm agent (its settings changed, or it was deleted).
 pub fn discard(session_id: &str) {
+    parked::retire(session_id);
     discard_for_session(session_id);
 }
 
@@ -560,6 +578,9 @@ async fn start(mut config: RunConfig, tools: Vec<Value>, approval_tools: HashSet
         let Some(key) = launch_key_stamped(&config, &catalog, &disabled, &stdio, stamped.clone()) else {
             return Ok(ControlFlow::Break(0));
         };
+        if parked::keeps_or_retire(&config.session_id, &key, config.resume_id.as_deref()) {
+            return Ok(ControlFlow::Break(0));
+        }
         // Any return before the spawn below drops `reservation`, which gives its slot back.
         let reservation = match reuse_or_reserve(&config.session_id, &key, ticket) {
             Reuse::Touched(remaining) => return Ok(ControlFlow::Break(remaining)),
