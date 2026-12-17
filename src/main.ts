@@ -3088,12 +3088,14 @@ function renderNavigation(): void {
     const detail = escape([summary, s.worktreeBranch, s.worktreePath && `Worktree: ${s.worktreePath}`, location && `Runs on ${location}`, linkLabel, savedFields].filter(Boolean).join('\n'));
     // Keep the project on its own line in the native title and beside the agent in the shared tip.
     const heading = escape(`${s.title}\n${project}`);
-    const tip = tree ? escape([leadTipFor(s.title, tree, { model: fallbackModel(s.provider, s.model).name, effort: s.reasoningEffort, context: s.contextUsage }), savedFields].filter(Boolean).join('\n')) : `${heading} · ${detail}${elapsed ? ` · ${elapsed}` : ''}`;
+    const tip = `${heading} · ${detail}${elapsed ? ` · ${elapsed}` : ''}`;
+    // A leader's tip lists its team; its accessible name keeps the row's state and project.
+    const leadTip = tree ? escape([leadTipFor(s.title, tree, { model: fallbackModel(s.provider, s.model).name, effort: s.reasoningEffort, context: s.contextUsage }), savedFields].filter(Boolean).join('\n')) : '';
     const title = escape(s.title), id = escape(s.id), busy = isRunning(s.id) || configuringSession(s.id);
     // An explicit button name replaces its descendants. Keep the scheduled wake-up as its description.
     const wake = wakeGlyph(s.id).replace('<span ', () => `<span id="task-wake-${id}" `);
     const description = wake ? `aria-describedby="task-wake-${id}"` : 'aria-description="Shift+F10 opens task actions"';
-    const button = `<button class="task-item task-oneline${tree ? ' has-tree' : ''}${selected ? ' selected' : ''}${unread ? ' unread' : ''}" data-action="select-task" data-id="${id}" data-activity="${activeTask(s, now) ? 'active' : 'inactive'}"${tree ? ` aria-expanded="${open}"` : ''} draggable="true" data-reorderable="${reorderable}" data-pinned="${Boolean(s.pinned)}" tabindex="-1" ${reorderable ? 'aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : ''} ${selected ? 'aria-current="page"' : ''} aria-label="${tip}" data-tip="${tip}" title="${heading}\n${detail}" ${description}>`;
+    const button = `<button class="task-item task-oneline${tree ? ' has-tree' : ''}${selected ? ' selected' : ''}${unread ? ' unread' : ''}" data-action="select-task" data-id="${id}" data-activity="${activeTask(s, now) ? 'active' : 'inactive'}"${tree ? ` aria-expanded="${open}"` : ''} draggable="true" data-reorderable="${reorderable}" data-pinned="${Boolean(s.pinned)}" tabindex="-1" ${reorderable ? 'aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : ''} ${selected ? 'aria-current="page"' : ''} aria-label="${tip}" data-tip="${leadTip || tip}" title="${heading}\n${detail}" ${description}>`;
     const pin = s.pinned ? `<span class="task-pin" role="img" aria-label="Pinned">${icon('pin')}</span>` : '';
     const projectLabel = `<span class="task-project">${escape(project)}</span>`;
     // Row actions sit beside the button. Keep the shortcut names stable and describe the agent separately.
@@ -3102,8 +3104,8 @@ function renderNavigation(): void {
     // Key More so morph never reuses a live menu anchor for a newly available Settle button.
     const extra = `<button id="task-more-${id}" class="task-action task-more" data-action="sidebar-more" data-task="${id}" tabindex="-1" aria-haspopup="menu" aria-label="Task actions: ${title}" aria-description="${agentLabel}" data-tip="Task actions: ${title} · ${agentLabel}">${icon('more')}</button>`;
     return `<div class="task-row task-row-oneline" id="task-row-${id}" data-stage="${stage}">${button}<span class="task-line task-top" title="">`
-      + `${providerLogo(s.provider, 'task-provider')}${tile}${crown}<span class="task-title">${title}</span>${progress}${worktreeMark}${linkMark}${pin}${projectLabel}${mark}${signal}${wake}`
-      + `</span></button><span class="task-actions">${tick}${extra}</span>${tree ? leadToggleHtml(s.id, s.title, open) : ''}</div>${tree && open ? treeHtml(s.id, s.title, tree, now, formatDuration) : ''}`;
+      + `${providerLogo(s.provider, 'task-provider')}${tile}${crown}<span class="task-title">${title}</span>${worktreeMark}${linkMark}${pin}${projectLabel}${tree ? '' : mark + signal + wake}`
+      + `</span>${tree ? `<span class="task-line task-sub">${progress}${mark}${signal}${wake}</span>` : ''}</button><span class="task-actions">${tick}${extra}</span>${tree ? leadToggleHtml(s.id, s.title, open) : ''}</div>${tree && open ? treeHtml(s.id, s.title, tree, now, formatDuration) : ''}`;
   };
   const filtering = Boolean(state.query.trim());
   // Active and Finished fold independently. Only Finished is capped, in either project scope.
@@ -5330,7 +5332,7 @@ async function createFeatureRequestTask(title: string, description: string): Pro
   renderNavigation(); renderBoardView();
   return { id: saved.id, project: owner.name };
 }
-/** Agent-suggested feature requests: cards above the approval bar (src/feature-requests.ts). */
+/** Agent-suggested feature requests: cards above the composer (src/feature-requests.ts). */
 const featureRequests = mountFeatureRequests({
   call, listen: callback => subscribe('feature-requests-changed', callback),
   sessionId: () => state.sessionId, canCreateTask: () => Boolean(featureRequestProject()), createTask: createFeatureRequestTask,
@@ -5340,7 +5342,6 @@ const featureRequests = mountFeatureRequests({
   settle: element => settleIn(element, 6, { response: 0.1 }, 0),
   dialog: { open: (title, body) => modal(title, body), close: closeModal },
 });
-/** A task's pending approvals as the bar above its prompt. */
 /** A task's pending approvals as the panel docked in its composer. */
 function taskApprovalsHtml(sessionId: string): string {
   const pending = state.streams.get(sessionId)?.approvals;

@@ -51,9 +51,10 @@ test('feature request card shows the agent text, a hint and one primary action',
   for (const name of ['Edit', 'Do it myself', 'Send request']) await expect(card(page).getByRole('button', { name, exact: true })).toBeVisible();
   await expect(card(page).getByRole('button', { name: 'Don\'t show feature requests again' })).toBeVisible();
   expect(await opened(page)).toEqual([]);
-  // The cards sit above the approval bar, inside the composer area.
+  // The cards sit above the composer, where approvals now dock, inside the composer area.
   const order = await page.evaluate(() => [...document.querySelector('#composer-area')!.children].map(node => node.id).filter(Boolean));
-  expect(order.indexOf('feature-requests')).toBeLessThan(order.indexOf('approval-bar'));
+  expect(order.indexOf('feature-requests')).toBeGreaterThanOrEqual(0);
+  expect(order.indexOf('feature-requests')).toBeLessThan(order.indexOf('composer'));
   await expect(page.locator('#feature-requests')).toBeVisible();
 });
 
@@ -303,7 +304,8 @@ test('feature request Feedback sits beside Help and keeps the footer on one row 
   await open(page, '');
   const names = await page.locator('.sidebar-bottom > button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')));
   expect(names.slice(0, 2)).toEqual(['Help & support', 'Feedback']);
-  const tops = () => page.locator('.sidebar-bottom > button').evaluateAll(buttons => new Set(buttons.map(button => Math.round(button.getBoundingClientRect().top))).size);
+  // One row: the buttons share a centre line (the star button is taller than the rest).
+  const tops = () => page.locator('.sidebar-bottom > button').evaluateAll(buttons => new Set(buttons.map(button => { const box = button.getBoundingClientRect(); return Math.round(box.top + box.height / 2); })).size);
   await expect.poll(tops).toBe(1);
 });
 
