@@ -40,7 +40,7 @@ pub(crate) fn test_warm_key(config: &RunConfig) -> String {
     warm::key(config, &[])
 }
 use host_tools::apply_step;
-pub use host_tools::ToolHost;
+pub use host_tools::{ToolHandler, ToolHost};
 /// The check every harness runs on a tool host before starting an agent.
 #[cfg(test)]
 pub(crate) fn validate_tool_host(host: ToolHost) -> Result<(), String> {
@@ -86,7 +86,7 @@ mod letta;
 mod fx;
 mod launch;
 mod pi;
-mod zcode;
+pub(crate) mod zcode;
 #[cfg(not(unix))]
 pub(crate) use launch::pty_command;
 pub(crate) use launch::{command, executable_path, external_path, std_command, widen_process_path};
@@ -881,7 +881,7 @@ pub struct ProviderInfo {
     pub models: Vec<ModelInfo>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
     #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
@@ -899,6 +899,13 @@ pub struct ModelInfo {
     /// Faster service tiers beyond the standard speed (Codex `serviceTiers`, Claude fast mode).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub speed_tiers: Vec<ReasoningEffortInfo>,
+    /// Catalog-advertised image input. Omitted when unknown or false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_input: bool,
+    /// Present when the catalog marks the entry unusable. The picker keeps the
+    /// row, disabled, with this as the reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1100,11 +1107,7 @@ impl ModelInfo {
             id: "default".into(),
             name: "Default".into(),
             description: "Use the model configured in the CLI".into(),
-            reasoning_efforts: Vec::new(),
-            default_reasoning_effort: None,
-            context_window: None,
-            max_output_tokens: None,
-            speed_tiers: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -1666,9 +1669,7 @@ fn selected_opencode_models(catalog: Vec<ModelInfo>, selected: &[String]) -> Vec
             id: id.clone(),
             name: id.clone(),
             description: "Saved OpenCode model".into(),
-            reasoning_efforts: Vec::new(),
-            default_reasoning_effort: None,
-            context_window: None,
+            ..ModelInfo::default()
         }));
     }
     models
@@ -1707,9 +1708,10 @@ async fn opencode_catalog(path: &Path) -> Result<Vec<ModelInfo>, String> {
     let owned = path.to_owned();
     // Longer than `version()`'s 2 s: Windows `@opencode/cli` runs a 3 s PowerShell
     // AVX2 probe on cold start, and a missed answer here costs a v2 install its efforts.
-    let major = tokio::task::spawn_blocking(move || {
+    // `carry`: a web tab's or Connect's unattended scope reaches the thread that builds the probe.
+    let major = tokio::task::spawn_blocking(crate::disclaim::carry(move || {
         capture(launch::std_command(&owned).ok()?, &["--version"], Duration::from_secs(8))
-    })
+    }))
     .await
     .ok()
     .flatten()
@@ -2102,6 +2104,7 @@ fn parse_opencode_v2_models(bytes: &[u8]) -> Result<Vec<ModelInfo>, String> {
                 default_reasoning_effort: None,
                 context_window: entry["limit"]["context"].as_u64().filter(|n| *n > 0 && *n <= 1_000_000_000),
                 id,
+                ..ModelInfo::default()
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -2117,8 +2120,13 @@ pub(crate) async fn list_model_catalog(
     local: Option<&crate::local_models::LocalModelsState>,
 ) -> Result<Vec<ModelInfo>, String> {
     if provider == "local" {
-        return local.map(crate::local_models::list_discovered_provider_models)
-            .ok_or_else(|| "Local Models are unavailable.".into());
+        // PandaDive rides the Local harness while Bambooed is connected (docs/bambooed.md).
+        let dive = crate::blocking(|| Ok(crate::pandadive::models())).await?;
+        return match local.map(crate::local_models::list_discovered_provider_models) {
+            Some(models) => Ok(models.into_iter().chain(dive).collect()),
+            None if !dive.is_empty() => Ok(dive),
+            None => Err("Local Models are unavailable.".into()),
+        };
     }
     let index = model_discovery_index(provider).ok_or("Unknown provider")?;
     let semaphore = &model_discovery_semaphores()[index];
@@ -2241,6 +2249,7 @@ fn parse_codex_models(result: &Value) -> Result<Vec<ModelInfo>, String> {
                     // model/list does not report the effective window. Live usage does.
                     context_window: None,
                     speed_tiers: codex_speed_tiers(&entry["serviceTiers"]),
+                    ..ModelInfo::default()
                 });
             }
         }
@@ -2419,6 +2428,7 @@ fn parse_claude_models_saved(result: &Value, saved: &Value) -> Result<Vec<ModelI
             context_window: entry["contextWindow"]
                 .as_u64()
                 .filter(|window| *window > 0 && *window <= 1_000_000_000),
+            ..ModelInfo::default()
         };
         if id == "default" {
             models[0] = model;
@@ -5439,6 +5449,27 @@ fn configure_command_with_skills(
     configure_command_with_agents(command, config, disabled, &agents.unwrap_or_default());
 }
 
+/// The `--settings` value a Claude launch carries, Code Mode included. A warm agent's key
+/// reads this, so it changes with the opt-in and the next turn starts cold.
+pub(super) fn claude_settings(config: &RunConfig, code_mode: bool) -> Option<String> {
+    // Starts from `claude_flag_settings` so fast mode and the install prompt rules ride along.
+    let mut settings = claude_flag_settings(config)
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    // Claude print mode reads this opt-in from the command's settings, not the process environment.
+    if code_mode && config.provider == "claude" {
+        settings.insert("env".into(), json!({"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}));
+    }
+    (!settings.is_empty()).then(|| Value::Object(settings).to_string())
+}
+
+fn configure_claude_settings(command: &mut Command, config: &RunConfig, code_mode: bool) {
+    if let Some(settings) = claude_settings(config, code_mode) {
+        command.args(["--settings", &settings]);
+    }
+}
+
 fn configure_command_with_agents(
     command: &mut Command,
     config: &RunConfig,
@@ -5520,9 +5551,7 @@ fn configure_command_with_agents(
             if let Some(effort) = &config.reasoning_effort {
                 command.args(["--effort", effort]);
             }
-            if let Some(settings) = claude_flag_settings(config) {
-                command.args(["--settings", &settings]);
-            }
+            configure_claude_settings(command, config, crate::provider_settings::claude_code_mode());
             if let Some(id) = &config.resume_id {
                 command.arg(format!("--resume={id}"));
             }
@@ -5683,7 +5712,7 @@ async fn run_inner_with(
     // Switches, the installed-skill scan and OpenCode's agent files are read off the runtime.
     // Unrecoverable switches never refuse a launch: they deny or ask (`launch_disabled`).
     let (prepared, host, spare, disabled, opencode_agents) = crate::blocking(move || {
-        if let Some(spare) = warm::take_for_run(&config, host.as_ref()) {
+        if let Some(spare) = crate::disclaim::launching(&config.session_id, || warm::take_for_run(&config, host.as_ref())) {
             config.cwd = external_path(&config.cwd);
             return Ok((config, host, Some(spare), Default::default(), Default::default()));
         }
@@ -5710,6 +5739,10 @@ async fn run_inner_with(
     .await?;
     config = prepared;
     if let Some(mut spare) = spare {
+        attachments::check_model_input(&config, || {
+            spare.connection.as_ref().and_then(|connection| connection.executable.clone()).or_else(|| executable(&config.provider))
+        })
+        .await?;
         let images = attachments::load(&config.provider, &config.images).await?;
         let connection = spare.connection.take();
         return run_launched_process(config, sink, input, ProcessLaunch::Warm(Box::new(spare)), images, host)
@@ -5726,6 +5759,10 @@ async fn run_inner_with(
         announce();
     }
     check_launch_target(&config, crate::cloud_agents::transport::is_cloud)?;
+    if config.provider == "local" && crate::pandadive::is_model(&config.model) {
+        reached_harness();
+        return crate::pandadive::turn(config, sink, input, host).await;
+    }
     if config.provider == "local" {
         let LocalRun { state, store, turn_message_id } = local.ok_or("Local Models are unavailable.")?;
         let session_id = config.session_id.clone();
@@ -5760,8 +5797,9 @@ async fn run_inner_with(
             format!("{} CLI is not installed or is not on PATH", config.provider)
         })?;
     config.cwd = external_path(&config.cwd);
+    attachments::check_model_input(&config, || Some(path.clone())).await?;
     let image_blocks = attachments::load(&config.provider, &config.images).await?;
-    let mut command = provider_command(&config.provider, &path)?;
+    let mut command = crate::disclaim::launching(&config.session_id, || provider_command(&config.provider, &path))?;
     let defer_antigravity_gemini_dir = config.provider == "antigravity" && connection.is_some();
     let mut command = {
         let (config, disabled, agents) =
@@ -6175,7 +6213,10 @@ async fn run_launched_process(
         }
         if matches!(config.provider.as_str(), "claude" | "glm" | "mimo" | "alibaba") {
             if let Some(servers) = mcp_host::claude_mcp_config(mcp.as_ref().map(mcp_host::Server::claude_config), &stdio) {
-                command.args(["--mcp-config", &servers.to_string()]);
+                match &mcp {
+                    Some(server) => command.arg("--mcp-config").arg(server.claude_config_path(&servers)?),
+                    None => command.args(["--mcp-config", &servers.to_string()]),
+                };
             }
         }
         command
@@ -6192,6 +6233,10 @@ async fn run_launched_process(
         let group = ProcessGroup::register(child.id());
         (child, group)
     };
+    // Computer tools answer only this agent's process tree (`mcp_host::peer`).
+    if let Some(server) = &mcp {
+        server.set_root(child.id());
+    }
     let (mut stdin, mut stdout, mut stderr_task) = match live_io {
         Some(io) => io,
         None => {
@@ -7283,6 +7328,7 @@ echo --include-hook-events
             reasoning_efforts: vec![super::effort_info("high", None)],
             default_reasoning_effort: None,
             context_window: Some(200_000),
+            ..super::ModelInfo::default()
         };
         let unused = super::ModelInfo {
             local: None,
@@ -9495,6 +9541,34 @@ echo --include-hook-events
         assert!(args("claude", Some(json!({"serviceTier":"fast"}))).windows(2).any(|pair| pair == fast));
         for (provider, settings) in [("claude", None), ("claude", Some(json!({"serviceTier":null}))), ("glm", Some(json!({"serviceTier":"fast"})))] {
             assert!(!args(provider, settings).iter().any(|arg| arg == "--settings"));
+        }
+    }
+
+    #[test]
+    fn claude_code_mode_combines_with_fast_mode_in_print_settings() {
+        let settings = |provider, fast, code_mode| {
+            let mut config = config(provider);
+            if fast {
+                config.codex_settings = Some(json!({"serviceTier": "fast"}));
+            }
+            let mut command = Command::new("claude");
+            configure_claude_settings(&mut command, &config, code_mode);
+            let args: Vec<_> = command.as_std().get_args().collect();
+            match args.as_slice() {
+                [] => None,
+                [flag, value] if *flag == "--settings" => {
+                    Some(serde_json::from_str::<Value>(value.to_str().unwrap()).unwrap())
+                }
+                _ => panic!("expected one --settings argument, got {args:?}"),
+            }
+        };
+        assert_eq!(settings("claude", false, false), None);
+        assert_eq!(settings("claude", true, false), Some(json!({"fastMode": true})));
+        let env = json!({"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"});
+        assert_eq!(settings("claude", false, true), Some(json!({"env": env})));
+        assert_eq!(settings("claude", true, true), Some(json!({"fastMode": true, "env": env})));
+        for provider in ["glm", "mimo", "alibaba"] {
+            assert_eq!(settings(provider, true, true), None);
         }
     }
 

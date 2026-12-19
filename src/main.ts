@@ -5,7 +5,7 @@ import { revealSetting } from './settings-reveal';
 import { bindThreadReordering, syncRovingFocus, threadGroupRows } from './thread-order';
 import { readCollapsed, shownTasks } from './sidebar-tree';
 import { COLLAPSED_SECTIONS_KEY, COMPLETED_OPEN_KEY, UNREVIEWED_KEY, readOpen, sectionOf, sidebarSections, type HeldSection } from './sidebar-sections';
-import { PER_PROJECT, SORT_KEY, activityAt, compareManual, matchesFilter, projectSections, readProjectOrder, readSort, taskComparator, type SidebarSort } from './sidebar-sort';
+import { PER_PROJECT, SORT_KEY, activityAt, compareManual, matchesFilter, projectSections, readSort, taskComparator, type SidebarSort } from './sidebar-sort';
 import './styles.css';
 import './feature-requests.css';
 import { voiceButtonHtml } from './voice-pill';
@@ -66,7 +66,7 @@ import { mountThreadTiles } from './thread-tiles';
 import { parseSkyTime } from './sky-math';
 import { TASK_DESCRIPTION_PREVIEW_LENGTH, type AgentEvent, type BranchList, type BrowserAttachment, type ContextUsage, type FileEntry, type GitCompare, type GitStatus, type LiveTextSnapshot, type Message, type MessagePage, type Mode, type OpenThreadPayload, type Project, type Provider, type ProviderId, type ProviderModel, type Session, type TaskLink, type TaskStage, type ToolActivity, type TurnChanges, type TurnChangeDiff, type WorktreeRemoval, type WorktreeStatus } from './types';
 import type { BrowserPanel } from './browser';
-import { call, chooseFolder, nativeDesktop, preview, subscribe, webMode } from './bridge';
+import { call, chooseFolder, getToolOutput, loomSetObservedSessions, nativeDesktop, preview, subscribe, webMode } from './bridge';
 // Take the access token out of the address bar as early as possible.
 if (webMode) void import('./web-bridge');
 /** Opens a link for the person at this screen; in a browser tab `call` opens it there (bridge.ts). */
@@ -74,7 +74,7 @@ function openExternalUrl(url: string): Promise<void> {
   return call<void>('open_external_url', { url });
 }
 import { bindToolImages, hydrateToolImages, isNetworkPath, MAX_RETRIES, NETWORK_PATH_ERROR, retryLater, toolImageCache, type ToolImageLoader } from './tool-images';
-import { jjChip, showJjPanel, type JjStatus } from './jj';
+import type { JjStatus } from './jj';
 import { createBootPrompt, type BootCaret, type BootPrompt } from './boot-prompt';
 import { bootMark, canSendStartupPrompt, markStartupFrame, runStartup } from './startup-coordination';
 import { launchComposition } from './startup/launch-input';
@@ -93,14 +93,14 @@ import type { Activity as BotActivity, FailoverAsk } from './bots';
 import { mountExternalLinks } from './external-links';
 import { mountDesktopBrand } from './brand-mark';
 import { starPanda } from './star-panda';
-import { PROJECT_LINKS } from './about-settings';
+import { PROJECT_LINKS } from './project-links';
 import { bindMessageActions, messageActionsHtml } from './message-actions';
 import { providerLogo } from './provider-logos';
-import { decodeToolActivity, groupToolRuns, renderToolActivity, renderToolGroup, renderToolStatus, toolStackHtml } from './tool-activity';
+import { decodeToolActivity, groupToolRuns, renderToolActivity, renderToolGroup, renderToolStatus, setTracePath, toolStackHtml } from './tool-activity';
 import { mergeSavedActivity, savedHasTool } from './live-restore';
 import { readLatest } from './queued-backstop';
 import { recordTool } from './tool-failure-stats';
-import { describeTool, kindIcon, summarizeTools, toolKind, traceRowHtml } from './tool-trace';
+import { computerDrawnEarly, describeTool, whenComputerDrawn, kindIcon, summarizeTools, toolKind, traceRowHtml } from './tool-trace';
 import { galleryCheckoutReaders, OWNER_ATTRIBUTES } from './design-board-owner';
 import type { DesignChange } from './design-host';
 import { choreograph, enterHeader, enterText, foldTurn, foldWait, readingTrace, revealRow } from './trace-motion';
@@ -144,7 +144,7 @@ import './reading-width';
 import { mountFeatureRequests } from './feature-requests';
 import { approvalBarHtml, focusApprovalDetails, hasReviewedApproval, recordVisibleApprovalRows, updateApprovalBar, type ApprovalReview } from './approval-bar';
 import { createThreadFind } from './thread-find';
-import { captureAccountSwitches, captureTools, fillMatchingToolBodies, fillToolBody as fillDrawnToolBody, dispatchHeld, findCounter, lastHandoff, markupShared, mergeTaskDetails, restoreAccountSwitches, restoreToolViews, rowViews, takeAccountSwitch, turnMessages, type AccountSwitchView, type HeldQueueHost, type ToolView } from './transcript-host';
+import { captureAccountSwitches, captureTools, fillMatchingToolBodies, hydrateToolBody, dispatchHeld, findCounter, lastHandoff, markupShared, mergeTaskDetails, restoreAccountSwitches, restoreToolViews, rowViews, takeAccountSwitch, turnMessages, type AccountSwitchView, type HeldQueueHost, type ToolView } from './transcript-host';
 import { installPointerDrag } from './pointer-drag';
 import type { RemoteHost, RemoteRepoCheck, RemoteStatus, RemoteTarget } from './remote-types';
 import type { RemoteStart } from './remote-progress';
@@ -171,6 +171,10 @@ import type { SlashCommand } from './slash-commands';
 /** Matches skill-manager-model.ts `SKILLS_CHANGED_EVENT` without pulling that module into startup. */
 const SKILLS_CHANGED_EVENT = 'pandacode:skill-manager-changed';
 import type { MentionEntry } from './file-mentions';
+import { useComputerTrace } from './tool-trace-summary';
+import { computerTraceReady } from './tool-trace-pandacode-catalog';
+import { holdsComputerCall } from './computer-calls';
+import { APPS_AVAILABLE_EVENT, appsAvailable, computerUseHost } from './app-mentions';
 // file-tabs.ts loads lazily via createLazyFileTabs.
 import { createFileExplorer, noteFilePollActivity, noteFilePollChange, setFilePollMounted } from './file-explorer';
 import { bindFileLinkContext, configureFileLinks, isPreviewableFile, refreshFileLinks, type FileLinkContext, type ResolvedFile } from './file-links';
@@ -187,7 +191,7 @@ import { keepToastClear, onTranscriptClearanceChange, setTranscriptRoom, transcr
 import { createTailEase } from './tail-room';
 import { NEW_TASK_DRAFT, PersistedDrafts, browserDraftTimer, flushDraftsOnLeave, channelDraftKey, dropRemovedChannelDrafts, WINDOW_STABLE_AFTER, beginThreadRestore, dropDeletedDrafts, dropRemovedProjectDrafts, expireDraftsWhileRunning, finishThreadRestore, finishThreadRestoreAfterPaint, leavePage, rememberOpenThread, windowContentDied, windowStable } from './launch-restore';
 import { mountTextUndo } from './text-undo';
-import { projectIconHtml } from './project-icons';
+import { forgetProjectIcon, projectIconHtml } from './project-icons';
 import './token-saver.css';
 import { projectTitle } from './project-title';
 import { createContextControl } from './context-control';
@@ -220,7 +224,7 @@ import type { ChangesView } from './changes-view';
 import { COMMIT_PROVIDERS, includeUnstaged, readChoice, supportsCommitMessages } from './commit-message';
 import { INSPECTOR_VIEWS, closeTab, closedViews, loadTabs, openTab, sameTabs, saveTabs, threadDefault, type InspectorView } from './inspector-tabs';
 import { TailText } from './tail-text';
-import { noteChangedPaths, preloadDiffsAfterPaint, preloadDiffsWhenWanted } from './diff-prefetch';
+import { noteChangedPaths, noteDiffThread, preloadDiffsAfterPaint, preloadDiffsWhenWanted } from './diff-prefetch';
 import { applyRestoredDraft } from './composer-restore';
 import { errorText } from './error-text';
 import { escapeClosesToast, globalErrorText, isBenignGlobalError, nextToastCount, queueToast, shouldShowGlobalError, shouldToastLiveError, toastTitle, type ToastTone } from './toast-model';
@@ -464,8 +468,8 @@ const teamReads = new Map<string, symbol>();
 /** Rereads a team and applies it only if no newer snapshot, removal or later read landed meanwhile (readLatest). A task
  *  on another computer reads the team its host runs; a failed read is left to the next event. */
 function rereadTeam(sessionId: string): void {
-  const command = taskOf(sessionId)?.remoteDevice ? 'remote_team' : 'architect_get';
-  void readLatest(teamReads, sessionId, () => teams.get(sessionId), () => call<TeamSnapshot | null>(command, { sessionId }), team => {
+  const read = () => taskOf(sessionId)?.remoteDevice ? call<TeamSnapshot | null>('remote_team', { sessionId }) : call<TeamSnapshot | null>('architect_get', { sessionId, attended: true });
+  void readLatest(teamReads, sessionId, () => teams.get(sessionId), read, team => {
     if (team?.sessionId === sessionId) onArchitect(team);
   });
 }
@@ -546,7 +550,7 @@ function scheduleTeamRender(composer: boolean): void {
 async function loadTeam(id: string, preloaded?: Promise<TeamSnapshot | null>): Promise<TeamSnapshot | null> {
   const known = teams.has(id), before = teams.get(id);
   // A task on another computer shows the team its host runs; older hosts have none to show.
-  const loaded = preloaded ? await preloaded : taskOf(id)?.remoteDevice ? await call<TeamSnapshot | null>('remote_team', { sessionId: id }).catch(() => null) : await call<TeamSnapshot | null>('architect_get', { sessionId: id });
+  const loaded = preloaded ? await preloaded : taskOf(id)?.remoteDevice ? await call<TeamSnapshot | null>('remote_team', { sessionId: id }).catch(() => null) : await call<TeamSnapshot | null>('architect_get', { attended: true, sessionId: id });
   if (deletedSessions.has(id)) return null;
   // An update or a removal that arrived during the fetch is newer than this snapshot.
   if (teams.has(id) !== known || teams.get(id) !== before) return teams.get(id) ?? null;
@@ -1031,11 +1035,12 @@ let projectsListed = false;
 let bootPending: Promise<void> | undefined;
 let sectionHold: { id: string; section: HeldSection } | undefined, completedOpen = readOpen(localStorage, COMPLETED_OPEN_KEY);
 const collapsedSections = readCollapsed(localStorage, COLLAPSED_SECTIONS_KEY);
+const searchFolds = new Set<string>();
+function toggleSearchFold(key: string): void { if (!searchFolds.delete(key)) searchFolds.add(key); renderNavigation(); }
 /** Settled lists its newest rows first, then pages in more on request. */
 const COMPLETED_FIRST = 10, COMPLETED_PAGE = 25;
 let completedShown = COMPLETED_FIRST;
 let sidebarSort: SidebarSort = readSort(localStorage);
-const projectOrder: string[] = readProjectOrder(localStorage);
 /** "3:45 PM" from "Resets 3:45 PM"; nothing when the harness did not report a reset time. */
 function limitReset(until: number | null | undefined, now: number): string {
   return until ? resetLabel(until, now).replace(/^Resets /, '') : '';
@@ -1311,7 +1316,7 @@ async function detectPullRequest(sessionId: string): Promise<void> {
   const task = taskOf(sessionId);
   if (!task || !githubEnabled() || !github.connected(task.projectId)) return;
   try {
-    const saved = await call<Session | null>('github_detect_pull_request', { sessionId });
+    const saved = await call<Session | null>('github_detect_pull_request', { sessionId, attended: true });
     if (!saved?.pullRequest) return;
     upsertSession(saved); pullView.forget(sessionId);
     renderNavigation(); renderHeader(); renderInspector();
@@ -1382,6 +1387,10 @@ const { loadWorktrees, worktrees } = createLazyWorktrees(loadGithub, {
   onExtra: (id, task) => github.onMenu(id, task),
 }, report);
 window.addEventListener('pandacode-github-change', () => { renderComposer(); renderHeader(); renderInspector(); });
+// Computer use turned on or off: the prompt's hint names apps only while `@` offers them.
+window.addEventListener(APPS_AVAILABLE_EVENT, () => document.querySelector('#prompt')?.setAttribute('aria-description', promptDescription()));
+/** Running Mac apps are offered only for tasks that run on this Mac. */
+function localTask(task: Session): boolean { return !task.cloud && !task.remoteDevice; }
 window.addEventListener('focus', () => void github.refreshLinks(state.projectId));
 const QUEUE_PROMPT_DESCRIPTION = 'Enter to queue for when the agent finishes.';
 /** The prompt's aria-description, shared by the composer render and dictation's restore, so the bot-steering and
@@ -1398,7 +1407,8 @@ function promptDescription(): string {
       + `Command Enter to ${steer ? 'queue for after it finishes' : 'steer now'}.`;
   }
   const references = task && github.connected(task.projectId) ? ', issue, or pull request' : '';
-  return `${enter} Shift Enter for a new line. Type @ to mention a project file${references}.`;
+  const apps = task && localTask(task) && appsAvailable() ? ', or a running app' : '';
+  return `${enter} Shift Enter for a new line. Type @ to mention a project file${references}${apps}.`;
 }
 const COPY_LINK_FAILED = 'Couldn’t copy the link; open Settings → Connections → Remote access → Web access instead.';
 /** Starts the shared clipboard write from the initiating gesture and keeps this action's feedback. */
@@ -1477,9 +1487,15 @@ const attachments = mountPromptAttachments({
   otherImages: taskId => (state.browserAttachments.get(taskId) ?? []).filter(item => item.kind === 'screenshot').length,
   // Grok Build's ACP agent advertises no image input; say so before a send fails.
   imagesUnsupported: taskId => {
-    const provider = taskOf(taskId)?.provider ?? pendingDrafts.retryDrafts.get(taskId)?.provider;
+    const task = taskOf(taskId);
+    const provider = task?.provider ?? pendingDrafts.retryDrafts.get(taskId)?.provider;
     if (provider === 'grok') return 'Grok Build does not accept images yet. Describe them, or attach documents and folders instead.';
-    if (provider === 'zcode') return 'ZCode does not accept images yet. Describe them, or attach documents and folders instead.';
+    if (provider === 'zcode') {
+      if (!task) return 'ZCode does not accept images yet. Describe them, or attach documents and folders instead.';
+      if (!zcodeModelAcceptsImages(task)) {
+        return 'This ZCode model does not accept images. Pick an image-capable model such as GLM-5.3-Flash, or describe them and attach documents and folders instead.';
+      }
+    }
     return null;
   },
   notify: message => notify(message),
@@ -1531,7 +1547,7 @@ async function openRecipes(s: Session, generation: number): Promise<void> {
   modal('Workflow recipes', '<div id="recipes-body"></div>', 'recipes-dialog');
   mountRecipes($('#recipes-body'), {
     call, projectId: s.projectId, provider: s.provider,
-    slashCommands: async () => (await call<{ commands: { name: string }[] }>('list_slash_commands', { sessionId: s.id })).commands.map(c => c.name),
+    slashCommands: async () => (await call<{ commands: { name: string }[] }>('list_slash_commands', { attended: true, sessionId: s.id })).commands.map(c => c.name),
     enqueue: async text => { await addQueueEntry(s.id, text); },
     done: () => { closeModal(); if (s.id === state.sessionId) renderComposer(); void run(dispatchQueue(s.id)); },
   });
@@ -1559,7 +1575,8 @@ const { loadCommandCenter, goalBanner } = createLazyCommandCenter({
 }, () => $('#composer-area'), report);
 function commandDialog(): HTMLDialogElement { disposeSettingsViews(); activeCommandView?.dispose(); activeCommandView = undefined; return dialogEl(); }
 async function updateGoal(task: Session, request: GoalAction): Promise<GoalState | null> {
-  const goal = await call<GoalState | null>('task_goal', { sessionId: task.id, request });
+  // The goal dialog, the banner and /goal are the person at this Mac; native treats a missing flag as unattended.
+  const goal = await call<GoalState | null>('task_goal', { sessionId: task.id, request, attended: true });
   // Native goal events are authoritative and may be newer than this request's acknowledgment.
   if (task.id === state.sessionId) goalBanner.update(task.goalState ?? null);
   // A newly created goal has an initiating user message; keep streamed text intact.
@@ -1585,16 +1602,16 @@ function openCommandPanel(task: Session, kind: string, argumentsText = ''): void
   const titles: Record<string, string> = { usage: 'Codex usage', hooks: 'Lifecycle hooks', preferences: 'Codex preferences', imports: 'Import agent setup', conversations: 'Resume a Codex task', plugins: 'Installed plugins', jobs: 'Background commands' };
   const load = (cursor?: string) => kind === 'jobs'
     ? call<CommandPanel>('codex_jobs', { sessionId: task.id })
-    : call<CommandPanel>('codex_command', { sessionId: task.id, request: { action: kind, ...(kind === 'conversations' ? { cursor: cursor ?? null, search: argumentsText || null } : {}) } });
+    : call<CommandPanel>('codex_command', { attended: true, sessionId: task.id, request: { action: kind, ...(kind === 'conversations' ? { cursor: cursor ?? null, search: argumentsText || null } : {}) } });
   void loadCommandCenter().then(({ showCommandCenter }) => { activeCommandView = showCommandCenter(commandDialog(), { title: titles[kind] ?? kind, initialSearch: kind === 'conversations' ? argumentsText : undefined, initialSection: kind === 'usage' && argumentsText === 'daily' ? 'daily' : undefined, load, execute: async (action, payload) => {
     if (action === 'set_preferences') {
-      for (const [id, value] of Object.entries(payload.values as Record<string, unknown>)) await call('codex_command', { sessionId: task.id, request: { action: 'setPreference', id, value } });
+      for (const [id, value] of Object.entries(payload.values as Record<string, unknown>)) await call('codex_command', { attended: true, sessionId: task.id, request: { action: 'setPreference', id, value } });
       slashPicker?.refresh(); return load();
     }
-    if (action === 'import') { const result = await call<CommandPanel>('codex_command', { sessionId: task.id, request: { action: 'importSelected', ids: payload.ids } }); slashPicker?.refresh(); return result; }
+    if (action === 'import') { const result = await call<CommandPanel>('codex_command', { attended: true, sessionId: task.id, request: { action: 'importSelected', ids: payload.ids } }); slashPicker?.refresh(); return result; }
     if (action === 'stop') { await call('codex_jobs', { sessionId: task.id, stopId: payload.id }); return load(); }
     if (action === 'resume' || action === 'fork') {
-      const adopted = await call<Session>('fork_codex_task', { sessionId: task.id, remoteId: payload.id });
+      const adopted = await call<Session>('fork_codex_task', { attended: true, sessionId: task.id, remoteId: payload.id });
       if (!state.sessions.some(s => s.id === adopted.id)) state.sessions.unshift(adopted);
       if (state.sessionId === task.id) { closeModal(); await selectSession(adopted.id, true); } else scheduleNavigation(); return;
     }
@@ -1610,7 +1627,8 @@ async function openHarnessConsole(task: Session, command?: string): Promise<void
 /** Sign in beside Retry (a failed turn's Sign in): opens this task's terminal and runs the harness's login
  * command in it — a shell command (`muse login`), not a harness-console slash command, so it goes to a plain
  * terminal in the task's project, not to `openHarnessConsole`. The command comes from the native allowlist
- * (providers/failure.rs `login_command`) and is passed on as it is. */
+ * (providers/failure.rs `login_command`) and is passed on as it is. A Muse sign-in runs `muse login` directly
+ * with the task's effective executable, provider environment and named connection. */
 async function signInHarness(sessionId: string, command: string): Promise<void> {
   if (!command) return;
   const task = state.sessions.find(item => item.id === sessionId);
@@ -1619,7 +1637,7 @@ async function signInHarness(sessionId: string, command: string): Promise<void> 
   if (isRunning(task.id)) throw new Error('Stop this task before signing in.');
   const owner = project();
   terminalPanel.select(workspaceContext(task), owner ? projectTitle(owner) : task.title);
-  await terminalPanel.runCommand(command);
+  await terminalPanel.runCommand(command, task.provider === 'muse' ? 'muse' : undefined);
   notify(`Signing in: ${command}`);
 }
 async function instruction(task: Session, text: string): Promise<void> {
@@ -2064,7 +2082,7 @@ transcriptScroller.addEventListener('click', event => {
   const target = event.target as Element;
   // Before the fold opens, so it opens at its full height.
   const tool = target.closest('details[data-tool-key] > summary')?.parentElement;
-  if (tool) fillToolBody(tool as HTMLDetailsElement);
+  if (tool && !(tool as HTMLDetailsElement).open) fillToolBody(tool as HTMLDetailsElement);
   const holdFold = stickToBottom && target.closest('summary');
   if (target.closest('summary, .turn-card-more, .team-progress-toggle')) stickToBottom = false;
   if (target.closest('.turn-card-more, .team-progress-toggle')) resumeFollow = false;
@@ -2197,7 +2215,7 @@ const tiles = mountThreadTiles({
   notify,
 });
 wallpapers.subscribe(() => tiles.refreshScenes());
-showThreadScene = id => { sky.setThread(id); tiles.sync(id); };
+showThreadScene = id => { noteDiffThread(id); sky.setThread(id); tiles.sync(id); };
 showThreadScene(session()?.draft ? null : session()?.id ?? null);
 wallpapers.subscribe(() => sky.refresh());
 // The accent follows the scene on screen; a VS Code theme keeps its own colors.
@@ -2231,6 +2249,7 @@ function workspacePath(task = session()): string {
   const parent = task ? state.projects.find(item => item.id === task.projectId) : project();
   return task?.worktreePath ?? (unreadableFields(parent).includes('path') ? '' : parent?.path ?? '');
 }
+setTracePath(() => workspacePath() || undefined);
 configureFileLinks({
   context: () => state.projectId ? workspaceContext() : undefined,
   resolve: (context, paths) => call<ResolvedFile[]>('resolve_workspace_files', { ...context, paths }),
@@ -2267,7 +2286,7 @@ async function restoreSelectedFile(): Promise<void> {
   const request = ++fileRequest, owner = state.sessionId;
   const path = state.selectedFile, kind = state.selectedKind, context = selectedFileContext ?? workspaceContext();
   try {
-    const content = await call<string>('git_diff', { ...context, path, staged: state.selectedStaged });
+    const content = await call<string>('git_diff', { ...context, path, staged: state.selectedStaged, attended: true });
     if (request !== fileRequest || owner !== state.sessionId) return;
     state.selectedContent = content; selectedFileContext = { ...context };
   } catch (error) {
@@ -2370,6 +2389,10 @@ function refreshQueueAgentNames(): void {
   patch('.btw-panel .queue-panel .queue-next', side, side ? provider(side.provider)?.name : undefined);
 }
 function provider(id?: ProviderId): Provider | undefined { return state.providers.find(p => p.id === (id ?? session()?.provider ?? state.defaultProvider)); }
+function zcodeModelAcceptsImages(task: Session): boolean {
+  const id = task.model || 'default';
+  return Boolean(provider('zcode')?.models.find(model => model.id === id)?.imageInput);
+}
 function isRunning(id = state.sessionId): boolean { return teamActive(teams.get(id)) || state.streams.has(id) || ['running', 'starting', 'waiting', 'waiting_approval'].includes(taskOf(id)?.status ?? ''); }
 /** A team waiting out its lead's usage limit with nothing at work. It stays active (Stop works, prompts
  *  queue, it retries by itself), so `isRunning` holds; the sidebar and composer say limited, not working. */
@@ -2894,7 +2917,7 @@ function loadModels(id: ProviderId): Promise<ProviderModel[]> {
       savedSelection = result.selectedModelIds.length > 0;
       return (await import('./preview-opencode')).openCodeChoices(result);
     })
-    : call<ProviderModel[]>('list_provider_models', { provider: id });
+    : call<ProviderModel[]>('list_provider_models', { attended: true, provider: id });
   const pending = request.then(models => {
     if (modelCatalogs.get(id)?.pending === pending) {
       const entry = provider(id);
@@ -2906,7 +2929,7 @@ function loadModels(id: ProviderId): Promise<ProviderModel[]> {
         if (id === 'local' && models.length) entry.installed = true;
         if (providersKnown) keepProviderCatalog(state.providers);
       }
-      if (session()?.provider === id) refreshModelLabels();
+      if (session()?.provider === id) { refreshModelLabels(); renderComposer(); }
       else refreshTeamProgress();
       if (changed) window.dispatchEvent(new CustomEvent(TEAM_MODELS_EVENT, { detail: id }));
     }
@@ -2960,7 +2983,7 @@ function clearRemoteCatalog<T>(cache: RemoteCatalog<T>): void {
   cache.clear();
 }
 const remoteProviders = (deviceId: string) => cachedFor(remoteCatalogs, deviceId, () => call<Provider[]>('list_providers', { deviceId }));
-const remoteModels = (deviceId: string, id: ProviderId) => cachedFor(remoteModelCatalogs, deviceId + ':' + id, () => call<ProviderModel[]>('list_provider_models', { provider: id, deviceId }));
+const remoteModels = (deviceId: string, id: ProviderId) => cachedFor(remoteModelCatalogs, deviceId + ':' + id, () => call<ProviderModel[]>('list_provider_models', { attended: true, provider: id, deviceId }));
 /** A new task's provider/model on the chosen computer: kept when it exists there, else that computer's first harness. Switching back to local restores the local choice. */
 async function adaptPickerToComputer(task: Session, deviceId: string, name: string): Promise<void> {
   if (isPendingDraft(task.id)) return;
@@ -3108,11 +3131,12 @@ function renderNavigation(): void {
       + `</span>${tree ? `<span class="task-line task-sub">${progress}${mark}${signal}${wake}</span>` : ''}</button><span class="task-actions">${tick}${extra}</span>${tree ? leadToggleHtml(s.id, s.title, open) : ''}</div>${tree && open ? treeHtml(s.id, s.title, tree, now, formatDuration) : ''}`;
   };
   const filtering = Boolean(state.query.trim());
+  if (!filtering) searchFolds.clear();
   // Active and Finished fold independently. Only Finished is capped, in either project scope.
   const section = (key: 'active' | 'review', label: string) => {
     const tasks = sections[key], count = tasks.length;
     if (!count) return '';
-    const open = filtering || !collapsedSections.has(key);
+    const open = filtering ? !searchFolds.has(key) : !collapsedSections.has(key);
     let content = '';
     if (open) {
       const expanded = state.expandedFolders.has(key);
@@ -3124,9 +3148,9 @@ function renderNavigation(): void {
     }
     return `<section class="task-group sidebar-section ${key}-group" data-thread-group="${key}" aria-label="${label} tasks"><button class="group-heading section-heading section-fold" data-action="toggle-section" data-section="${key}" tabindex="-1" aria-expanded="${open}" aria-controls="${key}-tasks">${label}<span class="section-rule" aria-hidden="true"></span><span class="section-count">${count}</span>${icon('chevron')}</button><div id="${key}-tasks" class="task-list" ${open ? '' : 'hidden'}>${content}</div></section>`;
   };
-  // While filtering, every match shows: closed sections open and limits lift, for this draw only
-  // (nothing is saved).
-  const completedVisible = completedOpen || filtering;
+  // While filtering, every match shows: closed sections open and limits lift, and a heading folds
+  // only for this search (nothing is saved).
+  const completedVisible = filtering ? !searchFolds.has('completed') : completedOpen;
   // The open (held) thread always shows, even past the first page, as in a folder.
   const completedRows = filtering ? sections.completed : shownTasks(sections.completed, false, state.sessionId, completedShown);
   const completedMore = sections.completed.length - completedRows.length;
@@ -3160,7 +3184,7 @@ function renderNavigation(): void {
   };
   const projectGroups = grouping ? projectSections({
     projects: state.projects, tasks: matching.filter(s => !projectless(s)), listed: grouped.filter(s => !projectless(s)),
-    running: s => isRunning(s.id), stage: taskStage, sort: sidebarSort.projects, manual: projectOrder,
+    running: s => isRunning(s.id), stage: taskStage,
   }).map(g => group(`project:${g.project.id}`, g.project.id, `<span class="project-name">${escape(projectTitle(g.project))}</span><span class="project-stats">${g.running} running · ${g.active} active · ${g.finished} finished</span>`, escape(projectTitle(g.project)), g.tasks)).join('')
     + group('chats', 'chats', 'Chats', 'Chats', grouped.filter(projectless)) : '';
   const nav = $('#navigation');
@@ -3373,6 +3397,7 @@ function drawTile(id: string, rows: HTMLElement, scroller: HTMLElement): void {
     const switches = captureAccountSwitches(rows);
     rows.dataset.key = key;
     const thread = { messages: page.messages, provider: taskOf(id)?.provider ?? state.defaultProvider };
+    tileMessages.set(rows, messages);
     const turns = cardTurns(messages);
     const { saved, earlier } = live ? splitLiveExchange(turns) : { saved: turns, earlier: undefined };
     const env = markupEnv(id, false, thread);
@@ -3469,6 +3494,7 @@ function refreshCheckoutDesign(projectId?: string): void {
   design.refresh();
 }
 /** What each tile view has drawn, and the steps that draw more of it (transcript-view.ts). */
+const tileMessages = new WeakMap<HTMLElement, readonly Message[]>();
 const tileWindows = mountTileWindows<TranscriptTurn>({
   redraw: (id, rows, scroller) => drawTile(id, rows, scroller), turnIds, messagesOf: turns => turnsMessages(turns), fillToolBody: tool => fillToolBody(tool), report,
 });
@@ -3508,16 +3534,21 @@ function markupEnv(sessionId: string, chatRows: boolean, thread = shownThread())
   // A later handoff names the harness of every reply before it (historicalProvider).
   // Whether the thread is the open one: only its changes cards act (changesRow, changesFoot); a tile of it does not.
   // Which error row (if any) offers Retry (errorRowHtml): a new prompt or a started run redraws the rows that carried it.
-  return JSON.stringify([sessionId, sessionId === state.sessionId, chatRows, thread.provider, task?.remoteDevice?.id ?? '', chatRows && Boolean(teams.get(sessionId)), activityExpanded(), state.view === 'board', projectRunner.available(), lastHandoff(thread.messages), state.providers.length, schedulesVersion(), retryTargetId(sessionId) ?? '', ...turnInputs.inputs()]);
+  // The project or worktree path a failed card's forced isolation hint reads (tool-activity.ts tracePath).
+  return JSON.stringify([sessionId, sessionId === state.sessionId, workspacePath(), chatRows, thread.provider, task?.remoteDevice?.id ?? '', chatRows && Boolean(teams.get(sessionId)), activityExpanded(), state.view === 'board', projectRunner.available(), lastHandoff(thread.messages), state.providers.length, schedulesVersion(), retryTargetId(sessionId) ?? '', ...turnInputs.inputs()]);
 }
 /** A saved turn's markup, from turnMarkup when it still holds: the open thread's, or a tile's with its `thread`. */
 function savedTurnHtml(turn: CardTurn, sessionId: string, chatRows: boolean, env: string, thread?: Thread): string {
   const messages = turnMessages(turn);
   const head = messages.find(Boolean);
   if (!head || (!thread && sessionId !== state.sessionId) || messages.some(message => message && message.id <= 0)) return turnHtml(turn, sessionId, chatRows, thread);
-  const parts = [...messages, ...(turn.timeline ?? []), turn.changes, ...(turn.earlierChanges ?? []), turn.key, turn.durationMs, turn.estimated, turn.workerStart, state.providers, replyOpen(turn.key), turn.workersOnly, turn.dismissedErrors, turn.errorsDismissed, errorsOpenKey(turn, sessionId)];
+  const parts = [...messages, ...(turn.timeline ?? []), turn.changes, ...(turn.earlierChanges ?? []), turn.key, turn.durationMs, turn.estimated, turn.workerStart, state.providers, replyOpen(turn.key), turn.workersOnly, turn.dismissedErrors, turn.errorsDismissed, errorsOpenKey(turn, sessionId), computerRedrawn(messages)];
   return turnMarkup(head, parts, env, () => turnHtml(turn, sessionId, chatRows, thread));
 }
+/** Computer rows drawn before their wording loaded are generic: once it loads, only the turns holding a computer call
+ *  miss the markup cache (one redraw each), not the whole window. holdsComputerCall scans each message once. */
+const computerRedrawn = (messages: readonly (Message | undefined)[]): boolean => computerDrawnEarly() && computerTraceReady()
+  && messages.some(holdsComputerCall);
 /** Which of a saved turn's error rows are expanded (errorRowHtml reads openErrors and openLiveErrors): part of what
  *  its cached markup depends on (savedTurnHtml). */
 const errorsOpenKey = (turn: TranscriptTurn, sessionId: string): string => turn.errors.length ? groupErrors(turn.errors).map(group => openErrors.has(`${turn.key}|${group.key}`) || liveErrorOpen(group, sessionId, false) ? '1' : '0').join('') : '';
@@ -4172,11 +4203,11 @@ function savedActivityHtml(messages: Message[], expanded = activityExpanded(), t
       return renderToolGroup(run.items.map(message => ({ key: savedToolKey(message), content: message.content, id: String(message.id) })), expanded, false, lazy);
     }).join('');
 }
-/** Draws a saved tool's body the first time it is needed, from the messages of the view it is in: the open thread's
- *  `state.messages` in the transcript, the turns a tile drew in a tile. */
 function fillToolBody(tool: HTMLDetailsElement): void {
   const rows = tool.closest<HTMLElement>('.thread-mirror-rows');
-  fillDrawnToolBody(tool, rows ? tileWindows.of(rows)?.turns.flatMap(turn => turn.activity) ?? [] : state.messages);
+  const messages = rows ? tileMessages.get(rows) ?? [] : state.messages;
+  // Click prepares the lazy preview. Only the open toggle needs the full output.
+  void hydrateToolBody(tool, messages, tool.open ? getToolOutput : undefined, findCounts.setToolOutput);
 }
 /** Find's in-memory counts (transcript-host.ts findCounter). */
 const findCounts = findCounter({ userHtml: message => messageHtml(message, false, false), version: schedulesVersion });
@@ -4267,7 +4298,7 @@ function messageHtml(m: Message, afterTrace = false, actions = true, thread = sh
   if (m.role === 'coordination') return renderCoordination(m);
   if (m.role === 'tool') {
     const tool = decodeToolActivity(m.content);
-    return renderToolActivity(tool ?? m.content, tool ? 'tool:' + tool.id : 'message:' + m.id);
+    return renderToolActivity(tool ?? m.content, tool ? 'tool:' + tool.id : 'message:' + m.id, undefined, String(m.id));
   }
   if (m.role === 'status') return renderToolStatus(m.content);
   if (m.role === 'error') return errorRowHtml({ key: errorKey(m.content), content: errorRowText(m.content), count: 1, ids: [m.id] }, 'message:' + m.id, m.sessionId);
@@ -5360,7 +5391,7 @@ async function respondApproval(sessionId: string, id: string, approved: boolean)
   if (!current?.approvals.has(id) || pendingApprovals.has(approvalKey)) return;
   pendingApprovals.add(approvalKey); renderApprovalBar(); btwPanel.event(sessionId, 'approval');
   try {
-    await call('respond_approval', { sessionId, requestId: id, approved });
+    await call('respond_approval', { sessionId, requestId: id, approved, attended: true });
     current.approvals.delete(id); current.revision++;
     // Answered here: the native cancellation event may never reach this window.
     cancelRequest('approval', sessionId, id);
@@ -5789,13 +5820,13 @@ function renderComposer(): void {
       provider: () => session()?.provider ?? s.provider,
       snapshot: () => isPendingDraft(s.id)
         ? Promise.resolve({ commands: [], warnings: [] })
-        : call<{ commands: SlashCommand[]; warnings: string[] }>('list_slash_commands', { sessionId: s.id, cachedOnly: true }).then(withWake),
+        : call<{ commands: SlashCommand[]; warnings: string[] }>('list_slash_commands', { attended: true, sessionId: s.id, cachedOnly: true }).then(withWake),
       load: async force => {
         if (isPendingDraft(s.id)) {
           await taskCreation;
           return { commands: [], warnings: [] };
         }
-        return call<{ commands: SlashCommand[]; warnings: string[] }>('list_slash_commands', { sessionId: s.id, force }).then(withWake);
+        return call<{ commands: SlashCommand[]; warnings: string[] }>('list_slash_commands', { attended: true, sessionId: s.id, force }).then(withWake);
       },
       select: () => state.drafts.set(s.id, prompt.value),
     });
@@ -5810,6 +5841,7 @@ function renderComposer(): void {
         ]);
         return /^#?\d+$/.test(query.trim()) ? [...references, ...files] : [...files, ...references];
       },
+      apps: () => computerUseHost && localTask(s),
       select: () => state.drafts.set(s.id, prompt.value),
     });
   }
@@ -6040,7 +6072,7 @@ async function startHubTask({ projectId, prompt, title, link, send: start }: { p
       field = promptField();
       const replace = (next: Session) => { const index = state.sessions.findIndex(item => item.id === next.id); if (index >= 0) state.sessions[index] = next; };
       if (link) replace(await call<Session>('set_task_link', { sessionId: task.id, kind: link.kind, link }));
-      if (title) { await call('update_session', { sessionId: task.id, title }); const current = taskOf(task.id); if (current) current.title = title; }
+      if (title) { await call('update_session', { attended: true, sessionId: task.id, title }); const current = taskOf(task.id); if (current) current.title = title; }
       renderNavigation(); renderHeader();
       if (!field || field !== promptField() || field.dataset.sessionId !== task.id || openedDraft(projectId)?.id !== task.id
         || edited.has(field) || field.value || draftKept(task.id) || !voiceDictation.prepareSubmit()) return false;
@@ -6153,8 +6185,12 @@ function showBoardTaskForm(task?: Session): void {
   modal(task ? 'Task details' : 'Add task', `<form id="board-task-form" class="board-task-form" data-project-id="${escape(p.id)}" ${task ? `data-session-id="${escape(task.id)}"` : ''}><p class="board-task-project">${icon('folder')}${escape(projectTitle(p))}</p><label class="field-label" for="board-task-title">Task title</label><input id="board-task-title" name="title" maxlength="200" placeholder="What needs to be done?" value="${escape(task?.title ?? '')}" required><label class="field-label" for="board-task-description">Task description</label><textarea id="board-task-description" name="description" rows="5" maxlength="${MESSAGE_LIMIT}" placeholder="Describe the outcome, context, and anything the agent should know.">${escape(task?.taskDescription ?? '')}</textarea><div class="dialog-footer"><button type="button" class="secondary-button" data-action="close-dialog">Cancel</button><button class="primary-button">${task ? 'Save details' : 'Add to pending'}</button></div></form>`);
   document.querySelector<HTMLInputElement>('#board-task-title')?.focus();
   const description = document.querySelector<HTMLTextAreaElement>('#board-task-description')!;
-  description.setAttribute('aria-description', 'Type @ to mention a project file.');
+  const apps = !task || localTask(task);
+  description.setAttribute('aria-description', apps && appsAvailable() ? 'Type @ to mention a project file, or a running app.' : 'Type @ to mention a project file.');
   boardMentionPicker = mountFileMentions(description, {
+    apps: () => apps,
+    // Opening Settings closes this modal and its typed task, so the board offers app rows only.
+    settingsHints: false,
     contextKey: () => `${p.id}:${task?.id ?? ''}:${task?.worktreePath ?? p.path}`,
     search: query => call<FileEntry[]>('search_files', { projectId: p.id, ...(task && !isPendingDraft(task.id) ? { sessionId: task.id } : {}), query, limit: 40 }),
   });
@@ -6204,7 +6240,7 @@ async function changeTaskStage(s: Session, stage: TaskStage, offer = true): Prom
   configuringSessions.add(s.id);
   try {
     // There is no archive any more: an archived task left over (old data, a mirror) is settled, and reopening clears the flag.
-    if (stage !== 'completed' && s.archived) await call('update_session', { sessionId: s.id, archived: false });
+    if (stage !== 'completed' && s.archived) await call('update_session', { attended: true, sessionId: s.id, archived: false });
     const changed = await call<Session>('set_task_stage', { sessionId: s.id, stage });
     const index = state.sessions.findIndex(task => task.id === s.id); if (index >= 0) state.sessions[index] = changed;
     if (removedWorktree) {
@@ -6268,8 +6304,8 @@ function readBoardDescription(id: string): Promise<string | undefined> {
   return promise;
 }
 /** A linked pull request turned merged (a refresh saw it, or a merge completed in-app): settle the task
- *  when auto-settle asks for it. Everything here is reactive and silent — no dialog, no error toast,
- *  no retry; a refusal (running agent, active architect team) just leaves the task as it was. */
+ *  when auto-settle asks for it. No dialog and no automatic retry; a refusal (running agent, active architect team)
+ *  leaves the task as it was, and a failed worktree removal is named in the settle toast, with Retry. */
 async function maybeAutoSettle(id: string, link: TaskLink, prevState: string | null, nextState: string): Promise<void> {
   try {
     const task = taskOf(id);
@@ -6283,20 +6319,33 @@ async function maybeAutoSettle(id: string, link: TaskLink, prevState: string | n
     const settled = taskOf(id);
     if (!settled || before === 'completed' || taskStage(settled) !== 'completed') return;
     // Second opt-in: remove the worktree only once settled, and only when it is clean, merged and published.
-    let removed = false;
+    let removed = '', removeFailed = false;
     if (autoSettleRemoveEnabled() && settled.worktreePath) {
-      const status = await call<WorktreeStatus | null>('worktree_status', { sessionId: id }).catch(() => null);
+      const status = await call<WorktreeStatus | null>('worktree_status', { sessionId: id, attended: true }).catch(() => null);
       const current = taskOf(id);
       if (status && current && taskStage(current) === 'completed' && shouldRemoveWorktree({ removeEnabled: true, exists: status.exists, clean: status.clean, merged: status.merged, hasUpstream: status.hasUpstream, ahead: status.ahead })) {
-        try { const removal = await call<WorktreeRemoval>('remove_worktree', { sessionId: id, deleteBranch: true }); removed = removal.removed; } catch { /* The checkout stays; the task is still settled. */ }
+        try { if (await removeSettledWorktree(id)) removed = ' · worktree removed'; } catch (error) { removeFailed = true; removed = `. ${removalFailure(error)}`; }
       }
     }
-    notify(`#${link.number} merged — task settled${removed ? ' · worktree removed' : ''}`, () => {
+    const undo = () => {
       // Undo restores the stage only.
       const again = taskOf(id); if (!again) return;
       run(changeTaskStage(again, before).catch(() => undefined));
-    });
+    };
+    if (!removeFailed) return notify(`#${link.number} merged — task settled${removed}`, undo);
+    notify(`#${link.number} merged — task settled${removed}`, [{ label: 'Retry', run: () => run(retrySettledRemoval(id)) }, { label: 'Undo', run: undo, quiet: true }], { tone: 'warn' });
   } catch { /* An automatic settle never nags. */ }
+}
+const removeSettledWorktree = async (id: string): Promise<boolean> =>
+  (await call<WorktreeRemoval>('remove_worktree', { sessionId: id, deleteBranch: true, attended: true })).removed;
+const removalFailure = (error: unknown): string => `Couldn’t remove the worktree: ${errorText(error).replace(/^Refused:\s*/, '').split('\n')[0].slice(0, 160)}`;
+/** The settle toast's Retry: the same removal, asked for by the user this time, so a failure says so again. */
+async function retrySettledRemoval(id: string): Promise<void> {
+  try {
+    notify(await removeSettledWorktree(id) ? 'Worktree removed' : 'The worktree was already gone');
+  } catch (error) {
+    notify(removalFailure(error), { label: 'Retry', run: () => run(retrySettledRemoval(id)) }, { tone: 'warn' });
+  }
 }
 let sessionsReload = 0;
 let sessionsLoading: Promise<void> | null = null, sessionsTrailing: Promise<void> | null = null;
@@ -6353,9 +6402,9 @@ async function startBoardTask(id: string): Promise<void> {
       state.messages = [...state.messages, { id: transientId--, sessionId: id, role: 'user', content: text, createdAt: Date.now() }];
       render();
     } else renderNavigation();
-    // A mirror's team (if any) runs on its host, which starts it from the routed prompt.
+    // A mirror's team runs on its host. Task text may not be this person's (`fromTask`: an unattended team run).
     const team = await loadTeam(id) && !selected.remoteDevice;
-    await call(team ? 'architect_start' : 'start_task', { sessionId: id, ...(team ? { text } : {}) });
+    await call(team ? 'architect_start' : 'start_task', { sessionId: id, ...(team ? { text, fromTask: true } : {}) });
   } catch (error) {
     if (started) {
       setLiveStream(id);
@@ -6743,6 +6792,12 @@ function reportVisibleSessions(force = false): Promise<unknown> | undefined {
   try { sessionStorage.setItem(VISIBLE_SESSION_GEN_KEY, String(visibleSessionGen)); } catch { /* Keep reporting in memory. */ }
   const payload: Record<string, unknown> = { sessionId, secondarySessionId, generation: visibleSessionGen, viewerId: webSocketViewerId ?? webViewerId };
   if (extras.length) payload.extraSessionIds = extras;
+  // Web viewers report separately and cannot change desktop observation.
+  // Loom is optional, so its IPC never holds up opening a live thread.
+  if (!webMode) {
+    const visibleIds = [sessionId, secondarySessionId, ...extras].filter(id => id !== null);
+    void loomSetObservedSessions(visibleIds, sessionId).catch(() => undefined);
+  }
   // A failed report is sent again by the next change: Rust still holds the old set and drops this one's live events.
   return visibleSessionRequest = call('set_visible_session', payload).catch(error => {
     if (visibleSessionReport === key) visibleSessionReport = '';
@@ -7337,7 +7392,7 @@ const RUN_SAFE_SLASH = new Set([...SIDE_SAFE_SLASH, 'status']);
  *  commands that would act on the open thread are refused with a notice. */
 async function btwSlash(side: Session, text: string, toolbar: HTMLElement | null, ownsPanel: () => boolean): Promise<boolean | string> {
   if (!isSlashDraft(text)) return false;
-  const resolved = await call<{ action: string | null; arguments: string }>('resolve_slash_command', { sessionId: side.id, text });
+  const resolved = await call<{ action: string | null; arguments: string }>('resolve_slash_command', { attended: true, sessionId: side.id, text });
   if (!ownsPanel()) return false;
   const action = resolved.action, args = resolved.arguments;
   if (!action || action === 'btw') return false;
@@ -7347,7 +7402,7 @@ async function btwSlash(side: Session, text: string, toolbar: HTMLElement | null
     if (trigger) await (action === 'model' ? showModel(trigger, side) : showMode(trigger, side));
     return true;
   }
-  if (action === 'rename' && args) { await call('update_session', { sessionId: side.id, title: args }); side.title = args; renderNavigation(); btwPanel.refresh(); return true; }
+  if (action === 'rename' && args) { await call('update_session', { attended: true, sessionId: side.id, title: args }); side.title = args; renderNavigation(); btwPanel.refresh(); return true; }
   if (SIDE_SAFE_SLASH.has(action) || (action === 'plan' && (!args || ['on', 'off'].includes(args)))) { await performSlashAction(action, args, side); return true; }
   notify(`Open the side thread as a full thread to use ${text.split(/\s/)[0]}.`);
   return true;
@@ -7401,12 +7456,12 @@ async function performSlashAction(action: string, argumentsText: string, task: S
       break;
     case 'usage': case 'hooks': case 'preferences': case 'imports': case 'conversations': case 'plugins': case 'jobs': openCommandPanel(task, action, argumentsText); break;
     case 'fork': {
-      const fork = await call<Session>('fork_codex_task', { sessionId: task.id }); state.sessions.unshift(fork); await selectSession(fork.id, true);
+      const fork = await call<Session>('fork_codex_task', { attended: true, sessionId: task.id }); state.sessions.unshift(fork); await selectSession(fork.id, true);
       if (argumentsText) await instruction(fork, argumentsText); break;
     }
     case 'archive': {
       if (task.id === state.sessionId) design.discardPendingWrites();
-      await call('archive_codex_task', { sessionId: task.id });
+      await call('archive_codex_task', { attended: true, sessionId: task.id });
       task.archived = true; design.syncReadOnly(); render(); break;
     }
     case 'delete': await openHarnessConsole(task, '/delete'); break;
@@ -7453,7 +7508,7 @@ async function performSlashAction(action: string, argumentsText: string, task: S
     case 'resume': showCommands(); break;
     case 'rename':
       if (!argumentsText) showRename();
-      else { await call('update_session', { sessionId: task.id, title: argumentsText }); task.title = argumentsText; renderNavigation(); renderHeader(); }
+      else { await call('update_session', { attended: true, sessionId: task.id, title: argumentsText }); task.title = argumentsText; renderNavigation(); renderHeader(); }
       break;
     case 'copy': {
       const answer = [...state.messages].reverse().find(message => message.role === 'assistant' && message.content.trim());
@@ -7483,6 +7538,7 @@ const queueOps = createQueueOps({
   noteQueueHold: id => { queueHoldVersion.set(id, ++queueClock); },
 });
 const { steeringQueued, notSteered, queueOf, setQueue, mutateQueue, addQueueEntry, refreshChangedQueue, setQueueHold, steers, steer, steerEvent, steerOrQueue, refreshComposer, queueAction, dispatchQueue, deliverQueued } = queueOps;
+type SendOrigin = import('./message-queue-ops').SendOrigin;
 // Snapshot requests and live events share an order, even when their replies arrive out of order.
 let queueClock = 0;
 const queueListVersion = new Map<string, number>();
@@ -7563,7 +7619,7 @@ async function submitRunningDraft(mode: 'command' | 'queue' | 'steer'): Promise<
     const unchanged = () => draftWaitingSends.get(s.id) === waiting && state.generation === generation && intentHolds(held, true);
     if (!unchanged() || btwFromComposer(promptItems)) return;
     if (mode === 'command' && isSlashDraft(text)) {
-      const resolved = await call<{ action: string | null; arguments: string }>('resolve_slash_command', { sessionId: s.id, text }).catch(() => null);
+      const resolved = await call<{ action: string | null; arguments: string }>('resolve_slash_command', { attended: true, sessionId: s.id, text }).catch(() => null);
       if (!unchanged()) return;
       if (resolved?.action && RUN_SAFE_SLASH.has(resolved.action)) {
         const finishSubmit = voiceDictation.beginSubmit(s.id); if (!finishSubmit) return;
@@ -7724,7 +7780,7 @@ function scheduleLimitResumes(): void {
       continue;
     }
     if (task.resumeAtReset) {
-      if (!webMode && !finishingStreams.has(id)) run(continueAfterLimit(task));
+      if (!webMode && !finishingStreams.has(id)) run(continueAfterLimit(task, undefined, { followUp: true }));
       continue;
     }
     const previous = passedLimitResets.get(id);
@@ -7740,11 +7796,12 @@ function scheduleLimitResumes(): void {
   if (Number.isFinite(next)) limitTimer = window.setTimeout(scheduleLimitResumes, Math.min(next - now, 2147483647));
 }
 /** Recovery runs before queued follow-ups: continue the task, then the queue delivers when that run ends. */
-async function continueAfterLimit(task: Session, text = 'Continue where you left off.'): Promise<void> {
+/** The timer's automatic resume is a follow-up that takes the run's origin; a click on the banner is attended. */
+async function continueAfterLimit(task: Session, text = 'Continue where you left off.', origin: SendOrigin): Promise<void> {
   if (teamHeld(task.id)) return clearLimit(task);
   // The run's saved page is still landing: a click on the banner waits for it rather than being lost.
   const finishing = finishingStreams.get(task.id);
-  if (finishing && !finishing.error) { window.setTimeout(() => void continueAfterLimit(task, text), 50); return; }
+  if (finishing && !finishing.error) { window.setTimeout(() => void continueAfterLimit(task, text, origin), 50); return; }
   if (task.archived || isRunning(task.id) || state.queueBusy.has(task.id) || finishing) return;
   const hold = state.queueHolds.get(task.id);
   if (hold === 'limited' || hold === 'reset') setQueueHold(task.id);
@@ -7752,7 +7809,7 @@ async function continueAfterLimit(task: Session, text = 'Continue where you left
   state.queueBusy.add(task.id);
   try {
     const at = Date.now();
-    await deliverQueued(task, { id: '', sessionId: task.id, position: 0, text, attachments: [], createdAt: at, updatedAt: at });
+    await deliverQueued(task, { id: '', sessionId: task.id, position: 0, text, attachments: [], createdAt: at, updatedAt: at }, origin);
     task.limitedAt = null; task.limitedUntil = null;
   } catch (error) { notifyError(errorText(error)); }
   finally { state.queueBusy.delete(task.id); if (task.id === state.sessionId) renderComposer(); renderNavigation(); }
@@ -7771,7 +7828,7 @@ async function continueOnConnection(task: Session, id: string): Promise<void> {
   const from = taskConnection(task)?.name ?? `the default ${provider(task.provider)?.name ?? task.provider} setup`;
   onNamedConnections(await call('connection_assign', { sessionId: task.id, connectionId: id }));
   task.resumeId = null;
-  await continueAfterLimit(task, `Continue where you left off. (Moved to the connection “${target.name}” because ${from} reached its usage limit.)`);
+  await continueAfterLimit(task, `Continue where you left off. (Moved to the connection “${target.name}” because ${from} reached its usage limit.)`, { attended: true });
 }
 /** Drops a task's limit; a team held by it retries on the scheduler's next tick. */
 async function clearLimit(task: Session): Promise<void> {
@@ -7783,7 +7840,7 @@ async function clearLimit(task: Session): Promise<void> {
 }
 async function limitAction(action: string, element: HTMLElement): Promise<void> {
   const s = session(); if (!s) return;
-  if (action === 'limit-continue') return continueAfterLimit(s);
+  if (action === 'limit-continue') return continueAfterLimit(s, undefined, { attended: true });
   if (action === 'limit-switch') return continueOnConnection(s, element.dataset.connection ?? '');
   if (action === 'limit-dismiss') return clearLimit(s);
   if (action === 'limit-resume-at-reset') {
@@ -7917,7 +7974,7 @@ async function councilKeepFixing(sessionId: string): Promise<void> {
   if (isRunning(task.id)) throw new Error('The team is already working.');
   // Its failure is the card's to show: the user's real queue keeps whatever hold it had.
   const hold = state.queueHolds.get(task.id), at = Date.now();
-  try { await deliverQueued(task, { id: '', sessionId: task.id, position: 0, text: 'Keep fixing until every reviewer reaches the target.', attachments: [], createdAt: at, updatedAt: at }); }
+  try { await deliverQueued(task, { id: '', sessionId: task.id, position: 0, text: 'Keep fixing until every reviewer reaches the target.', attachments: [], createdAt: at, updatedAt: at }, { attended: true }); }
   catch (error) { setQueueHold(task.id, hold); throw error; }
 }
 /** Threads whose first send waits on Council or Design mode turning on: a second Enter meanwhile sends nothing. */
@@ -8040,9 +8097,9 @@ async function dispatchDraft(captured?: SendIntent): Promise<void> {
   const promptItems = intent?.promptItems ?? attachments.list(s.id);
   if (isWake(text)) { await wakeFromComposer(s, text); return; }
   const bot = sidebarBots.find(item => item.desktopSession === s.id);
-  const hasBotAttachments = Boolean(bot && (state.attachments.length || state.browserAttachments.get(s.id)?.length || promptItems.length || state.moodboardAttachments.get(s.id)?.some(item => item.projectId === s.projectId)));
+  const hasAttachments = Boolean(state.attachments.length || state.browserAttachments.get(s.id)?.length || promptItems.length || state.moodboardAttachments.get(s.id)?.some(item => item.projectId === s.projectId));
   if (councilFirstSends.has(s.id) || designModeFirstSends.has(s.id)) return;
-  if ((!text && !hasBotAttachments) || s.archived || taskStage(s) === 'completed' || isRunning() || finishingStreams.has(s.id) || threadLoading() || state.messagesError || taskBusyConfiguring(s.id)) return;
+  if ((!text && !hasAttachments) || s.archived || taskStage(s) === 'completed' || isRunning() || finishingStreams.has(s.id) || threadLoading() || state.messagesError || taskBusyConfiguring(s.id)) return;
   clearComposerNote(s);
   if (await holdForProjectHint(s, text, generation)) return;
   if (remoteOffline(s)) { renderComposer(); return; }
@@ -8095,7 +8152,7 @@ async function dispatchDraft(captured?: SendIntent): Promise<void> {
   try {
     if (screenshots.length + attachments.imageIds(promptItems).length > MAX_IMAGES) throw new Error(`Attach up to ${MAX_IMAGES} images per message, including browser screenshots.`);
     if (isSlashDraft(text)) {
-      const resolved = await call<{ action: string | null; arguments: string; acceptsAttachments?: boolean }>('resolve_slash_command', { sessionId: s.id, text });
+      const resolved = await call<{ action: string | null; arguments: string; acceptsAttachments?: boolean }>('resolve_slash_command', { attended: true, sessionId: s.id, text });
       if (state.sessionId !== s.id || state.generation !== commandGeneration || promptField()?.value !== draft) throw new Error('Your task or message changed while commands were loading. Send it again.');
       if (!resolved.action && resolved.acceptsAttachments === false && (filePaths.length || browserItems.length || moodboardItems.length || promptItems.length)) throw new Error('This command does not accept attachments. Remove them before running it.');
       if (resolved.action) {
@@ -8143,7 +8200,7 @@ async function dispatchDraft(captured?: SendIntent): Promise<void> {
     const references = hasReferences ? await github.contextFor(s.projectId, s.id, text) : '';
     const brief = hasBotBrief ? await botTaskBrief(s) : '';
     const rawContent = text + contexts.join('') + browserContextText(browserItems) + attachments.contextFor(promptItems) + references + brief + (typeof saver === 'string' ? saver : await saver);
-    const content = rawContent || (bot ? 'Please review the attached material.' : rawContent);
+    const content = rawContent || 'Please review the attached material.';
     const sentIds = new Set(browserItems.map(item => item.id));
     const remaining = (state.browserAttachments.get(s.id) ?? []).filter(item => !sentIds.has(item.id));
     if (remaining.length) state.browserAttachments.set(s.id, remaining); else state.browserAttachments.delete(s.id);
@@ -8158,7 +8215,7 @@ async function dispatchDraft(captured?: SendIntent): Promise<void> {
     // The request leaves before anything is drawn, so the agent starts while the bubble paints. A bot's own
     // conversation goes through the bot, which adds its brief and memories.
     const sending = bot ? call('bot_message', { botId: bot.id, text: content, imageIds, moodboardIds: moodboardItems.map(item => item.id) })
-      : call(teams.get(s.id) && !s.remoteDevice && !moodboardItems.length ? 'architect_start' : 'send_message', { sessionId: s.id, text: content, imageIds, moodboardIds: moodboardItems.map(item => item.id) });
+      : call(teams.get(s.id) && !s.remoteDevice && !moodboardItems.length ? 'architect_start' : 'send_message', { sessionId: s.id, text: content, imageIds, moodboardIds: moodboardItems.map(item => item.id), attended: true });
     sending.catch(() => undefined);
     // The bridge awaits its cached transport import. Let it invoke before the synchronous transcript and composer work.
     await Promise.resolve();
@@ -8366,11 +8423,11 @@ async function createBtw(main: Session, prompt: string): Promise<BtwLink> {
     }
     const draft = btwDrafts.get(main.id);
     if (draft) side = await (await import('./btw-panel')).applyBtwDraft(call, draft, side);
-    await call('update_session', { sessionId: side.id, title });
+    await call('update_session', { attended: true, sessionId: side.id, title });
   } catch (error) {
     // Never leave a half-set-up task behind; the panel keeps its picks and the /btw text comes back.
     const created = side;
-    await call('delete_session', { sessionId: created.id }).catch(() => undefined);
+    await call('delete_session', { attended: true, sessionId: created.id }).catch(() => undefined);
     state.sessions = state.sessions.filter(task => task.id !== created.id);
     throw error;
   }
@@ -8416,7 +8473,7 @@ async function deliverBtw(main: Session, text: string): Promise<void> {
     sentLink = context.link;
     writeLink(localStorage, main.id, sentLink);
     if (showing()) btwPanel.sent(side.id, sentPrompt(side, content, Date.now()));
-    await call('send_message', { sessionId: side.id, text: content, imageIds: [], moodboardIds: [] });
+    await call('send_message', { sessionId: side.id, text: content, imageIds: [], moodboardIds: [], attended: true });
   } catch (error) {
     side.status = 'idle'; setLiveStream(side.id);
     // Roll back only our own write; a New side thread chosen meanwhile stays.
@@ -8956,7 +9013,7 @@ async function refreshInspector(): Promise<void> {
   state.inspectorLoading = true; renderInspector();
   const id = p.id, folders = [...state.openFolders], context = workspaceContext(), key = workspaceKey();
   const [results, children] = await Promise.all([
-    Promise.allSettled([call<GitStatus>('git_status', context), call<FileEntry[]>('list_files', { ...context, path: '' }), call<JjStatus>('jj_status', context)]),
+    Promise.allSettled([call<GitStatus>('git_status', { ...context, attended: true }), call<FileEntry[]>('list_files', { ...context, path: '' }), call<JjStatus>('jj_status', { ...context, attended: true })]),
     Promise.allSettled(folders.map(path => call<FileEntry[]>('list_files', { ...context, path }))),
   ]);
   if (request !== inspectorRequest || id !== state.projectId || key !== workspaceKey()) return;
@@ -9275,21 +9332,21 @@ function showChangesView(target: HTMLElement, key: string): void {
     target.replaceChildren(host);
     const context = workspaceContext();
     changesView = mountChangesView(host, {
-      loadDiff: (path, staged) => call<string>('git_diff', { ...context, path, staged }),
+      loadDiff: (path, staged) => call<string>('git_diff', { ...context, path, staged, attended: true }),
       stage: (paths, staged) => stage(paths, staged),
-      commit: async message => { const result = await call<string>('git_commit', { ...context, message }); await refreshInspector(); notify(result || 'Changes committed'); },
+      commit: async message => { const result = await call<string>('git_commit', { ...context, message, attended: true }); await refreshInspector(); notify(result || 'Changes committed'); },
       generate: () => {
         const choice = commitMessageChoice();
-        return call<string>('commit_message_generate', { ...context, provider: choice.provider, model: choice.model, staged: !includeUnstaged() });
+        return call<string>('commit_message_generate', { ...context, provider: choice.provider, model: choice.model, staged: !includeUnstaged(), attended: true });
       },
       openFile: path => { state.inspectorTab = 'files'; run(openFile(path, 'file')); },
       refresh: () => run(refreshInspector()),
       notify, notifyError,
       choose: (anchor, title, items, onSelect, live) => void showChoices(anchor, { title, width: 260, actions: !items.some(item => item.selected !== undefined), items, keepOpen: live?.keepOpen, onOpen: live?.onOpen, afterClose: live?.onClose, onSelect: id => { if (!live?.keepOpen?.(id)) closeChoiceMenu(); onSelect(id); } }),
       compare: {
-        branches: () => call<BranchList>('git_branches', context),
-        files: (base, commit) => call<GitCompare>('git_compare', { ...context, base, commit }),
-        diff: (base, commit, path) => call<string>('git_compare_diff', { ...context, base, commit, path }),
+        branches: () => call<BranchList>('git_branches', { ...context, attended: true }),
+        files: (base, commit) => call<GitCompare>('git_compare', { ...context, base, commit, attended: true }),
+        diff: (base, commit, path) => call<string>('git_compare_diff', { ...context, base, commit, path, attended: true }),
       },
       worktree: () => { if (!isPendingDraft(state.sessionId)) worktrees.openDialog(newTaskView() ? 'attach' : 'new'); },
     });
@@ -9457,10 +9514,15 @@ function drawInspector(): void {
     return;
   }
   if (state.jj?.isRepo && !state.jj.colocated) {
-    showJjPanel(target, state.jj, {
-      call, notify, notifyError, context: () => workspaceContext(), changed: status => { state.jj = status; },
-      openDiff: (path, patch) => { selectedFileContext = workspaceContext(); state.selectedFile = path; state.selectedContent = patch; state.selectedKind = 'diff'; state.selectedStaged = false; state.filePreviewLoading = false; inspectorSuppressed = false; state.inspector = chooseInspector(true); renderInspector(); },
-    });
+    const jj = state.jj;
+    target.innerHTML = '<p class="inspector-hint" role="status">Loading changes…</p>';
+    void import('./jj').then(({ showJjPanel }) => {
+      if (diffEpoch !== inspectorDiffEpoch || state.jj !== jj) return;
+      showJjPanel(target, jj, {
+        call: (command, args) => call(command, { ...args, attended: true }), notify, notifyError, context: () => workspaceContext(), changed: status => { state.jj = status; },
+        openDiff: (path, patch) => { selectedFileContext = workspaceContext(); state.selectedFile = path; state.selectedContent = patch; state.selectedKind = 'diff'; state.selectedStaged = false; state.filePreviewLoading = false; inspectorSuppressed = false; state.inspector = chooseInspector(true); renderInspector(); },
+      });
+    }).catch(error => { if (diffEpoch === inspectorDiffEpoch) target.textContent = errorText(error); });
     return;
   }
   if (!state.git?.isRepo) { target.innerHTML = '<div class="inspector-empty">'+icon('branch')+'<h3>No Git repository</h3><p>Open a Git repository to review changes.</p></div>'; return; }
@@ -9497,7 +9559,7 @@ async function openFile(path: string, kind: 'file' | 'diff', staged = false, con
     await fileTabs.open(path, context, source);
     ++fileRequest; state.selectedKind = ''; renderInspector(); return;
   }
-  const request = ++fileRequest, generation = state.generation; const content = await call<string>('git_diff', { ...context, path, staged }); if (request !== fileRequest || p.id !== state.projectId || generation !== state.generation) return;
+  const request = ++fileRequest, generation = state.generation; const content = await call<string>('git_diff', { ...context, path, staged, attended: true }); if (request !== fileRequest || p.id !== state.projectId || generation !== state.generation) return;
   selectedFileContext = { ...context };
   state.selectedFile = path; state.selectedContent = content; state.selectedKind = kind; state.selectedStaged = staged; state.filePreviewLoading = false; inspectorSuppressed = false; state.inspector = userInitiated ? chooseInspector(true) : true; renderInspector();
 }
@@ -9510,7 +9572,7 @@ function attachFile(path: string): void {
 async function stage(paths: string[], staged: boolean): Promise<void> {
   if (!project() || !paths.length) return;
   const generation = state.generation;
-  await call('git_stage', { ...workspaceContext(), paths, staged });
+  await call('git_stage', { ...workspaceContext(), paths, staged, attended: true });
   if (generation !== state.generation) return;
   state.selectedKind = ''; await refreshInspector();
 }
@@ -10291,7 +10353,7 @@ async function showMode(anchor: HTMLElement, target = session()): Promise<void> 
     if (!chosen) throw new Error('Choose an available approval behavior.');
     configuringSessions.add(s.id);
     try {
-      await call('update_session', { sessionId: s.id, mode: id as Mode });
+      await call('update_session', { attended: true, sessionId: s.id, mode: id as Mode });
       if (s.id === state.sessionId) resetPrewarm();
       const saved = taskOf(s.id); if (saved) saved.mode = id as Mode;
       architectView?.modeChanged();
@@ -10431,6 +10493,7 @@ async function showSidebarTaskMenu(row: HTMLElement, point?: { x: number; y: num
     ] : [],
     ...id === state.sessionId || tiles.has(id) ? [] : [{ id: 'beside', label: 'Open beside', icon: 'panel', separator: true }],
     { id: 'rename', label: 'Rename…', icon: 'edit', separator: id === state.sessionId || tiles.has(id) },
+    ...userProjects().some(p => p.id === task.projectId) ? [{ id: 'project-icon', label: 'Project icon…', icon: 'images' }] : [],
     ...task.archived ? [] : [{ id: 'wake', label: 'Schedule a wake-up…', icon: 'clock' }],
     ...id === state.sessionId ? [] : [{ id: 'unread', label: unread ? 'Mark as read' : 'Mark as unread', icon: 'chat' }],
     ...branch && !task.archived && !task.remoteDevice ? [{ id: 'branch-task', label: `New task from ${branch}…`, icon: 'worktree' }] : [],
@@ -10448,6 +10511,7 @@ async function showSidebarTaskMenu(row: HTMLElement, point?: { x: number; y: num
     if (choice === 'stage' || choice === 'delete') { sidebarTaskAction(choice === 'stage' ? done ? 'reopen' : 'complete' : choice, id); return; }
     // Renames the row's task in place; the open thread stays open.
     if (choice === 'rename') { showRename(task); return; }
+    if (choice === 'project-icon') { run(showProjectIcon(anchor, task.projectId, point)); return; }
     if (choice === 'branch-task') { await selectSession(id); worktrees.openDialog('new'); return; }
     if (choice === 'unread') {
       const seen = unreviewed ??= readCollapsed(localStorage, UNREVIEWED_KEY);
@@ -10597,6 +10661,15 @@ function sidebarShortcut(event: KeyboardEvent): boolean {
 function projectAppIcon(projectId: string, name: string): string {
   return projectIconHtml(projectId, name, id => call<string | null>('project_icon', { projectId: id }), () => renderNavigation());
 }
+/** The project's icon menu (src/project-icon-picker.ts); a change reloads the icon everywhere it shows. */
+async function showProjectIcon(anchor: HTMLElement, projectId: string, point?: { x: number; y: number }): Promise<void> {
+  const project = userProjects().find(p => p.id === projectId);
+  if (!project) return;
+  await showChoices(anchor.isConnected ? anchor : $('#navigation'), async () => (await import('./project-icon-picker')).projectIconMenu({
+    call, modal, closeModal, notifyError,
+    changed: id => { forgetProjectIcon(id); renderNavigation(); },
+  }, { id: project.id, title: projectTitle(project) }, point));
+}
 let projectFilterMenu: { setItems(items: ChoiceOptions['items']): void } | undefined;
 function projectFilterItems(): ChoiceOptions['items'] {
   return [
@@ -10678,7 +10751,7 @@ function showDeleteTask(task = session()): void {
     confirm.disabled = true; confirm.setAttribute('aria-busy', 'true'); error.hidden = true;
     void (async () => {
       try {
-        const result = await call<{deletedSessionIds: string[]}>('delete_session', { sessionId: task.id });
+        const result = await call<{deletedSessionIds: string[]}>('delete_session', { attended: true, sessionId: task.id });
         if (chatTask(task)) await forgetChat(task.projectId);
         removeDeletedSessions(result.deletedSessionIds);
         if (ownsDialog()) closeModal();
@@ -10714,6 +10787,7 @@ async function showSettings(section?: import('./settings').SettingsSection, inte
   settingsReturnFocus = document.activeElement as HTMLElement | null;
   host.hidden = false;
   $('.workspace').classList.add('settings-open');
+  coverWorkspace(true);
   // Settings covers the workspace before its module has loaded: hold focus on the page meanwhile, so a key pressed in
   // that window (Escape) reaches the app's handler instead of a hidden Full View Studio underneath.
   if (!host.contains(document.activeElement)) { host.tabIndex = -1; host.focus({ preventScroll: true }); }
@@ -10813,7 +10887,7 @@ async function launchPandaOsAgent(options: import('./pandaos-settings').PandaOsL
     : await call<Session>('chat_create', { provider, model, mode: options.mode });
   if (installGuard) rememberPandaOsInstallLock(created.id);
   else if (title) {
-    try { await call('update_session', { sessionId: created.id, title }); created = { ...created, title }; }
+    try { await call('update_session', { attended: true, sessionId: created.id, title }); created = { ...created, title }; }
     catch { /* The chat keeps its default name; the setup still starts. */ }
   }
   state.projects = await call<Project[]>('list_projects');
@@ -10851,6 +10925,9 @@ async function showCrashSettings(): Promise<void> {
   group?.scrollIntoView({ block: 'nearest' });
   group?.querySelector<HTMLElement>('#crash-restart-enabled')?.focus({ preventScroll: true });
 }
+function coverWorkspace(covered: boolean): void {
+  for (const pane of document.querySelectorAll<HTMLElement>('.workspace>:is(.sidebar,.main-pane,.inspector)')) pane.inert = covered || pane.dataset.leaving !== undefined;
+}
 function closeSettings(): void {
   settingsView?.dispose(); settingsView = undefined;
   // Embedded settings can change the next Claude launch without a configuration event.
@@ -10861,6 +10938,7 @@ function closeSettings(): void {
   const host = $('#settings-page');
   host.hidden = true; host.replaceChildren(); host.removeAttribute('tabindex');
   $('.workspace').classList.remove('settings-open');
+  coverWorkspace(false);
   // The thread underneath settles back in (opacity only), instead of a hard cut.
   settleIn($('#transcript'), 0);
   (settingsReturnFocus?.isConnected ? settingsReturnFocus : $('#prompt'))?.focus({ preventScroll: true });
@@ -11284,7 +11362,7 @@ async function stopRemoteStart(s: Session, starting: NonNullable<ReturnType<type
     starting.cancelling = false; remoteStartCancels.delete(s.id); remoteStartAttached(starting.mirrorId ?? s.id);
     if (current) { current.status = 'Stopping agent'; current.revision++; clearAgentInputs(current); }
     renderStream(); renderComposer();
-    await call('stop_session', { sessionId: starting.mirrorId ?? s.id });
+    await call('stop_session', { attended: true, sessionId: starting.mirrorId ?? s.id });
   } catch (error) {
     starting.cancelling = false; remoteStartCancels.delete(s.id);
     if (previousEnding) runEndings.set(s.id, previousEnding); else runEndings.delete(s.id);
@@ -11299,7 +11377,7 @@ async function stopTask(s: Session): Promise<void> {
   const current = state.streams.get(s.id);
   if (current) { current.status = 'Stopping agent'; current.revision++; clearAgentInputs(current); renderStream(); btwPanel.event(s.id, 'status'); }
   const team = teams.get(s.id) && !s.remoteDevice;
-  await call(team ? 'architect_control' : 'stop_session', { sessionId: s.id, ...(team ? { action: 'stop' } : {}) });
+  await call(team ? 'architect_control' : 'stop_session', { attended: true, sessionId: s.id, ...(team ? { action: 'stop' } : {}) });
 }
 /* Cloud agents (docs/cloud-agents.md): connected cloud providers are "Run on" targets too,
  * whether or not Connect is signed in. A cloud task is an ordinary session with `cloud`. */
@@ -11428,7 +11506,7 @@ async function sendRemote(s: Session, target: RemoteTarget, draft: string, text:
   let accepted = false;
   configuringSessions.add(s.id); remoteChecks.add(s.id); renderComposer();
   try {
-    const check = await call<RemoteRepoCheck>('remote_repo_check', { projectId: s.projectId });
+    const check = await call<RemoteRepoCheck>('remote_repo_check', { projectId: s.projectId, attended: true });
     if (!check.repo) throw new Error(`${project() ? projectTitle(project()!) : 'This project'} has no GitHub remote, so it can’t run on another computer.`);
     if (behindText(check) && !await confirmBehind(target.name, check)) return;
     const contexts = await Promise.all(filePaths.map(path => fileContext(s, path)));
@@ -11495,7 +11573,7 @@ async function sendRemote(s: Session, target: RemoteTarget, draft: string, text:
       const current = state.streams.get(sessionId);
       if (current) { current.status = 'Stopping agent'; current.revision++; clearAgentInputs(current); }
       if (sessionId === state.sessionId) { renderStream(); renderComposer(); }
-      await call('stop_session', { sessionId });
+      await call('stop_session', { attended: true, sessionId });
     }
   } finally {
     if (!accepted) restoreComposerDraft(s, draft);
@@ -11970,13 +12048,13 @@ async function action(name: string, element: HTMLElement): Promise<void> {
     case 'sidebar-delete': sidebarTaskAction('delete', element.dataset.task!); break;
     case 'sidebar-more': { const row = element.closest('.task-row')?.querySelector<HTMLElement>('.task-item'); if (row) await showSidebarTaskMenu(row, undefined, element); break; }
     case 'toggle-section': {
-      if (state.query.trim()) break;
       const key = element.dataset.section!;
+      if (state.query.trim()) { toggleSearchFold(key); break; }
       if (!collapsedSections.delete(key)) collapsedSections.add(key);
       try { localStorage.setItem(COLLAPSED_SECTIONS_KEY, JSON.stringify([...collapsedSections])); } catch { /* per-launch preference only */ }
       renderNavigation(); break;
     }
-    case 'toggle-completed': if (state.query.trim()) break; completedOpen = !completedOpen; completedShown = COMPLETED_FIRST; try { localStorage.setItem(COMPLETED_OPEN_KEY, String(completedOpen)); } catch { /* per-launch preference only */ } renderNavigation(); break;
+    case 'toggle-completed': if (state.query.trim()) { toggleSearchFold('completed'); break; } completedOpen = !completedOpen; completedShown = COMPLETED_FIRST; try { localStorage.setItem(COMPLETED_OPEN_KEY, String(completedOpen)); } catch { /* per-launch preference only */ } renderNavigation(); break;
     case 'select-project': await selectProject(element.dataset.id!); break;
     case 'toggle-theme': toggleTheme(); break;
     case 'colors-settings': await showColorsSettings(); break;
@@ -12290,10 +12368,10 @@ document.addEventListener('submit', event => {
       if (form.id === 'board-task-form') { await saveBoardTaskForm(form, data); }
       else if (form.id === 'open-project-form') {
         const path = String(data.get('path') || '').trim(); if (!path) return; await addProject(path);
-      } else if (form.id === 'rename-form') { const title = String(data.get('title') || '').trim(); if (!title) return; await call('update_session', { sessionId: form.dataset.sessionId || state.sessionId, title }); closeModal(); await reloadSessions(); }
+      } else if (form.id === 'rename-form') { const title = String(data.get('title') || '').trim(); if (!title) return; await call('update_session', { attended: true, sessionId: form.dataset.sessionId || state.sessionId, title }); closeModal(); await reloadSessions(); }
       else if (form.id.startsWith('worktree-')) { await worktrees.submit(form, data); }
       else if (form.id.startsWith('github-')) { await github.submit(form, data); }
-      else if (form.id === 'commit-form') { const message = document.querySelector<HTMLTextAreaElement>('#commit-message')!.value.trim(); if (!message) { notify('Enter a commit message.'); return; } const result = await call<string>('git_commit', { ...workspaceContext(), message }); await refreshInspector(); notify(result || 'Changes committed'); }
+      else if (form.id === 'commit-form') { const message = document.querySelector<HTMLTextAreaElement>('#commit-message')!.value.trim(); if (!message) { notify('Enter a commit message.'); return; } const result = await call<string>('git_commit', { ...workspaceContext(), message, attended: true }); await refreshInspector(); notify(result || 'Changes committed'); }
     } finally { if (submitter?.isConnected) submitter.disabled = false; }
   })());
 });
@@ -12647,6 +12725,20 @@ function wireStartupFeatures(listening: Promise<unknown>[]): void {
     if (modelPickerCleanup?.taskId) closeModelPicker();
     if (session()) renderComposer();
   });
+  // Computer use's UI loads off the startup bundle. Computer tool rows drawn before they register (generic rows) are drawn again.
+  const taskTitle = (id: string) => state.sessions.find(task => task.id === id)?.title;
+  // Computer tool rows load their wording on first sight in any mode (web tab, non-Mac viewer, Mac with computer use off).
+  whenComputerDrawn(() => void import('./tool-trace-computer').then(trace => {
+    useComputerTrace(trace); renderTranscript(true);
+  }).catch(error => console.error('Computer tool rows unavailable.', error)));
+  // Native macOS desktop only (a web-access tab's host never answers computer_status): after first paint the lazy
+  // app-mention-search chunk reads the status and loads the prompts (computer-ui) when needed.
+  if (computerUseHost) afterBootPaint(() => import('./app-mention-search').then(search => search.startComputerUse({
+    taskTitle, notifyError, importUi: () => import('./computer-ui'),
+    loaded: trace => { useComputerTrace(trace); if (computerDrawnEarly()) renderTranscript(true); },
+  })).catch(error => console.warn('Computer use unavailable.', error)));
+  // The stop hotkey or the menu bar's Stop computer actions: prompts close on their own, so say it worked.
+  afterBootPaint(() => subscribe('computer-stopped' as 'sessions-changed', () => notify('Stopped computer actions. Always-allowed apps will ask again.')));
   // A dropped or lagged event stream may have missed anything: reload the list, the open thread and its queue.
   if (webMode) window.addEventListener('pandacode:web-resync', event => run(webResync(event as CustomEvent<{ viewerId: string | null }>)));
   // `pandacode --port` run while this app is open starts web access here instead of a second app. Only the desktop

@@ -46,6 +46,7 @@ mod code_search;
 mod commit_message;
 mod connections;
 mod crash_guard;
+mod disclaim;
 mod command_operations;
 mod context_recovery;
 mod conversation_fork;
@@ -64,6 +65,8 @@ mod github_hub;
 mod project_hint;
 mod project_icon;
 mod simulator;
+mod computer;
+mod pandadive;
 mod vm;
 mod secret_store;
 mod voice;
@@ -87,7 +90,11 @@ mod jev_decisions;
 mod local_models;
 mod local_servers;
 mod local_signing;
+pub(crate) mod loom;
 mod message_queue;
+mod turn_origin;
+mod turn_launch;
+pub(crate) use turn_launch::{launch_agent_started, launch_unattended};
 mod model_health;
 mod model_routing;
 mod moodboards;
@@ -126,6 +133,7 @@ pub use early_startup::boot_mark;
 pub(crate) use early_startup::*;
 pub(crate) use visible_session::*;
 use run_requests::{lock_agents, record_request_event, run_end, settle_account_switch, show_settled_stop};
+use turn_origin::Origin;
 mod jj;
 mod tray;
 mod headless;
@@ -138,6 +146,7 @@ pub use cloud_agents::handle_cloud_bridge;
 pub use headless::handle as handle_serve;
 pub use headless::handle_version;
 pub use crash_guard::handle as handle_crash_guard;
+pub use disclaim::handle as handle_disclaim_exec;
 
 pub use usage_keychain::handle_usage_keychain_helper;
 pub use voice::local::handle_speech_worker;
@@ -1544,6 +1553,781 @@ mod task_agent_tests {
         assert_eq!(store.session(&task.id).unwrap().status, "running");
     }
 }
+// The runtime and its host indexes share one lock. Never hold it across IPC, disk
+// access, or a store/agent lock. Tauri shares this state across all run sinks.
+struct LoomState {
+    live: Mutex<LoomLive>,
+    dir: PathBuf,
+    segments: Arc<loom::render_ir::SegmentCache>,
+    #[cfg(test)]
+    slot_root: PathBuf,
+}
+
+struct LoomLive {
+    observation: loom::observation::ObservationEngine,
+    interference: loom::interference::InterferenceLattice,
+    observed: HashSet<loom::ir::WorldId>,
+    writes: HashMap<loom::ir::WorldId, HashSet<String>>,
+    pending: HashMap<loom::ir::WorldId, HashMap<String, HashSet<String>>>,
+    frontier: u64,
+    stats: LoomTelemetry,
+    #[cfg(test)]
+    last_worker_fence: Option<loom::ir::FenceKind>,
+}
+
+#[derive(Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LoomTelemetry {
+    observed_sessions: usize,
+    folded_text: u64,
+    folded_tools: u64,
+    write_paths: u64,
+    compiled_segments: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LoomConflict {
+    path: String,
+    session_id: String,
+    intent: &'static str,
+}
+
+impl LoomState {
+    fn new(dir: &Path) -> Self {
+        Self {
+            live: Mutex::new(LoomLive {
+                observation: Default::default(),
+                interference: Default::default(),
+                observed: Default::default(),
+                writes: Default::default(),
+                pending: Default::default(),
+                frontier: 0,
+                stats: Default::default(),
+                #[cfg(test)]
+                last_worker_fence: None,
+            }),
+            dir: dir.to_owned(),
+            segments: Arc::default(),
+            #[cfg(test)]
+            slot_root: {
+                let scratch = dir.join(format!("loom-test-{}", uuid::Uuid::new_v4()));
+                std::fs::create_dir(&scratch).unwrap();
+                scratch
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for LoomState {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.slot_root);
+    }
+}
+
+impl LoomLive {
+    fn set_observed(&mut self, visible: Vec<String>, inspector: Option<String>) {
+        use loom::ir::*;
+        let next: HashSet<_> = visible.into_iter().chain(inspector)
+            .filter(|id| !id.is_empty()).map(WorldId).collect();
+        let consumer = ConsumerId::Ui("desktop".into());
+        for world in self.observed.difference(&next) {
+            self.observation.retire(world);
+        }
+        for world in next.difference(&self.observed) {
+            self.observation.observe(Observe {
+                world: world.clone(),
+                consumer: consumer.clone(),
+                interest: Interest::All,
+                #[cfg(test)]
+                deadline: Deadline(0),
+                #[cfg(test)]
+                authority: Authority::Authoritative,
+            });
+        }
+        self.stats.observed_sessions = next.len();
+        self.observed = next;
+    }
+
+    fn fence(&self, world: loom::ir::WorldId, kind: loom::ir::FenceKind) -> loom::ir::Fence {
+        use loom::ir::*;
+        self.observation.fence(Fence {
+            world,
+            kind,
+            frontier: Revision(Epoch(1), self.frontier),
+            required_observations: Vec::new(),
+        }, 0, 0).fence
+    }
+
+    fn filter_worker_event(&mut self, event: &mut CoalescedEvent, visible: bool, reads: &mut HashSet<String>) {
+        // Account for fences even when the desktop already suppressed this event.
+        if let Some(deliver) = self.worker_delivery(&event.0, visible, reads) {
+            event.1 = event.1 && deliver;
+        }
+    }
+
+    // None leaves the existing desktop policy untouched. Only known incremental
+    // updates may fold. Unknown tools, commands (even Some([])), and transitions
+    // are control events. The transcript and LiveCursor remain the catch-up source.
+    fn worker_delivery(&mut self, e: &AgentEvent, visible: bool, reads: &mut HashSet<String>) -> Option<bool> {
+        use loom::ir::*;
+        const MAX_RUNNING_READS: usize = 4096;
+        if let Some(tool) = e.tool.as_ref().filter(|t| e.kind == "tool" && t.status != "running") {
+            reads.remove(&tool.id);
+        }
+        if self.observed.is_empty() {
+            return None;
+        }
+        let world = WorldId(e.session_id.clone());
+        if visible || self.observation.interested(&world, &e.kind) {
+            return Some(true);
+        }
+        let kind = match e.kind.as_str() {
+            "text" if e.tool.is_none() && e.data.is_none() && e.request_id.is_none() => None,
+            "tool" => match e.tool.as_ref() {
+                Some(t) if t.write_paths.as_deref().is_some_and(|p| !p.is_empty()) => Some(FenceKind::Write),
+                Some(t) if t.status != "running" => Some(FenceKind::Completion),
+                Some(t) if matches!(t.name.as_str(), "Read" | "Grep" | "Glob" | "LS" | "NotebookRead")
+                    && !t.id.is_empty() && e.data.is_none() && e.request_id.is_none()
+                    && reads.len() < MAX_RUNNING_READS && !reads.insert(t.id.clone()) => None,
+                _ => Some(FenceKind::SideEffect),
+            },
+            "approval" | "input_request" => Some(FenceKind::Approval),
+            "done" | "error" => Some(FenceKind::Done),
+            "turn_complete" => Some(FenceKind::Completion),
+            "thinking" | "message_start" => return None,
+            _ => Some(FenceKind::SideEffect),
+        };
+        if let Some(kind) = kind {
+            self.fence(world, kind);
+            #[cfg(test)]
+            { self.last_worker_fence = Some(kind); }
+            return Some(true);
+        }
+        // Constant space per active worker even for long tool output or text.
+        self.frontier += 1;
+        let consumers = self.observation.put(Put {
+            world,
+            key: e.kind.clone(),
+            revision: Revision(Epoch(1), self.frontier),
+            delta: Delta::Reduce(1),
+        })?;
+        if !consumers.is_empty() {
+            return Some(true);
+        }
+        if e.kind == "text" {
+            self.stats.folded_text += 1;
+        } else {
+            self.stats.folded_tools += 1;
+        }
+        Some(false)
+    }
+
+    fn record_writes(&mut self, sid: &str, project: &str, cwd: &Path, tool: &providers::ToolActivity) {
+        use loom::interference::IntentKind::*;
+        let world = loom::ir::WorldId(sid.into());
+        // A terminal delta may omit paths. Resolve every key announced by this tool.
+        let intent = if tool.status == "running" {
+            PendingWrite
+        } else {
+            if let Some(tools) = self.pending.get_mut(&world) {
+                if let Some(keys) = tools.remove(&tool.id) {
+                    for key in keys {
+                        if tool.status == "completed" {
+                            self.interference.record(&world, &key, LandedEdit);
+                        } else if !tools.values().any(|other| other.contains(&key))
+                            && self.interference.clear_pending(&world, &key)
+                        {
+                            if let Some(paths) = self.writes.get_mut(&world) {
+                                paths.remove(&key);
+                            }
+                        }
+                    }
+                }
+                if tools.is_empty() {
+                    self.pending.remove(&world);
+                }
+            }
+            if tool.status != "completed" { return; }
+            LandedEdit
+        };
+        for raw in tool.write_paths.iter().flatten() {
+            // Lexical only. Never probe the workspace on the event path.
+            let path = Path::new(raw);
+            let relative = path.strip_prefix(cwd).unwrap_or(path);
+            if !relative.components().all(|p| matches!(p, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+                continue;
+            }
+            let path: PathBuf = relative.components().filter(|p| matches!(p, std::path::Component::Normal(_))).collect();
+            let Some(path) = path.to_str().filter(|p| !p.is_empty()) else { continue };
+            // Worktrees of one project share the same logical paths. Unrelated
+            // projects with a src/main.rs must never conflict.
+            let key = format!("{project}\0{path}");
+            if intent == PendingWrite {
+                self.pending.entry(world.clone()).or_default()
+                    .entry(tool.id.clone()).or_default().insert(key.clone());
+            }
+            self.interference.record(&world, &key, intent);
+            if self.writes.entry(world.clone()).or_default().insert(key) {
+                self.stats.write_paths += 1;
+            }
+        }
+    }
+
+    fn conflicts(&self) -> Vec<LoomConflict> {
+        use loom::interference::IntentKind::*;
+        let mut paths = std::collections::BTreeMap::new();
+        for keys in self.writes.values() {
+            for key in keys {
+                *paths.entry(key.as_str()).or_insert(0usize) += 1;
+            }
+        }
+        // An empty id can never be a task. Ask for each bucket exactly once.
+        let observer = loom::ir::WorldId(String::new());
+        let mut result = Vec::new();
+        for (key, count) in paths {
+            if count < 2 { continue; }
+            let Some((_, path)) = key.split_once('\0') else { continue };
+            for (_, world, intent) in self.interference.overlaps(&observer, [key]) {
+                result.push(LoomConflict {
+                    path: path.into(),
+                    session_id: world.0.clone(),
+                    intent: match intent { PendingWrite => "pendingWrite", LandedEdit => "landedEdit" },
+                });
+            }
+        }
+        result
+    }
+
+    fn retire_run(&mut self, sid: &str) {
+        let world = loom::ir::WorldId(sid.into());
+        self.fence(world.clone(), loom::ir::FenceKind::Done);
+        self.interference.retire(&world);
+        self.writes.remove(&world);
+        self.pending.remove(&world);
+        if !self.observed.contains(&world) {
+            self.observation.retire(&world);
+        }
+    }
+}
+
+#[tauri::command]
+fn loom_set_observed_sessions(state: State<'_, LoomState>, visible: Vec<String>, inspector: Option<String>) -> Result<()> {
+    state.live.lock().map_err(|e| e.to_string())?.set_observed(visible, inspector);
+    Ok(())
+}
+
+#[tauri::command]
+async fn loom_compile_segment(state: State<'_, LoomState>, markdown: String) -> Result<tauri::ipc::Response> {
+    let cache = state.segments.clone();
+    let (bytes, compiled) = blocking(move || cache.compile(&markdown).map_err(String::from)).await?;
+    if compiled {
+        state.live.lock().map_err(|e| e.to_string())?.stats.compiled_segments += 1;
+    }
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn loom_interference_report(state: State<'_, LoomState>) -> Result<Vec<LoomConflict>> {
+    Ok(state.live.lock().map_err(|e| e.to_string())?.conflicts())
+}
+
+#[tauri::command]
+fn loom_telemetry(state: State<'_, LoomState>) -> Result<LoomTelemetry> {
+    Ok(state.live.lock().map_err(|e| e.to_string())?.stats.clone())
+}
+
+fn loom_open_cold(store: &Store, dir: &Path) -> Result<loom::cold_strata::ColdStrata> {
+    let mut cold = loom::cold_strata::ColdStrata::open(dir).map_err(|e| e.to_string())?;
+    cold.reconcile_orphans(store).map_err(|e| e.to_string())?;
+    Ok(cold)
+}
+
+// Primary deletion has committed. A later cold open retries any missed purge.
+pub(crate) fn loom_reconcile_cold_for_store(store: &Store) {
+    let path = match store.db.query_row(
+        "SELECT file FROM pragma_database_list WHERE name='main'", [], |row| row.get::<_, String>(0),
+    ) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("cold storage cleanup deferred: {error}");
+            return;
+        }
+    };
+    let Some(dir) = Path::new(&path).parent() else { return };
+    if dir.join("kingcode-cold.sqlite3").exists() {
+        if let Err(error) = loom_open_cold(store, dir) {
+            eprintln!("cold storage cleanup deferred: {error}");
+        }
+    }
+}
+
+// Enforce the bound during JSON escaping, including the row separator. Checking
+// after serialization could already have allocated several times the budget.
+#[derive(Default)]
+struct ColdPayload(Vec<u8>);
+
+impl std::io::Write for ColdPayload {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > loom::cold_strata::MAX_SESSION_BYTES - self.0.len() {
+            return Err(std::io::Error::other("Cold session exceeds 64 MiB."));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+fn loom_seal_snapshot(store: &Store, dir: &Path, fence: loom::ir::Fence) -> Result<()> {
+    use loom::cold_strata::{Summary, MAX_SESSION_BYTES};
+    use std::io::Write;
+    // Never reconcile against an older transcript snapshot. Avoid creating a
+    // sidecar at all for an ineligible first seal.
+    let cold = dir.join("kingcode-cold.sqlite3").exists().then(|| loom_open_cold(store, dir)).transpose()?;
+    let sid = &fence.world.0;
+    let tx = store.db.unchecked_transaction().map_err(|e| e.to_string())?;
+    let session = store.session(sid)?;
+    if session.draft || matches!(session.status.as_str(), "running" | "waiting") {
+        return Err("Only a settled task can be sealed.".into());
+    }
+    // Follow the same fail-closed team chain as bot routing, including detached
+    // leads. A loop, damaged owner, or excessively deep chain aborts the seal.
+    if bots::owner_through_team(store, sid)?.is_some() {
+        return Err("Bot sessions cannot be sealed into cold storage.".into());
+    }
+    // Read the whole transcript in order, without the UI's truncation or page
+    // limits. Store the full rows, but never index tools or private team prompts.
+    let mut payload = ColdPayload::default();
+    let mut summary = String::new();
+    {
+        // Do not materialize a single oversized field just to reject it.
+        let mut query = tx.prepare(
+            "SELECT id, CASE WHEN octet_length(role)<=?2 THEN role END,
+                CASE WHEN octet_length(content)<=?2 THEN content END,created_at,turn_duration_ms
+             FROM messages WHERE session_id=?1 ORDER BY id"
+        ).map_err(|e| e.to_string())?;
+        let cap = i64::try_from(MAX_SESSION_BYTES).map_err(|e| e.to_string())?;
+        let mut rows = query.query(rusqlite::params![sid, cap]).map_err(|e| e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let id = row.get::<_, i64>(0).map_err(|e| e.to_string())?;
+            let text = |column| row.get_ref(column).map_err(|e| e.to_string())?.as_str()
+                .map_err(|_| "Unreadable message or cold session exceeds 64 MiB.".to_owned());
+            let role = text(1)?;
+            let content = text(2)?;
+            let created = row.get::<_, i64>(3).map_err(|e| e.to_string())?;
+            let duration = row.get::<_, Option<i64>>(4).map_err(|e| e.to_string())?;
+            serde_json::to_writer(&mut payload, &(id, role, content, created, duration)).map_err(|e| e.to_string())?;
+            payload.write_all(b"\n").map_err(|e| e.to_string())?;
+            let projected;
+            let entry = match role {
+                "user" | "coordination" => {
+                    projected = architect::internal_turns::project_text(store, sid, id, role, content)?.1;
+                    Summary::User(&projected)
+                }
+                "assistant" => Summary::Assistant(content),
+                "worker" => Summary::Worker(content),
+                _ => continue,
+            };
+            entry.append_to(&mut summary).map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    let mut cold = match cold {
+        Some(cold) => cold,
+        None => loom_open_cold(store, dir)?,
+    };
+    cold.seal_document(&fence, &payload.0, &summary).map_err(|e| e.to_string())?;
+    // If a deletion raced the read snapshot it may have run before the seal.
+    if let Err(error) = store.require_session(sid) {
+        cold.delete(sid).map_err(|e| e.to_string())?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Internal prompts are projected before FTS indexing. The local cold sidecar
+/// retains the raw session snapshot.
+#[tauri::command]
+async fn loom_seal_session_cold(app: tauri::AppHandle, state: State<'_, LoomState>, session_id: String) -> Result<()> {
+    let fence = state.live.lock().map_err(|e| e.to_string())?
+        .fence(loom::ir::WorldId(session_id), loom::ir::FenceKind::Seal);
+    let dir = state.dir.clone();
+    read_scan(app.state::<AppState>().store.clone(), move |store| loom_seal_snapshot(store, &dir, fence)).await
+}
+
+#[tauri::command]
+async fn loom_search_cold(app: tauri::AppHandle, state: State<'_, LoomState>, query: String, limit: Option<usize>) -> Result<Vec<String>> {
+    let limit = limit.unwrap_or(20).min(storage::MAX_MISSING_IDS);
+    let dir = state.dir.clone();
+    read_scan(app.state::<AppState>().store.clone(), move |store| {
+        let cold = loom_open_cold(store, &dir)?;
+        let mut hits = cold.search(&query, limit as u32).map_err(|e| e.to_string())?;
+        let missing: HashSet<_> = store.missing_sessions(&hits)?.into_iter().collect();
+        hits.retain(|id| !missing.contains(id));
+        Ok(hits)
+    }).await
+}
+
+fn loom_forget_cold(dir: &Path, sessions: &[String]) {
+    if !dir.join("kingcode-cold.sqlite3").exists() {
+        return;
+    }
+    if let Err(error) = loom::cold_strata::ColdStrata::open(dir).and_then(|mut cold| {
+        sessions.iter().try_for_each(|sid| cold.delete(sid).map(|_| ()))
+    }) {
+        eprintln!("Could not clean up sealed tasks: {error}");
+    }
+}
+
+#[cfg(test)]
+mod live_loom {
+    use super::*;
+
+    fn read() -> providers::ToolActivity {
+        providers::ToolActivity {
+            id: "read-1".into(),
+            name: "Read".into(),
+            status: "running".into(),
+            input: String::new(),
+            output: String::new(),
+            write_paths: None,
+        }
+    }
+
+    #[test]
+    fn folds_only_unobserved_worker_deltas_and_never_control_or_write_events() {
+        let state = LoomState::new(&std::env::temp_dir());
+        let mut live = state.live.lock().unwrap();
+        let mut reads = HashSet::new();
+        let text = event("worker", "text", "delta");
+        assert_eq!(live.worker_delivery(&text, false, &mut reads), None);
+        live.set_observed(vec!["lead".into()], Some("worker".into()));
+        assert_eq!(live.worker_delivery(&text, false, &mut reads), Some(true));
+        live.set_observed(vec!["lead".into()], None);
+        assert_eq!(live.worker_delivery(&text, true, &mut reads), Some(true));
+        assert_eq!(live.worker_delivery(&text, false, &mut reads), Some(false));
+        for kind in ["approval", "input_request", "status", "error", "done", "turn_complete", "unknown"] {
+            assert_eq!(live.worker_delivery(&event("worker", kind, ""), false, &mut reads), Some(true), "{kind}");
+        }
+        let mut tool = event("worker", "tool", "");
+        tool.tool = Some(read());
+        assert_eq!(live.worker_delivery(&tool, false, &mut reads), Some(true));
+        assert_eq!(live.worker_delivery(&tool, false, &mut reads), Some(false));
+        tool.tool.as_mut().unwrap().write_paths = Some(vec![]);
+        assert_eq!(live.worker_delivery(&tool, false, &mut reads), Some(false));
+        tool.tool.as_mut().unwrap().write_paths = Some(vec!["file".into()]);
+        assert_eq!(live.worker_delivery(&tool, false, &mut reads), Some(true));
+        tool.tool = Some(providers::ToolActivity { status: "completed".into(), ..read() });
+        assert_eq!(live.worker_delivery(&tool, false, &mut reads), Some(true));
+        assert_eq!((live.stats.folded_text, live.stats.folded_tools), (1, 2));
+        live.set_observed(vec!["worker".into()], None);
+        assert_eq!(live.worker_delivery(&text, false, &mut reads), Some(true));
+    }
+
+    #[test]
+    fn visible_completions_retire_hidden_reads_and_unfinished_reads_are_bounded() {
+        let state = LoomState::new(&std::env::temp_dir());
+        let mut live = state.live.lock().unwrap();
+        live.set_observed(vec!["lead".into()], None);
+        let mut reads = HashSet::new();
+        let mut tool = event("worker", "tool", "");
+        for i in 0..10_000 {
+            tool.tool = Some(providers::ToolActivity { id: i.to_string(), ..read() });
+            assert_eq!(live.worker_delivery(&tool, false, &mut reads), Some(true));
+            assert_eq!(reads.len(), 1);
+            tool.tool.as_mut().unwrap().status = "completed".into();
+            assert_eq!(live.worker_delivery(&tool, true, &mut reads), Some(true));
+        }
+        assert!(reads.is_empty());
+        for i in 0..5000 {
+            tool.tool = Some(providers::ToolActivity { id: i.to_string(), ..read() });
+            assert_eq!(live.worker_delivery(&tool, false, &mut reads), Some(true));
+        }
+        assert_eq!(reads.len(), 4096);
+    }
+
+    #[test]
+    fn hidden_command_never_upgrades_desktop_delivery() {
+        let state = LoomState::new(&std::env::temp_dir());
+        let mut live = state.live.lock().unwrap();
+        live.set_observed(vec!["lead".into()], None);
+        let mut command = event("worker", "tool", "");
+        command.tool = Some(providers::ToolActivity {
+            name: "Command".into(), write_paths: Some(vec![]), ..read()
+        });
+        let desktop = should_emit_to_desktop(&command.kind, false);
+        let mut delta = (command, desktop, None);
+        live.filter_worker_event(&mut delta, false, &mut HashSet::new());
+        assert!(!delta.1);
+        assert_eq!(live.last_worker_fence, Some(loom::ir::FenceKind::SideEffect));
+        delta.0.tool.as_mut().unwrap().write_paths = Some(vec!["file".into()]);
+        live.filter_worker_event(&mut delta, false, &mut HashSet::new());
+        assert!(!delta.1);
+        assert_eq!(live.last_worker_fence, Some(loom::ir::FenceKind::Write));
+    }
+
+    #[test]
+    fn failed_edit_releases_only_its_own_pending_paths() {
+        let state = LoomState::new(&std::env::temp_dir());
+        let mut live = state.live.lock().unwrap();
+        let cwd = std::env::temp_dir();
+        let edit = |id: &str, status: &str| providers::ToolActivity {
+            id: id.into(), name: "Edit".into(), status: status.into(),
+            write_paths: (status == "running").then(|| vec!["file".into()]), ..read()
+        };
+        live.record_writes("a", "project", &cwd, &edit("1", "running"));
+        live.record_writes("b", "project", &cwd, &edit("1", "running"));
+        assert_eq!(live.conflicts().len(), 2);
+        live.record_writes("a", "project", &cwd, &edit("1", "failed"));
+        assert!(live.conflicts().is_empty());
+
+        live.record_writes("a", "project", &cwd, &edit("2", "running"));
+        live.record_writes("a", "project", &cwd, &edit("3", "running"));
+        live.record_writes("a", "project", &cwd, &edit("3", "declined"));
+        assert_eq!(live.conflicts().len(), 2);
+        live.record_writes("a", "project", &cwd, &edit("2", "completed"));
+        live.record_writes("a", "project", &cwd, &edit("4", "running"));
+        live.record_writes("a", "project", &cwd, &edit("4", "failed"));
+        let conflicts = live.conflicts();
+        assert_eq!(conflicts.len(), 2);
+        assert!(conflicts.iter().any(|c| c.session_id == "a" && c.intent == "landedEdit"));
+    }
+
+    #[test]
+    fn reports_project_scoped_pending_and_landed_writes_until_retirement() {
+        let state = LoomState::new(&std::env::temp_dir());
+        let mut live = state.live.lock().unwrap();
+        let cwd = std::env::temp_dir();
+        let mut tool = providers::ToolActivity {
+            name: "Edit".into(),
+            write_paths: Some(vec!["./file".into(), "".into(), "../escape".into()]),
+            ..read()
+        };
+        live.record_writes("a", "project", &cwd, &tool);
+        live.record_writes("b", "another", &cwd, &tool);
+        assert!(live.conflicts().is_empty());
+        tool.write_paths = Some(vec![cwd.join("file").to_str().unwrap().into()]);
+        live.record_writes("c", "project", &cwd, &tool);
+        tool.status = "completed".into();
+        live.record_writes("c", "project", &cwd, &tool);
+        assert_eq!(serde_json::to_value(live.conflicts()).unwrap(), serde_json::json!([
+            {"sessionId":"a", "path":"file", "intent":"pendingWrite"},
+            {"sessionId":"c", "path":"file", "intent":"landedEdit"}
+        ]));
+        live.retire_run("a");
+        assert!(live.conflicts().is_empty());
+    }
+
+    #[test]
+    fn refuses_to_seal_attached_and_detached_bot_threads() {
+        let state = LoomState::new(&std::env::temp_dir());
+        let dir = &state.slot_root;
+        let path = dir.join("tasks.sqlite3");
+        let store = Store::open(&path).unwrap();
+        let input = bots::BotInput {
+            name: "Scout".into(), provider: "claude".into(), model: "default".into(),
+            mode: "ask".into(), ..Default::default()
+        };
+        let bot = bots::create(&store, &input, dir).unwrap();
+        let (sid, _) = bots::thread_session(&store, &bot, "web", "thread-1", "Chat").unwrap();
+        store.message(&sid, "user", "private conversation").unwrap();
+        let worker_of = |parent: &str| {
+            let child = store.create_session(&bot.project_id, "claude", "default", "ask").unwrap().id;
+            store.db.execute(
+                "INSERT INTO architect_workers(parent_session_id,worker_id,session_id) VALUES(?1,'w',?2)",
+                [parent, &child],
+            ).unwrap();
+            child
+        };
+        let worker = worker_of(&sid);
+        let nested_worker = worker_of(&worker);
+        let reader = Store::open_read_only(&path).unwrap();
+        let assert_refused = || for sid in [&sid, &worker, &nested_worker] {
+            let fence = state.live.lock().unwrap().fence(loom::ir::WorldId(sid.clone()), loom::ir::FenceKind::Seal);
+            assert_eq!(loom_seal_snapshot(&reader, dir, fence).unwrap_err(), "Bot sessions cannot be sealed into cold storage.");
+            assert!(!dir.join("kingcode-cold.sqlite3").exists());
+        };
+        assert_refused();
+        bots::detach_thread(&store, &sid).unwrap();
+        assert_refused();
+
+        // An older build could already have sealed a descendant of this lead.
+        let fence = state.live.lock().unwrap().fence(loom::ir::WorldId(nested_worker.clone()), loom::ir::FenceKind::Seal);
+        let mut cold = loom::cold_strata::ColdStrata::open(dir).unwrap();
+        cold.seal_document(&fence, b"secret", "secret").unwrap();
+        assert_eq!(cold.search("secret", 1).unwrap().len(), 1);
+        cold.reconcile_orphans(&reader).unwrap();
+        assert!(cold.search("secret", 1).unwrap().is_empty());
+        assert!(cold.load(&nested_worker).is_err());
+    }
+
+    enum BotCleanup { Reset, Delete, FailedLog, LockedDelete }
+
+    fn check_bot_cleanup(action: BotCleanup) {
+        let state = LoomState::new(&std::env::temp_dir());
+        let dir = &state.slot_root;
+        let path = dir.join("tasks.sqlite3");
+        let store = Store::open(&path).unwrap();
+        let input = bots::BotInput {
+            name: "Scout".into(), provider: "claude".into(), model: "default".into(),
+            mode: "ask".into(), ..Default::default()
+        };
+        let bot = bots::create(&store, &input, dir).unwrap();
+        let worker_of = |parent: &str| {
+            let child = store.create_session(&bot.project_id, "claude", "default", "ask").unwrap().id;
+            store.db.execute(
+                "INSERT INTO architect_workers(parent_session_id,worker_id,session_id) VALUES(?1,'w',?2)",
+                [parent, &child],
+            ).unwrap();
+            child
+        };
+        let reader = Store::open_read_only(&path).unwrap();
+        let mut cold = loom::cold_strata::ColdStrata::open(dir).unwrap();
+        let db = rusqlite::Connection::open(dir.join("kingcode-cold.sqlite3")).unwrap();
+        let sentinel = "privatebotdescendant";
+        let indexed = || db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cold_fts_data WHERE instr(block, ?1)>0)",
+            [sentinel.as_bytes()], |row| row.get::<_, bool>(0),
+        ).unwrap();
+        let slabs = || db.query_row("SELECT count(*) FROM cold_segments", [], |row| row.get::<_, i64>(0)).unwrap();
+        let (lead, _) = bots::thread_session(&store, &bot, "web", "thread-2", "Chat").unwrap();
+        let child = worker_of(&lead);
+        let nested = worker_of(&child);
+        store.message(&nested, "user", sentinel).unwrap();
+        if matches!(action, BotCleanup::Delete | BotCleanup::LockedDelete) {
+            bots::detach_thread(&store, &lead).unwrap();
+        }
+        let fence = state.live.lock().unwrap().fence(loom::ir::WorldId(nested.clone()), loom::ir::FenceKind::Seal);
+        cold.seal_document(&fence, sentinel.as_bytes(), sentinel).unwrap();
+        assert!(indexed());
+        assert_eq!(cold.search(sentinel, 1).unwrap().len(), 1);
+        assert!(slabs() > 0);
+        match action {
+            BotCleanup::Reset => { bots::reset(&store, &bot.id).unwrap(); }
+            BotCleanup::Delete => bots::delete(&store, &bot.id).unwrap(),
+            BotCleanup::FailedLog => {
+                store.db.execute_batch("CREATE TEMP TRIGGER reject_activity BEFORE INSERT ON bot_activity
+                    BEGIN SELECT RAISE(ABORT, 'activity rejected'); END;").unwrap();
+                assert!(bots::reset(&store, &bot.id).unwrap_err().contains("activity rejected"));
+            }
+            BotCleanup::LockedDelete => {
+                db.execute_batch("BEGIN IMMEDIATE").unwrap();
+                bots::delete(&store, &bot.id).unwrap();
+                assert!(reader.session(&nested).is_err());
+                assert!(indexed() && slabs() > 0);
+                db.execute_batch("ROLLBACK").unwrap();
+                cold = loom_open_cold(&reader, dir).unwrap();
+            }
+        }
+        for id in [&lead, &child, &nested] {
+            assert!(reader.session(id).is_err());
+        }
+        assert_eq!(slabs(), 0);
+        assert!(!indexed());
+        assert!(cold.load(&nested).is_err());
+        assert!(cold.search(sentinel, 1).unwrap().is_empty());
+        assert!(loom_seal_snapshot(&reader, dir, fence).is_err());
+    }
+
+    #[test]
+    fn direct_bot_reset_and_delete_purge_nested_snapshots() {
+        check_bot_cleanup(BotCleanup::Reset);
+        check_bot_cleanup(BotCleanup::Delete);
+    }
+
+    #[test]
+    fn bot_reset_purges_before_activity_log_failure() {
+        check_bot_cleanup(BotCleanup::FailedLog);
+    }
+
+    #[test]
+    fn locked_cold_store_defers_cleanup_without_failing_bot_delete() {
+        check_bot_cleanup(BotCleanup::LockedDelete);
+    }
+
+    #[test]
+    fn next_cold_open_purges_missed_deletions_including_slabs_and_fts() {
+        let state = LoomState::new(&std::env::temp_dir());
+        let dir = &state.slot_root;
+        let path = dir.join("tasks.sqlite3");
+        let store = Store::open(&path).unwrap();
+        let reader = Store::open_read_only(&path).unwrap();
+        let project = store.add_project(dir).unwrap();
+        let seal = |word: &str| {
+            let sid = store.create_session(&project.id, "claude", "default", "ask").unwrap().id;
+            store.message(&sid, "user", word).unwrap();
+            let fence = state.live.lock().unwrap().fence(loom::ir::WorldId(sid.clone()), loom::ir::FenceKind::Seal);
+            loom_seal_snapshot(&reader, dir, fence).unwrap();
+            sid
+        };
+        let lost = seal("purgeword");
+        let kept = seal("retainword");
+        let db = rusqlite::Connection::open(dir.join("kingcode-cold.sqlite3")).unwrap();
+        let counts = || db.query_row(
+            "SELECT (SELECT count(*) FROM cold_sessions), (SELECT count(*) FROM cold_segments),
+                    (SELECT count(*) FROM cold_fts)", [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+        ).unwrap();
+        // Simulate interruption after the primary commit, before loom_forget_cold.
+        store.db.execute("DELETE FROM sessions WHERE id=?1", [&lost]).unwrap();
+        assert_eq!(counts(), (2, 2, 2));
+        let cold = loom_open_cold(&reader, dir).unwrap();
+        assert_eq!(counts(), (1, 1, 1));
+        assert!(cold.load(&lost).is_err());
+        assert!(cold.search("purgeword", 10).unwrap().is_empty());
+        assert_eq!(cold.search("retainword", 10).unwrap(), std::slice::from_ref(&kept));
+        store.db.execute("DELETE FROM sessions WHERE id=?1", [&kept]).unwrap();
+        seal("replacement");
+        assert_eq!(counts(), (1, 1, 1));
+        assert!(cold.search("retainword", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cold_seal_and_load_enforce_aggregate_byte_limit() {
+        use loom::cold_strata::{ColdStrata, MAX_SESSION_BYTES};
+        use std::io::Write;
+        let state = LoomState::new(&std::env::temp_dir());
+        let dir = &state.slot_root;
+        let mut cold = ColdStrata::open(dir).unwrap();
+        let fence = state.live.lock().unwrap().fence(loom::ir::WorldId("large".into()), loom::ir::FenceKind::Seal);
+        let mut payload = ColdPayload(vec![0; MAX_SESSION_BYTES + 1]);
+        assert!(cold.seal_document(&fence, &payload.0, "").is_err());
+        payload.0.pop();
+        assert!(payload.write_all(b"\n").is_err());
+        assert_eq!(payload.0.len(), MAX_SESSION_BYTES);
+        cold.seal_document(&fence, b"small", "").unwrap();
+        let db = rusqlite::Connection::open(dir.join("kingcode-cold.sqlite3")).unwrap();
+        db.execute("UPDATE cold_sessions SET byte_len=?1", [i64::try_from(MAX_SESSION_BYTES + 1).unwrap()]).unwrap();
+        assert_eq!(cold.load("large").unwrap_err().to_string(), "cold session too large");
+    }
+
+    #[test]
+    fn seals_full_session_and_only_indexes_displayable_prose() {
+        let state = LoomState::new(&std::env::temp_dir());
+        let dir = &state.slot_root;
+        let path = dir.join("tasks.sqlite3");
+        let store = Store::open(&path).unwrap();
+        let project = store.add_project(dir).unwrap();
+        let sid = store.create_session(&project.id, "claude", "default", "ask").unwrap().id;
+        store.message(&sid, "user", "openingneedle").unwrap();
+        for _ in 0..storage::PAGE_LIMIT {
+            store.message(&sid, "assistant", "answer").unwrap();
+        }
+        store.message(&sid, "tool", "privatetool").unwrap();
+        store.message(&sid, "coordination", "privateprompt").unwrap();
+        let fence = state.live.lock().unwrap().fence(loom::ir::WorldId(sid.clone()), loom::ir::FenceKind::Seal);
+        loom_seal_snapshot(&Store::open_read_only(&path).unwrap(), dir, fence).unwrap();
+        let cold = loom::cold_strata::ColdStrata::open(dir).unwrap();
+        assert_eq!(cold.search("opening", 20).unwrap(), std::slice::from_ref(&sid));
+        assert!(cold.search("private", 20).unwrap().is_empty());
+        assert!(String::from_utf8(cold.load(&sid).unwrap()).unwrap().contains("privatetool"));
+        loom_forget_cold(dir, &[sid]);
+        assert!(cold.search("opening", 20).unwrap().is_empty());
+    }
+}
+
 struct AppState {
     store: Arc<Mutex<Store>>,
     agents: Agents,
@@ -1894,10 +2678,123 @@ mod instruction_tests {
     }
 }
 
+/// `f` on the blocking pool, keeping the caller's unattended scope (`disclaim::carry`): a
+/// Connect request's work stays unattended on the pool thread.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tauri::async_runtime::spawn_blocking(f)
+    tauri::async_runtime::spawn_blocking(disclaim::carry(f))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// `blocking` as a launch nobody at this Mac asked for when `unattended` (a web tab, Connect):
+/// the Git hooks and filters, Jujutsu, check or run script it starts run isolated while
+/// computer use is on, or not at all (`disclaim::launching_as`). An outer unattended scope wins.
+pub(crate) async fn blocking_as<T: Send + 'static>(unattended: bool, f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    blocking(move || disclaim::launching_as(unattended || disclaim::scoped_unattended(), f)).await
+}
+
+/// A `web_server::WEB_READ_COMMANDS` handler's body: unattended (`disclaim::unattended`, so every
+/// `blocking` inside runs its Git, Jujutsu and `gh` isolated while computer use is on) unless the
+/// caller sent `attended: true`, which only the window does (`tests/web-attended.test.mjs`). A web
+/// tab's forced `false` and a caller that sent nothing fail closed, like [`unattended`]; Connect
+/// reaches the shared functions inside its own unattended dispatch.
+async fn tab_scoped<F: std::future::Future>(attended: Option<bool>, call: F) -> F::Output {
+    if unattended(attended) {
+        disclaim::unattended(call).await
+    } else {
+        call.await
+    }
+}
+
+/// Only the window's own calls send `attended: true`; a web tab's (forced `false`), Connect's
+/// and a caller that sent nothing are unattended (fail closed).
+fn unattended(attended: Option<bool>) -> bool {
+    attended != Some(true)
+}
+
+/// A run script start is unattended when its caller is, or when an agent asked for it
+/// (`request_id`) from a run that is unattended or not recorded.
+fn run_script_unattended(attended: Option<bool>, request_id: Option<&str>, session_id: Option<&str>) -> bool {
+    unattended(attended) || (request_id.is_some() && session_id.is_none_or(turn_origin::follow_up_unattended))
+}
+
+#[cfg(test)]
+#[test]
+fn a_missing_attended_flag_starts_terminals_and_checks_unattended() {
+    assert!(unattended(None), "a caller that sent nothing fails closed");
+    assert!(unattended(Some(false)));
+    assert!(!unattended(Some(true)), "only the window's own call is attended");
+    let lib = include_str!("lib.rs");
+    for (command, read) in [
+        ("start_terminal(", "Origin::from_unattended(unattended(attended))"),
+        ("start_checked_harness_terminal(", "Origin::from_unattended(unattended(attended))"),
+        ("write_terminal(", "Origin::from_unattended(unattended(attended))"),
+        ("start_run_script_terminal(", "run_script_unattended(attended, request_id.as_deref(), session_id.as_deref());"),
+        ("commit_message_generate(", "blocking_as(unattended(attended), move ||"),
+        ("github_merge_pull_request(", "blocking_as(unattended(attended), move ||"),
+        ("remove_worktree(", "remove_task_worktree(&state, session_id, delete_branch.unwrap_or(false), workspace::Trust::Desktop, unattended(attended))"),
+        ("remove_task_worktree(", "blocking_as(unattended, move ||"),
+        ("run_turn_checks(", "let unattended = unattended(attended) || turn_origin::follow_up_unattended(&session_id);"),
+    ] {
+        let start = lib.find(&format!("async fn {command}")).unwrap_or_else(|| panic!("{command}"));
+        let body = &lib[start..start + lib[start..].find("\n}\n").unwrap()];
+        assert!(body.contains(read), "{command}");
+    }
+    // The checkout commands a web tab is forced unattended on fail closed too.
+    for command in [
+        "git_stage(", "git_commit(", "git_push(", "git_switch_branch(", "jj_describe(", "jj_new(", "jj_commit(", "create_worktree(",
+        "attach_worktree(", "recreate_worktree(", "merge_worktree(", "github_create_pull_request(", "commit_message_generate(",
+        "remove_worktree(", "github_merge_pull_request(",
+    ] {
+        let start = lib.find(&format!("async fn {command}")).unwrap_or_else(|| panic!("{command}"));
+        let body = &lib[start..start + lib[start..].find("\n}\n").unwrap()];
+        assert!(body.contains("unattended(attended)") && !body.contains("attended == Some(false)"), "{command}");
+    }
+}
+
+/// An agent's `pandacode_run_project` request carries the requesting run's origin: the window's
+/// `attended: true` does not make an unattended run's script attended.
+#[cfg(test)]
+#[test]
+fn an_agent_requested_run_script_follows_the_requesting_run() {
+    let task = uuid::Uuid::new_v4().to_string();
+    assert!(!run_script_unattended(Some(true), None, Some(&task)), "the window's own Run stays attended");
+    assert!(run_script_unattended(Some(true), Some("r1"), Some(&task)), "no recorded run reads unattended");
+    assert!(run_script_unattended(Some(true), Some("r1"), None), "a request with no task fails closed");
+    turn_origin::record_run(&task, turn_origin::Origin::Attended);
+    assert!(!run_script_unattended(Some(true), Some("r1"), Some(&task)));
+    assert!(run_script_unattended(None, Some("r1"), Some(&task)), "a missing flag still fails closed");
+    turn_origin::record_run(&task, turn_origin::Origin::Unattended);
+    let unattended = run_script_unattended(Some(true), Some("r1"), Some(&task));
+    assert!(unattended);
+    let root = std::env::temp_dir().join(format!("pandacode-agent-run-{task}"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(run_script::FILE_NAME), "echo hi\n").unwrap();
+    disclaim::set_computer_use(Some(true));
+    let command = disclaim::launching_as(unattended, || run_script::command(&root));
+    disclaim::set_computer_use(None);
+    turn_origin::forget_session(&task);
+    let _ = std::fs::remove_dir_all(&root);
+    let argv = command.unwrap().get_argv().clone();
+    if cfg!(target_os = "macos") {
+        assert_eq!(argv[1], std::ffi::OsString::from(disclaim::FLAG), "{argv:?}");
+    }
+}
+
+/// The agent tool builds its worktree's `git worktree add` (checkout smudge filters) inside the
+/// requesting run's scope; Connect's pull request merge and worktree removal are unattended.
+#[cfg(test)]
+#[test]
+fn agent_tool_and_connect_spawns_run_in_an_unattended_scope() {
+    let tools = include_str!("agent_tools.rs");
+    let start = tools.find("\"pandacode_create_worktree\" => {").unwrap();
+    let arm = &tools[start..start + tools[start..].find("\n        }\n").unwrap()];
+    assert!(arm.contains("disclaim::launching(&sid, || crate::create_worktree_task(&store, &sid, branch))"), "{arm}");
+    let host = include_str!("remote/host.rs");
+    let start = host.find("Call::PullMerge { session_id, method } => {").unwrap();
+    let arm = &host[start..start + host[start..].find("\n        }\n").unwrap()];
+    assert!(arm.contains("crate::blocking_as(true, move ||") && !arm.contains("crate::blocking(move"), "{arm}");
+    assert!(include_str!("remote/methods/git.rs").contains("self.delete_branch, trust_of(&ctx), true).await?"));
 }
 
 /// The app's task database path, kept at startup beside its one shared store (`remember_db_path`)
@@ -1936,21 +2833,39 @@ async fn read_scan<T: Send + 'static>(
     blocking(move || scan_read_only(&store, scan)).await
 }
 
+/// Delete from the window (`attended: true`) or a tab (forced `false`), in `tab_scoped`.
 #[tauri::command(rename = "delete_session")]
-async fn delete_session_with_attachment_cleanup(
+async fn delete_session_command(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    session_id: String,
+    attended: Option<bool>,
+) -> Result<task_deletion::DeletedSessions> {
+    tab_scoped(attended, delete_session_with_attachment_cleanup(app, window, session_id)).await
+}
+
+/// An unattended delete (a tab, Connect) of a cloud task is refused while computer use is on,
+/// before anything is deleted: its machine's delete runs the sandbox CLI, which can't start
+/// isolated (`cloud_agents::tasks::sandbox_cli_refused`).
+pub(crate) async fn delete_session_with_attachment_cleanup(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     session_id: String,
 ) -> Result<task_deletion::DeletedSessions> {
+    if cloud_agents::tasks::sandbox_cli_refused() && cloud_agents::transport::is_cloud(&session_id) {
+        return Err(cloud_agents::tasks::SANDBOX_CLI_REFUSED.into());
+    }
     let deleted = task_deletion::delete_session(app.clone(), window, session_id).await?;
     for sid in &deleted.deleted_session_ids {
         cloud::colab::activity::forget_session(sid);
         message_queue::set_queue_hold_state(sid, false, None);
+        turn_origin::forget_session(sid);
     }
     match app.path().app_data_dir() {
         Ok(data_dir) => {
             let sessions = deleted.deleted_session_ids.clone();
             if let Err(error) = crate::blocking(move || {
+                loom_forget_cold(&data_dir, &sessions);
                 for sid in sessions {
                     let path = data_dir.join("attachments").join(sid);
                     if let Err(error) = std::fs::remove_dir_all(path) {
@@ -2002,7 +2917,7 @@ async fn add_project(state: State<'_, AppState>, path: String) -> Result<Project
     skill_manager::projects_changed();
     project
 }
-fn remove_project_in(store: &Arc<Mutex<Store>>, agents: &Agents, project_id: &str) -> Result<()> {
+fn remove_project_in(store: &Arc<Mutex<Store>>, agents: &Agents, project_id: &str) -> Result<Vec<String>> {
     let agents = lock_agents(agents).map_err(|e| e.to_string())?;
     let store = store.lock().map_err(|e| e.to_string())?;
     {
@@ -2032,7 +2947,7 @@ fn remove_project_in(store: &Arc<Mutex<Store>>, agents: &Agents, project_id: &st
         cloud::colab::activity::forget_sessions(&session_ids);
     }
     skill_manager::projects_changed();
-    removed
+    removed.map(|_| session_ids)
 }
 
 fn relink_project_in(
@@ -2069,7 +2984,16 @@ fn relink_project_in(
 
 #[tauri::command]
 async fn remove_project(state: State<'_, AppState>, project_id: String) -> Result<()> {
-    remove_project_in(&state.store, &state.agents, &project_id)
+    let sessions = remove_project_in(&state.store, &state.agents, &project_id)?;
+    if let Ok(path) = db_path(&state.store) {
+        let _ = blocking(move || {
+            if let Some(dir) = path.parent() {
+                loom_forget_cold(dir, &sessions);
+            }
+            Ok(())
+        }).await;
+    }
+    Ok(())
 }
 /// Sets a project's in-app display name; an empty value clears it. The folder path and name
 /// never change. The project list is keyed by id, so a removed project's name is not inherited.
@@ -2258,11 +3182,17 @@ pub(crate) fn listed_sessions(state: &AppState) -> Result<Vec<Session>> {
     Ok(reconcile_listed(&store, &agents, tasks))
 }
 #[tauri::command]
-async fn set_resume_at_reset(state: State<'_, AppState>, session_id: String, enabled: bool) -> Result<Session> {
+async fn set_resume_at_reset(state: State<'_, AppState>, session_id: String, enabled: bool, attended: Option<bool>) -> Result<Session> {
+    // A web access tab's (`attended: false`) resume wakes the held team unattended, as Connect's does.
+    if enabled {
+        turn_origin::resume_team(&session_id, attended);
+    }
     state.store.lock().map_err(|e| e.to_string())?.set_resume_at_reset(&session_id, enabled)
 }
 #[tauri::command]
-async fn clear_usage_limit(app: tauri::AppHandle, state: State<'_, AppState>, session_id: String) -> Result<()> {
+async fn clear_usage_limit(app: tauri::AppHandle, state: State<'_, AppState>, session_id: String, attended: Option<bool>) -> Result<()> {
+    // A web access tab's (`attended: false`) "Continue now" wakes the held team unattended, as Connect's does.
+    turn_origin::resume_team(&session_id, attended);
     state.store.lock().map_err(|e| e.to_string())?.clear_limited(&session_id)?;
     headless::release_limited_hold_to_reset(&session_id, |id, reason, seq| headless::emit_queue_hold(&app, id, reason, seq));
     // A team held on this limit goes now, not at the next watchdog tick.
@@ -2676,8 +3606,23 @@ fn create_pandaos_install_chat(
     result
 }
 
-#[tauri::command]
-async fn update_session(
+/// `update_session` from the window (`attended: true`) or a tab (forced `false`): a Codex rename's
+/// app-server starts inside `tab_scoped`, isolated for a tab while computer use is on.
+#[tauri::command(rename = "update_session")]
+#[allow(clippy::too_many_arguments)]
+async fn update_session_command(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    title: Option<String>,
+    archived: Option<bool>,
+    model: Option<String>,
+    mode: Option<String>,
+    attended: Option<bool>,
+) -> Result<()> {
+    tab_scoped(attended, update_session(app, state, session_id, title, archived, model, mode)).await
+}
+pub(crate) async fn update_session(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
@@ -2721,6 +3666,15 @@ async fn update_session(
     }
     Ok(())
 }
+#[tauri::command]
+async fn get_tool_output(
+    state: State<'_, AppState>,
+    session_id: String,
+    message_id: i64,
+) -> Result<Option<String>> {
+    read_scan(state.store.clone(), move |store| store.tool_output(&session_id, message_id)).await
+}
+
 #[tauri::command]
 async fn get_messages(
     state: State<'_, AppState>,
@@ -3052,6 +4006,8 @@ fn should_emit_to_desktop(event_kind: &str, desktop_shows: bool) -> bool {
 #[derive(Default)]
 struct DesktopCoalescer {
     inner: providers::Coalescer,
+    team_worker: bool,
+    running_reads: HashSet<String>,
     pending_hidden: bool,
     pending_live: Option<LiveDelta>,
 }
@@ -3129,7 +4085,18 @@ fn emit_coalesced_to_viewers(
     }
 }
 
-fn deliver_coalesced(app: &tauri::AppHandle, event: CoalescedEvent) {
+fn deliver_coalesced(app: &tauri::AppHandle, buffer: &mut DesktopCoalescer, mut event: CoalescedEvent) {
+    // Apply the same decision to immediate, timer and terminal flushes. Connect
+    // and web observers have independent subscriptions and always keep theirs.
+    if buffer.team_worker {
+        if let Some(state) = app.try_state::<LoomState>() {
+            let visible = visible_session::VISIBLE_SESSION.read()
+                .unwrap_or_else(|poison| poison.into_inner()).includes(&event.0.session_id);
+            if let Ok(mut live) = state.live.lock() {
+                live.filter_worker_event(&mut event, visible, &mut buffer.running_reads);
+            }
+        }
+    }
     remote::agent_event(app, &event.0);
     let web_server = if event.1 { None } else { app.try_state::<web_server::WebServer>() };
     emit_coalesced_to_viewers(&event, web_server.as_deref(), |payload| {
@@ -3155,7 +4122,7 @@ fn emit_coalesced(app: &tauri::AppHandle, coalescer: &Arc<Mutex<DesktopCoalescer
         },
         visible_session::desktop_shows,
     ) {
-        deliver_coalesced(app, event);
+        deliver_coalesced(app, &mut buffer, event);
     }
     if let Some(window) = window.filter(|_| buffer.started_at() == Some(now)) {
         let (app, coalescer) = (app.clone(), coalescer.clone());
@@ -3164,7 +4131,7 @@ fn emit_coalesced(app: &tauri::AppHandle, coalescer: &Arc<Mutex<DesktopCoalescer
             let mut buffer = coalescer.lock().unwrap_or_else(|poison| poison.into_inner());
             if buffer.started_at() == Some(now) {
                 if let Some(event) = buffer.flush(visible_session::desktop_shows) {
-                    deliver_coalesced(&app, event);
+                    deliver_coalesced(&app, &mut buffer, event);
                 }
             }
         });
@@ -3174,7 +4141,7 @@ fn emit_coalesced(app: &tauri::AppHandle, coalescer: &Arc<Mutex<DesktopCoalescer
 fn flush_coalesced(app: &tauri::AppHandle, coalescer: &Arc<Mutex<DesktopCoalescer>>) {
     let mut buffer = coalescer.lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some(event) = buffer.flush(visible_session::desktop_shows) {
-        deliver_coalesced(app, event);
+        deliver_coalesced(app, &mut buffer, event);
     }
 }
 
@@ -3490,23 +4457,27 @@ async fn list_slash_commands(
     session_id: String,
     force: Option<bool>,
     cached_only: Option<bool>,
+    attended: Option<bool>,
 ) -> Result<slash_commands::Catalog> {
-    let (provider, cwd) = {
-        let store = state.store.lock().map_err(|e| e.to_string())?;
-        let task = store.session(&session_id)?;
-        let cwd = if task.remote_device.is_some() {
-            store.workspace_root(&task.project_id, None)?
-        } else {
-            store.workspace_root(&task.project_id, Some(&session_id))?
+    tab_scoped(attended, async {
+        let (provider, cwd) = {
+            let store = state.store.lock().map_err(|e| e.to_string())?;
+            let task = store.session(&session_id)?;
+            let cwd = if task.remote_device.is_some() {
+                store.workspace_root(&task.project_id, None)?
+            } else {
+                store.workspace_root(&task.project_id, Some(&session_id))?
+            };
+            let main = store.workspace_root(&task.project_id, None)?;
+            skill_manager::remember_project(&cwd, &task.project_id, &main);
+            (task.provider, cwd)
         };
-        let main = store.workspace_root(&task.project_id, None)?;
-        skill_manager::remember_project(&cwd, &task.project_id, &main);
-        (task.provider, cwd)
-    };
-    if cached_only.unwrap_or(false) {
-        return slash_commands::snapshot(&provider, &cwd).await;
-    }
-    slash_commands::catalog(&provider, &cwd, force.unwrap_or(false)).await
+        if cached_only.unwrap_or(false) {
+            return slash_commands::snapshot(&provider, &cwd).await;
+        }
+        slash_commands::catalog(&provider, &cwd, force.unwrap_or(false)).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3514,23 +4485,27 @@ async fn resolve_slash_command(
     state: State<'_, AppState>,
     session_id: String,
     text: String,
+    attended: Option<bool>,
 ) -> Result<slash_commands::Resolution> {
-    if text.len() > MESSAGE_LIMIT {
-        return Err("Message must be under 16 MiB.".into());
-    }
-    let (provider, cwd) = {
-        let store = state.store.lock().map_err(|e| e.to_string())?;
-        let task = store.session(&session_id)?;
-        let cwd = if task.remote_device.is_some() {
-            store.workspace_root(&task.project_id, None)?
-        } else {
-            store.workspace_root(&task.project_id, Some(&session_id))?
+    tab_scoped(attended, async {
+        if text.len() > MESSAGE_LIMIT {
+            return Err("Message must be under 16 MiB.".into());
+        }
+        let (provider, cwd) = {
+            let store = state.store.lock().map_err(|e| e.to_string())?;
+            let task = store.session(&session_id)?;
+            let cwd = if task.remote_device.is_some() {
+                store.workspace_root(&task.project_id, None)?
+            } else {
+                store.workspace_root(&task.project_id, Some(&session_id))?
+            };
+            let main = store.workspace_root(&task.project_id, None)?;
+            skill_manager::remember_project(&cwd, &task.project_id, &main);
+            (task.provider, cwd)
         };
-        let main = store.workspace_root(&task.project_id, None)?;
-        skill_manager::remember_project(&cwd, &task.project_id, &main);
-        (task.provider, cwd)
-    };
-    slash_commands::resolve(&provider, &cwd, &text).await
+        slash_commands::resolve(&provider, &cwd, &text).await
+    })
+    .await
 }
 
 struct PreparedCommand {
@@ -3640,14 +4615,27 @@ pub(crate) fn send_target(store: &Store, session_id: &str) -> Result<SendTarget>
     Ok(if architect::load(store, session_id)?.is_some() { SendTarget::Team } else { SendTarget::Local })
 }
 
-#[tauri::command]
+/// A native send (the menu bar overlay, the headless host) with its caller's `origin`.
 async fn send_message(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    text: String,
+    image_ids: Option<Vec<String>>,
+    moodboard_ids: Option<Vec<String>>,
+    origin: Origin,
+) -> Result<()> {
+    send_message_from(app, state, session_id, text, image_ids, moodboard_ids, origin).await
+}
+
+async fn send_message_from(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     mut text: String,
     image_ids: Option<Vec<String>>,
     moodboard_ids: Option<Vec<String>>,
+    origin: Origin,
 ) -> Result<()> {
     if let Some(ids) = moodboard_ids.filter(|ids| !ids.is_empty()) {
         let (store, sid) = (state.store.clone(), session_id.clone());
@@ -3659,7 +4647,7 @@ async fn send_message(
         .await?;
         text.push_str(&refs);
     }
-    send_prompt(app, state, session_id, text, image_ids).await
+    send_prompt(app, state, session_id, text, image_ids, origin).await
 }
 
 enum PreparedSend {
@@ -3670,6 +4658,8 @@ enum PreparedSend {
     Local(Box<PreparedRun>),
 }
 
+/// [`prepare_send_from`] for a send nobody at this Mac made (tests).
+#[cfg(test)]
 fn prepare_send_in(
     state: &AppState,
     session_id: &str,
@@ -3677,6 +4667,18 @@ fn prepare_send_in(
     has_images: bool,
     tx: UnboundedSender<RunInput>,
     stopped: Arc<AtomicBool>,
+) -> Result<PreparedSend> {
+    prepare_send_from(state, session_id, text, has_images, tx, stopped, Origin::Unattended)
+}
+
+fn prepare_send_from(
+    state: &AppState,
+    session_id: &str,
+    text: &str,
+    has_images: bool,
+    tx: UnboundedSender<RunInput>,
+    stopped: Arc<AtomicBool>,
+    origin: Origin,
 ) -> Result<PreparedSend> {
     // Take the registry first, as for every run claim. The route and the durable
     // local turn are decided under the same store lock.
@@ -3705,6 +4707,8 @@ fn prepare_send_in(
     }
     check_run_available(state, &agents, session_id)?;
     architect::refuse_worker(&store, session_id)?;
+    // Read with the held store: `transport::is_cloud` locks it again and would deadlock.
+    let cloud = cloud_agents::load(&store, session_id)?.is_some();
     let prepared = prepare_task_run_locked(
         &store,
         &mut agents,
@@ -3714,25 +4718,32 @@ fn prepare_send_in(
         Vec::new(),
         tx,
         stopped,
-        RunAdmission::default(),
+        RunAdmission {
+            computer_tools: computer::tools::admission_marks(origin, cloud),
+            ..RunAdmission::default()
+        },
     )?;
     Ok(PreparedSend::Local(Box::new(prepared)))
 }
 
-/// Sends a prompt the way the composer does (see `send_target`). Scheduled messages use it too.
+/// Sends a prompt the way the composer does (see `send_target`). Scheduled messages and
+/// paired devices use it too, as `Origin::Unattended`: that turn gets no host computer tools, and for a
+/// team thread neither does any turn of the run it starts (the lead's follow-ups, workers,
+/// Council seats: `turn_origin::team_launch_origin`).
 pub(crate) async fn send_prompt(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     text: String,
     image_ids: Option<Vec<String>>,
+    origin: Origin,
 ) -> Result<()> {
     let (io, tx) = RunIo::new();
     let route = {
         let (app, sid, stopped) = (app.clone(), session_id.clone(), io.stopped.clone());
         let has_images = image_ids.as_ref().is_some_and(|ids| !ids.is_empty());
         blocking(move || {
-            let route = prepare_send_in(&app.state::<AppState>(), &sid, &text, has_images, tx, stopped)?;
+            let route = prepare_send_from(&app.state::<AppState>(), &sid, &text, has_images, tx, stopped, origin)?;
             Ok((route, text))
         })
         .await?
@@ -3740,17 +4751,27 @@ pub(crate) async fn send_prompt(
     let (route, text) = route;
     match route {
         PreparedSend::Team(project_id) => {
-            architect::architect_start_in_project(app, state, session_id, text, image_ids, Some(project_id)).await
+            architect::architect_start_from(app, state, session_id, text, image_ids, Some(project_id), origin).await
         }
         PreparedSend::Mirror => {
             // Screenshots and images are files on this computer: they are copied to the host first.
             remote::mirror::send(&app, &state, &session_id, text, image_ids.as_deref().unwrap_or_default()).await
         }
         PreparedSend::Discover(project_id) => {
-            launch_task_in_project(app, state, session_id, Some(text), image_ids, Some(project_id)).await
+            let admission = OperationAdmission {
+                expected_project: Some(project_id),
+                goal: None,
+                team: None,
+                cloud_attach: false,
+                kind: None,
+                command: None,
+                retry: None,
+                origin,
+            };
+            launch_operation_admitted(app, state, session_id, Some(text), image_ids, admission).await
         }
         PreparedSend::Local(prepared) => {
-            start_prepared_run(app, state, *prepared, io, Default::default(), Vec::new(), text).await
+            start_prepared_run(app, state, *prepared, io, Default::default(), Vec::new(), text, origin).await
         }
     }
 }
@@ -3764,6 +4785,7 @@ async fn retry_last_turn(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
+    attended: Option<bool>,
 ) -> Result<()> {
     let retry = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
@@ -3799,6 +4821,9 @@ async fn retry_last_turn(
             kind: None,
             command,
             retry: Some(retry),
+            // A retry runs the failed turn again: it takes that run's origin (fails closed);
+            // a web access tab's (`attended: false`) is unattended.
+            origin: turn_origin::retry_origin(&session_id, attended),
         },
     )
     .await?;
@@ -3832,9 +4857,11 @@ async fn start_task(
         }
     };
     if let Some(prompt) = team_prompt {
-        return architect::architect_start(app, state, session_id, prompt, None).await;
+        return architect::architect_start(app, state, session_id, prompt, None, None, None, Some(true), None).await;
     }
-    launch_task(app, state, session_id, None, None).await
+    // The board's Start sends the task's description or title, which an agent tool or a
+    // paired device may have written: unattended (fail closed).
+    launch_task_in_project(app, state, session_id, None, None, None).await
 }
 
 #[derive(Default)]
@@ -3849,6 +4876,10 @@ struct RunAdmission<'a> {
     kind: Option<architect::internal_turns::CoordinationKind>,
     /// A failed turn run again (`retry_last_turn`): its saved prompt row is reused.
     retry: Option<RetryTurn>,
+    /// The run may offer host computer tools, decided at admission (fails closed: true unless
+    /// the turn is unattended or a cloud run), so unattended steers are refused from the moment
+    /// the run is registered, before its tool host exists.
+    computer_tools: bool,
 }
 
 /// A failed turn to run again (`retry_last_turn`): the run reuses the turn's saved prompt row,
@@ -3881,6 +4912,7 @@ fn retry_turn(resume_id: Option<&str>, saved_text: &str) -> (String, bool) {
 
 struct PreparedRun {
     config: RunConfig,
+    project_id: String,
     previous_auto_title: Option<String>,
     restore_stage: Option<String>,
     turn_message_id: i64,
@@ -3901,6 +4933,8 @@ struct PreparedRun {
     cloud_attach: bool,
     kind: Option<architect::internal_turns::CoordinationKind>,
     design_bot_mode: Result<Option<String>>,
+    /// The admission-time computer-run mark; held for the run, it clears when the run ends.
+    computer_run: turn_origin::ComputerRun,
 }
 
 struct RunIo {
@@ -4264,6 +5298,7 @@ fn prepare_task_run_locked(
         session.mode.clone()
     };
     let install_lock = pandaos::install_target(store, &session_id).map_err(restore)?;
+    let project_id = session.project_id.clone();
     let mut config = RunConfig {
         mode: effective_mode,
         prompt,
@@ -4305,9 +5340,13 @@ fn prepare_task_run_locked(
     let live_cursor = agent.live_cursor.clone();
     let last_event = agent.last_event.clone();
     let output = agent.output.clone();
+    // Marked under the agents lock, before the run is visible to a steer.
+    let computer_run = turn_origin::computer_run(&session_id, admission.computer_tools);
     agents.insert(session_id.clone(), agent);
     Ok(PreparedRun {
+        computer_run,
         config,
+        project_id,
         previous_auto_title,
         restore_stage,
         turn_message_id,
@@ -4384,8 +5423,12 @@ fn prepare_cloud_attach(
     agent.design_tool_auto_approve = !agent.design_approval_required
         && (agent.sandboxed_design_worker
             || (design_only_lead && !user_plan_mode && user_full_mode));
+    // A cloud run's agent is on its machine: no host computer tools.
+    let computer_run = turn_origin::computer_run(&session_id, false);
     let prepared = PreparedRun {
+        computer_run,
         config,
+        project_id: session.project_id,
         previous_auto_title: None,
         restore_stage: None,
         turn_message_id: cloud.turn_message,
@@ -4427,6 +5470,8 @@ pub(crate) async fn attach_cloud_run(app: tauri::AppHandle, session_id: String) 
             kind: None,
             command: None,
             retry: None,
+            // Re-attaching to a run whose origin is not known here: fail closed.
+            origin: Origin::Unattended,
         },
     )
     .await
@@ -4435,6 +5480,7 @@ pub(crate) async fn attach_cloud_run(app: tauri::AppHandle, session_id: String) 
 /// Starts a turn PandaCode writes itself, saved as a typed app-origin message
 /// (`architect::internal_turns`) so the transcript shows its label, not the prompt. The
 /// prompt is made under the run's admission lock (`MachineThreads`: the settled threads).
+/// Unattended: the wake carries other machines' output and nobody at this Mac asked for it.
 pub(crate) async fn launch_app_turn(
     app: tauri::AppHandle,
     session_id: String,
@@ -4455,19 +5501,10 @@ pub(crate) async fn launch_app_turn(
             kind: Some(kind),
             command: None,
             retry: None,
+            origin: Origin::Unattended,
         },
     )
     .await
-}
-
-async fn launch_task(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    session_id: String,
-    text: Option<String>,
-    image_ids: Option<Vec<String>>,
-) -> Result<()> {
-    launch_task_in_project(app, state, session_id, text, image_ids, None).await
 }
 
 async fn launch_task_in_project(
@@ -4478,41 +5515,38 @@ async fn launch_task_in_project(
     image_ids: Option<Vec<String>>,
     expected_project: Option<String>,
 ) -> Result<()> {
-    launch_operation(
-        app,
-        state,
-        session_id,
-        text,
-        image_ids,
-        expected_project,
-        None,
-    )
-    .await
+    // Its callers (the board's Start, a cloud task's first prompt) send text nobody here typed
+    // into the composer: unattended (fail closed).
+    let admission = OperationAdmission { expected_project, goal: None, team: None, cloud_attach: false, kind: None, command: None, retry: None, origin: Origin::Unattended };
+    launch_operation_admitted(app, state, session_id, text, image_ids, admission).await
 }
 
+/// A `task_goal` launch.
 async fn launch_operation(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
-    text: Option<String>,
-    image_ids: Option<Vec<String>>,
-    expected_project: Option<String>,
-    goal: Option<task_controls::GoalLaunch>,
+    text: String,
+    goal: task_controls::GoalLaunch,
+    origin: Origin,
 ) -> Result<()> {
     launch_operation_admitted(
         app,
         state,
         session_id,
-        text,
-        image_ids,
+        Some(text),
+        None,
         OperationAdmission {
-            expected_project,
-            goal,
+            expected_project: None,
+            goal: Some(goal),
             team: None,
             cloud_attach: false,
             kind: None,
             command: None,
             retry: None,
+            // Only `task_goal` launches here (the goal dialog and banner): attended from this
+            // Mac's window, unattended from a web access tab (`turn_origin::goal_origin`).
+            origin,
         },
     )
     .await
@@ -4525,7 +5559,9 @@ pub(crate) fn launch_team_task<'a>(
     text: String,
     image_ids: Option<Vec<String>>,
     admission: architect::Admission,
+    queued: Origin,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
+    let origin = turn_origin::queued_launch_origin(&admission.parent, &session_id, queued);
     Box::pin(launch_operation_admitted(
         app,
         state,
@@ -4540,11 +5576,13 @@ pub(crate) fn launch_team_task<'a>(
             kind: None,
             command: None,
             retry: None,
+            origin,
         },
     ))
 }
 
 /// Runs a maintenance command on a team's lead as an ordinary task run, with no team admission.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn launch_team_maintenance<'a>(
     app: tauri::AppHandle,
     state: State<'a, AppState>,
@@ -4553,6 +5591,7 @@ pub(crate) fn launch_team_maintenance<'a>(
     image_ids: Option<Vec<String>>,
     expected_project: Option<String>,
     command: PreparedCommand,
+    origin: Origin,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
     Box::pin(launch_operation_admitted(
         app,
@@ -4568,6 +5607,7 @@ pub(crate) fn launch_team_maintenance<'a>(
             kind: None,
             command: Some(command),
             retry: None,
+            origin,
         },
     ))
 }
@@ -4582,6 +5622,9 @@ struct OperationAdmission {
     command: Option<PreparedCommand>,
     /// A failed turn run again (`retry_last_turn`): no new prompt row is saved.
     retry: Option<RetryTurn>,
+    /// Nobody at this Mac started the turn (a schedule, Connect, an agent tool, an unattended
+    /// team run): no host computer tools.
+    origin: Origin,
 }
 
 async fn launch_operation_admitted(
@@ -4600,6 +5643,7 @@ async fn launch_operation_admitted(
         kind,
         command: prepared,
         retry,
+        origin,
     } = admission;
     if state.shutdown.load(Ordering::SeqCst) != 0 {
         return Err(SHUTDOWN_ERROR.into());
@@ -4665,6 +5709,7 @@ async fn launch_operation_admitted(
         }
     }
     let (io, tx) = RunIo::new();
+    let computer_tools = computer::tools::admission_marks_with(origin, || cloud_agents::transport::is_cloud(&session_id));
     let prepared = blocking_snapshot(|| {
         // Both registry locks and the turn's writes: off the Tokio core, so other tasks keep streaming.
         prepare_task_run_in_project(
@@ -4682,10 +5727,11 @@ async fn launch_operation_admitted(
                 cloud_attach,
                 kind,
                 retry,
+                computer_tools,
             },
         )
     })?;
-    start_prepared_run(app, state, prepared, io, goal_reply, attachment_ids, attachment_text).await
+    start_prepared_run(app, state, prepared, io, goal_reply, attachment_ids, attachment_text, origin).await
 }
 
 /// Finalizes per-turn instructions and metadata on `config`, returning any Claude
@@ -4768,6 +5814,22 @@ fn apply_run_instructions_with_design(
     None
 }
 
+/// Whether `message_queue::settle_steer` needs the store for steer event `e`: only a failed
+/// steer can be queued again. Any other settled one ends its unattended record here, as
+/// `settle_steer` would, so most steers skip the store lock.
+pub(crate) fn steer_needs_store(e: &AgentEvent) -> bool {
+    let Some((id, status)) = e.data.as_ref().and_then(|data| Some((data["id"].as_str()?, data["status"].as_str()?))) else { return false };
+    match status {
+        "pending" => false,
+        "failed" => true,
+        _ => {
+            turn_origin::steer_settled(id);
+            false
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn start_prepared_run(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -4776,9 +5838,12 @@ async fn start_prepared_run(
     goal_reply: RunGoalReply,
     attachment_ids: Vec<String>,
     attachment_text: String,
+    origin: Origin,
 ) -> Result<()> {
+    let unattended = origin.is_unattended();
     let PreparedRun {
         mut config,
+        project_id,
         previous_auto_title,
         restore_stage,
         turn_message_id,
@@ -4798,9 +5863,12 @@ async fn start_prepared_run(
         cloud_attach,
         kind,
         design_bot_mode,
+        computer_run: admitted_computer_run,
     } = prepared;
     let RunIo { rx, own_input, stopped } = io;
     let session_id = config.session_id.clone();
+    // Admitted: an automatic follow-up of this run takes its origin.
+    turn_origin::record_run(&session_id, origin);
     if !cloud_attach && turn_message_id > 0 && (!attachment_ids.is_empty() || attachment_text.contains("(moodboard ID: ")) {
         match app.path().app_data_dir().and_then(|data| app.path().app_cache_dir().map(|cache| (data, cache.join("browser-captures")))) {
             Ok((app_data_dir, captures)) => {
@@ -4839,6 +5907,10 @@ async fn start_prepared_run(
     // PandaCode's own tools, before the per-turn change tracker and title tool join them.
     let (base_host, team_tools_missing) =
         base_tool_host_with_design(&app, &session_id, &stopped, team.as_ref(), cloud, design_tools);
+    // Unattended steers are refused into this run while it holds computer tools.
+    // The host-based mark replaces the admission one, whose guard (an older run number) then clears nothing.
+    // Both marks move into the run future (`holding`), so they last until the run ends.
+    let (base_host, computer_run) = computer::tools::attach_run(base_host, app.clone(), &session_id, stopped.clone(), unattended, cloud);
     // One store lock for the launch's remaining reads, off the Tokio core.
     let system_instructions = providers::takes_system_instructions(&config.provider);
     let (title_run, turns) = blocking_snapshot(|| {
@@ -4865,7 +5937,7 @@ async fn start_prepared_run(
         turns,
         design_tools,
     );
-    let run = async move {
+    let run = holding((computer_run, admitted_computer_run), async move {
         let changes_root = config.cwd.clone();
         let changes_cache = app
             .path()
@@ -4913,7 +5985,8 @@ async fn start_prepared_run(
             approvals: pending_approvals.clone(),
             requests: pending_requests.clone(),
         };
-        let coalescer = Arc::new(Mutex::new(DesktopCoalescer::default()));
+        let coalescer = Arc::new(Mutex::new(DesktopCoalescer { team_worker, ..Default::default() }));
+        let write_root = config.cwd.clone();
         let coalescer_sink = coalescer.clone();
         let hidden_text_signalled = Arc::new(AtomicBool::new(false));
         let newly_limited = Arc::new(AtomicBool::new(false));
@@ -4984,6 +6057,14 @@ async fn start_prepared_run(
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner());
                 tool.id = run_tool_id(&run_id, &turn, &tool.id);
+                drop(turn);
+                if tool.status != "running" || tool.write_paths.as_ref().is_some_and(|paths| !paths.is_empty()) {
+                    if let Some(state) = app_sink.try_state::<LoomState>() {
+                        if let Ok(mut live) = state.live.lock() {
+                            live.record_writes(&e.session_id, &project_id, &write_root, tool);
+                        }
+                    }
+                }
             }
             if let Some(tracker) = tracker_sink.as_ref().filter(|_| e.tool.is_some() || e.kind == "subagent") {
                 blocking_snapshot(|| {
@@ -5002,6 +6083,14 @@ async fn start_prepared_run(
                     tray::refresh(&app_sink);
                 }
                 return;
+            }
+            // An unattended steer the run did not take is queued again here, unattended.
+            if e.kind == "steer" && steer_needs_store(&e) {
+                let requeued = store_sink.lock().is_ok_and(|db| message_queue::settle_steer(&db, &mut e));
+                if requeued {
+                    let _ = app_sink.emit("queue-changed", serde_json::json!({"sessionId": e.session_id}));
+                    headless::queue_changed(&app_sink, &e.session_id);
+                }
             }
             if e.kind == providers::UNANSWERED_APPROVAL {
                 worker_approvals::stop_unanswered(team_worker, &own_run, &e);
@@ -5164,6 +6253,11 @@ async fn start_prepared_run(
             ).await
         };
         flush_coalesced(&app, &coalescer);
+        if let Some(state) = app.try_state::<LoomState>() {
+            if let Ok(mut live) = state.live.lock() {
+                live.retire_run(&session_id);
+            }
+        }
         if cloud && app.state::<AppState>().shutdown.load(Ordering::SeqCst) != 0 {
             // The remote run continues; the next launch re-attaches to it.
             if let Ok(mut registry) = lock_agents(&agents) {
@@ -5436,13 +6530,14 @@ async fn start_prepared_run(
             bots::run_finished(&app, &session_id, successful);
             schedules::run_finished(&app, &session_id, successful);
         }
-        // Serve has no window: link pull requests and send the next queued message natively.
+        // Serve has no window: link pull requests and send the next queued message natively
+        // (unattended: nobody at this Mac runs serve's turns).
         if headless::active() {
             let (pr_app, pr_session) = (app.clone(), session_id.clone());
             tauri::async_runtime::spawn(async move {
                 if successful {
                     if let Err(error) =
-                        github_detect_pull_request(pr_app.state::<AppState>(), pr_session).await
+                        github_detect_pull_request(pr_app.state::<AppState>(), pr_session, Some(false)).await
                     {
                         eprintln!("serve: pull request detection failed: {error}");
                     }
@@ -5481,7 +6576,7 @@ async fn start_prepared_run(
         drop(registry);
         architect::refresh_design_after_completion(&app, team.as_ref());
         Some((idle, agents, store))
-    };
+    });
     tauri::async_runtime::spawn(async move {
         // Await teardown so finish-side buffers are dropped before starting the trim.
         let finished = run.await;
@@ -5495,6 +6590,12 @@ async fn start_prepared_run(
     });
     Ok(())
 }
+/// `run` holding `marks` (a run's computer-run guards) until it completes, so
+/// `turn_origin::has_computer_run` reads true for the whole run, not just its setup.
+pub(crate) async fn holding<M, F: std::future::Future>(marks: M, run: F) -> F::Output {
+    let _marks = marks;
+    run.await
+}
 fn stopped_before_provider(session_id: &str, stopped: &AtomicBool) -> bool {
     if !stopped.load(Ordering::SeqCst) {
         return false;
@@ -5507,8 +6608,19 @@ fn runs_team_maintenance(state: &AppState, session_id: &str) -> Result<bool> {
     let agents = lock_agents(&state.agents).map_err(|e| e.to_string())?;
     Ok(agents.get(session_id).is_some_and(|agent| agent.team_maintenance))
 }
-#[tauri::command]
-async fn stop_session(
+/// Stop from the window (`attended: true`) or a tab (forced `false`): run in `tab_scoped`, so a
+/// tab's Stop ends the local run but never starts a cloud sandbox CLI unisolated while computer
+/// use is on (`cloud_agents::tasks::stop_run`).
+#[tauri::command(rename = "stop_session")]
+async fn stop_session_command(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    attended: Option<bool>,
+) -> Result<()> {
+    tab_scoped(attended, stop_session(app, state, session_id)).await
+}
+pub(crate) async fn stop_session(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
@@ -5526,9 +6638,8 @@ async fn stop_session(
             Err(error) => team_stop_failed(&state, &session_id, error)?,
         }
     }
-    if cloud_agents::transport::is_cloud(&session_id) {
-        cloud_agents::tasks::stop_run(&app, &session_id);
-    }
+    // The local run stops either way; a refused cloud kill is reported after it.
+    let cloud = if cloud_agents::transport::is_cloud(&session_id) { cloud_agents::tasks::stop_run(&app, &session_id) } else { Ok(()) };
     if let Some(tx) = state
         .agents
         .lock()
@@ -5538,7 +6649,7 @@ async fn stop_session(
         tx.send(RunInput::Stop)
             .map_err(|_| "Agent has stopped.".to_string())?;
     }
-    Ok(())
+    cloud
 }
 /// Stop's store side. Saved before the run hears of it: a quit right after Stop must not leave
 /// the task looking interrupted by the restart (which a machine-thread wake resumes). Whether
@@ -5560,13 +6671,56 @@ fn team_stop_failed(state: &AppState, session_id: &str, error: String) -> Result
     let store = state.store.lock().map_err(|e| e.to_string())?;
     architect::settle_unreadable_team(&store, session_id).map(|_| ())
 }
-#[tauri::command]
-async fn respond_approval(
+/// A reply from an unattended surface (a web access tab), checked again by
+/// [`refuse_unattended_reply`].
+enum UnattendedReply<'a> {
+    Approve(&'a str),
+    Answer(&'a serde_json::Value),
+}
+
+/// Repeats `web_server::refuse_into_computer_run` while the caller holds the agents lock: a
+/// computer-run mark is set under that same lock, so none can land between this check and the
+/// delivery. `agent` must come from that held registry.
+fn refuse_unattended_reply(agent: &RunningAgent, session_id: &str, reply: UnattendedReply<'_>) -> Result<()> {
+    match reply {
+        UnattendedReply::Approve(request_id) => {
+            let requests = agent.pending_requests.lock().map_err(|e| e.to_string())?;
+            turn_origin::refuse_computer_approval(requests.get(request_id), session_id)
+        }
+        UnattendedReply::Answer(response) => turn_origin::allow_unattended_answer(session_id, response),
+    }
+}
+
+/// The webview's `respond_approval` and `respond_user_input`. Only the window's `attended: true`
+/// skips Connect's computer-run refusals under the agents lock; a web access tab's (forced
+/// `false` by `web_server::web_args`) and a caller that sent nothing get them (fail closed).
+mod reply_commands {
+    use super::*;
+
+    #[tauri::command]
+    pub(crate) async fn respond_approval(app: tauri::AppHandle, state: State<'_, AppState>, session_id: String, request_id: String, approved: bool, attended: Option<bool>) -> Result<()> {
+        approval_reply(app, state, session_id, request_id, approved, unattended(attended)).await
+    }
+
+    #[tauri::command]
+    pub(crate) async fn respond_user_input(app: tauri::AppHandle, state: State<'_, AppState>, session_id: String, request_id: String, response: serde_json::Value, attended: Option<bool>) -> Result<()> {
+        answer_reply(app, state, session_id, request_id, response, unattended(attended)).await
+    }
+}
+
+/// An approval or decline from Connect or a bot (each checks its own caller first): approving
+/// re-checks the computer-run refusal under the agents lock, as a web access tab's does.
+pub(crate) async fn unattended_approval(app: tauri::AppHandle, state: State<'_, AppState>, session_id: String, request_id: String, approved: bool) -> Result<()> {
+    approval_reply(app, state, session_id, request_id, approved, true).await
+}
+
+async fn approval_reply(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     request_id: String,
     approved: bool,
+    unattended: bool,
 ) -> Result<()> {
     if remote::route(&app, &state, &session_id, "approval.respond", serde_json::json!({"requestId": request_id, "approve": approved})).await?.is_some() {
         return Ok(());
@@ -5575,6 +6729,9 @@ async fn respond_approval(
     let tx = agents
         .get(&session_id)
         .ok_or("This agent is no longer running.")?;
+    if unattended && approved {
+        refuse_unattended_reply(tx, &session_id, UnattendedReply::Approve(&request_id))?;
+    }
     tx.respond_approval(&state.store, &session_id, request_id, approved)
 }
 #[tauri::command]
@@ -5646,12 +6803,15 @@ fn forget_provider_details(force: bool) {
     }
 }
 #[tauri::command]
-async fn list_provider_models(app: tauri::AppHandle, provider: String, force: Option<bool>, device_id: Option<String>) -> Result<serde_json::Value> {
-    let force = force.unwrap_or(false);
-    if let Some(remote) = remote::catalog::models(&app, device_id, &provider, force).await? {
-        return Ok(remote);
-    }
-    serde_json::to_value(local_provider_models(Some(&app), &provider, force).await?).map_err(|e| e.to_string())
+async fn list_provider_models(app: tauri::AppHandle, provider: String, force: Option<bool>, device_id: Option<String>, attended: Option<bool>) -> Result<serde_json::Value> {
+    tab_scoped(attended, async {
+        let force = force.unwrap_or(false);
+        if let Some(remote) = remote::catalog::models(&app, device_id, &provider, force).await? {
+            return Ok(remote);
+        }
+        serde_json::to_value(local_provider_models(Some(&app), &provider, force).await?).map_err(|e| e.to_string())
+    })
+    .await
 }
 pub(crate) async fn local_provider_models(
     app: Option<&tauri::AppHandle>,
@@ -5663,13 +6823,19 @@ pub(crate) async fn local_provider_models(
     providers::list_models(provider, local.as_deref().map(Arc::as_ref)).await
 }
 
-#[tauri::command]
-async fn respond_user_input(
+/// An answer from Connect (which checks its own caller first): text is re-checked against a
+/// computer run under the agents lock, as a web access tab's is.
+pub(crate) async fn unattended_answer(app: tauri::AppHandle, state: State<'_, AppState>, session_id: String, request_id: String, response: serde_json::Value) -> Result<()> {
+    answer_reply(app, state, session_id, request_id, response, true).await
+}
+
+async fn answer_reply(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     request_id: String,
     response: serde_json::Value,
+    unattended: bool,
 ) -> Result<()> {
     if response.to_string().len() > 32 * 1024 {
         return Err("Response is too large.".into());
@@ -5682,6 +6848,9 @@ async fn respond_user_input(
         let agent = agents
             .get(&session_id)
             .ok_or("This agent is no longer running.")?;
+        if unattended {
+            refuse_unattended_reply(agent, &session_id, UnattendedReply::Answer(&response))?;
+        }
         let pending = agent.approvals.lock().map_err(|e| e.to_string())?;
         if agent.stopped.load(Ordering::SeqCst) || !pending.contains(&request_id) {
             return Err("This question is no longer pending.".into());
@@ -5947,34 +7116,39 @@ async fn prompt_image(app: tauri::AppHandle, id: String) -> Result<Option<String
 }
 
 #[tauri::command]
-async fn jj_status(state: State<'_, AppState>, project_id: String, session_id: Option<String>) -> Result<jj::JjStatus> {
+async fn jj_status(state: State<'_, AppState>, project_id: String, session_id: Option<String>, attended: Option<bool>) -> Result<jj::JjStatus> {
     let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || jj::status(&root)).await
+    blocking_as(unattended(attended), move || jj::status(&root)).await
 }
 #[tauri::command]
-async fn jj_diff(state: State<'_, AppState>, project_id: String, session_id: Option<String>, path: Option<String>) -> Result<String> {
+async fn jj_diff(state: State<'_, AppState>, project_id: String, session_id: Option<String>, path: Option<String>, attended: Option<bool>) -> Result<String> {
     let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || jj::diff(&root, path.as_deref())).await
+    blocking_as(unattended(attended), move || jj::diff(&root, path.as_deref())).await
 }
 #[tauri::command]
-async fn jj_describe(state: State<'_, AppState>, project_id: String, session_id: Option<String>, message: String) -> Result<jj::JjStatus> {
+async fn jj_describe(state: State<'_, AppState>, project_id: String, session_id: Option<String>, message: String, attended: Option<bool>) -> Result<jj::JjStatus> {
     let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || jj::describe(&root, &message)).await
+    blocking_as(unattended(attended), move || jj::describe(&root, &message)).await
 }
 #[tauri::command]
-async fn jj_new(state: State<'_, AppState>, project_id: String, session_id: Option<String>) -> Result<jj::JjStatus> {
+async fn jj_new(state: State<'_, AppState>, project_id: String, session_id: Option<String>, attended: Option<bool>) -> Result<jj::JjStatus> {
     let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || jj::new_change(&root)).await
+    blocking_as(unattended(attended), move || jj::new_change(&root)).await
 }
 #[tauri::command]
-async fn jj_commit(state: State<'_, AppState>, project_id: String, session_id: Option<String>, message: String) -> Result<jj::JjStatus> {
+/// Like every `web_server::WEB_CHECKOUT_COMMANDS` handler: only the window's `attended: true` is
+/// attended; anything else runs isolated while computer use is on.
+async fn jj_commit(state: State<'_, AppState>, project_id: String, session_id: Option<String>, message: String, attended: Option<bool>) -> Result<jj::JjStatus> {
     let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || jj::commit(&root, &message)).await
+    blocking_as(unattended(attended), move || jj::commit(&root, &message)).await
 }
 #[tauri::command]
-async fn jj_log(state: State<'_, AppState>, project_id: String, session_id: Option<String>, limit: Option<usize>) -> Result<Vec<jj::Change>> {
-    let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || jj::log(&root, limit.unwrap_or(20))).await
+async fn jj_log(state: State<'_, AppState>, project_id: String, session_id: Option<String>, limit: Option<usize>, attended: Option<bool>) -> Result<Vec<jj::Change>> {
+    tab_scoped(attended, async move {
+        let root = state.root(&project_id, session_id.as_deref())?;
+        blocking(move || jj::log(&root, limit.unwrap_or(20))).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -5982,9 +7156,10 @@ async fn git_status(
     state: State<'_, AppState>,
     project_id: String,
     session_id: Option<String>,
+    attended: Option<bool>,
 ) -> Result<workspace::GitStatus> {
     let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || workspace::git_status(&root, workspace::Trust::Desktop)).await
+    blocking_as(unattended(attended), move || workspace::git_status(&root, workspace::Trust::Desktop)).await
 }
 #[tauri::command]
 async fn git_diff(
@@ -5993,9 +7168,10 @@ async fn git_diff(
     session_id: Option<String>,
     path: Option<String>,
     staged: Option<bool>,
+    attended: Option<bool>,
 ) -> Result<String> {
     let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || workspace::git_diff(&root, path, staged.unwrap_or(false), workspace::Trust::Desktop)).await
+    blocking_as(unattended(attended), move || workspace::git_diff(&root, path, staged.unwrap_or(false), workspace::Trust::Desktop)).await
 }
 #[tauri::command]
 async fn git_compare(
@@ -6004,9 +7180,10 @@ async fn git_compare(
     session_id: Option<String>,
     base: String,
     commit: Option<String>,
+    attended: Option<bool>,
 ) -> Result<workspace::GitCompare> {
     let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || workspace::git_compare(&root, &base, commit.as_deref(), workspace::Trust::Desktop)).await
+    blocking_as(unattended(attended), move || workspace::git_compare(&root, &base, commit.as_deref(), workspace::Trust::Desktop)).await
 }
 #[tauri::command]
 async fn git_compare_diff(
@@ -6016,9 +7193,10 @@ async fn git_compare_diff(
     base: String,
     commit: Option<String>,
     path: String,
+    attended: Option<bool>,
 ) -> Result<String> {
     let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || workspace::git_compare_diff(&root, &base, commit.as_deref(), &path, workspace::Trust::Desktop)).await
+    blocking_as(unattended(attended), move || workspace::git_compare_diff(&root, &base, commit.as_deref(), &path, workspace::Trust::Desktop)).await
 }
 #[tauri::command]
 async fn git_stage(
@@ -6027,13 +7205,14 @@ async fn git_stage(
     session_id: Option<String>,
     paths: Vec<String>,
     staged: bool,
+    attended: Option<bool>,
 ) -> Result<()> {
-    stage_files(&state, &project_id, session_id.as_deref(), paths, staged, workspace::Trust::Desktop).await
+    stage_files(&state, &project_id, session_id.as_deref(), paths, staged, workspace::Trust::Desktop, unattended(attended)).await
 }
-/// `git_stage`, and the phone's `git.stage` with its [`workspace::Trust`].
-pub(crate) async fn stage_files(state: &AppState, project_id: &str, session_id: Option<&str>, paths: Vec<String>, staged: bool, trust: workspace::Trust) -> Result<()> {
+/// `git_stage`, and the phone's `git.stage` with its [`workspace::Trust`] (always `unattended`).
+pub(crate) async fn stage_files(state: &AppState, project_id: &str, session_id: Option<&str>, paths: Vec<String>, staged: bool, trust: workspace::Trust, unattended: bool) -> Result<()> {
     let root = state.root(project_id, session_id)?;
-    blocking(move || workspace::git_stage(&root, paths, staged, trust)).await
+    blocking_as(unattended, move || workspace::git_stage(&root, paths, staged, trust)).await
 }
 #[tauri::command]
 async fn git_commit(
@@ -6041,9 +7220,10 @@ async fn git_commit(
     project_id: String,
     session_id: Option<String>,
     message: String,
+    attended: Option<bool>,
 ) -> Result<String> {
     let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || workspace::git_commit(&root, message, workspace::Trust::Desktop)).await
+    blocking_as(unattended(attended), move || workspace::git_commit(&root, message, workspace::Trust::Desktop)).await
 }
 /// A commit message written by the chosen agent: one read-only run of its CLI,
 /// which never commits anything itself (see `commit_message`).
@@ -6055,9 +7235,12 @@ async fn commit_message_generate(
     provider: String,
     model: String,
     staged: Option<bool>,
+    attended: Option<bool>,
 ) -> Result<String> {
     let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || commit_message::generate(&root, &provider, &model, staged.unwrap_or(true))).await
+    // The agent CLI runs in the checkout, so its project hooks (`.claude/settings.json`) and
+    // the diff's Git filters run isolated for a web tab while computer use is on.
+    blocking_as(unattended(attended), move || commit_message::generate(&root, &provider, &model, staged.unwrap_or(true))).await
 }
 fn create_worktree_task(
     store: &Arc<Mutex<Store>>,
@@ -6182,9 +7365,10 @@ async fn create_worktree(
     branch: String,
     base: Option<String>,
     existing: Option<bool>,
+    attended: Option<bool>,
 ) -> Result<Session> {
     let store = state.store.clone();
-    blocking(move || {
+    blocking_as(unattended(attended), move || {
         create_worktree_task_with_defaults(&store, &session_id, branch, base, existing.unwrap_or(false), true)
     })
     .await
@@ -6315,10 +7499,11 @@ async fn attach_worktree(
     branch: String,
     base: Option<String>,
     existing: Option<bool>,
+    attended: Option<bool>,
 ) -> Result<Session> {
     let agents = state.agents.clone();
     let store = state.store.clone();
-    blocking(move || {
+    blocking_as(unattended(attended), move || {
         attach_worktree_task(
             &store,
             &agents,
@@ -6474,8 +7659,11 @@ fn worktree_paths(
 }
 
 #[tauri::command]
-async fn worktree_status(state: State<'_, AppState>, session_id: String) -> Result<workspace::WorktreeStatus> {
-    task_worktree_status(&state, session_id, workspace::Trust::Desktop).await
+async fn worktree_status(state: State<'_, AppState>, session_id: String, attended: Option<bool>) -> Result<workspace::WorktreeStatus> {
+    tab_scoped(attended, async move {
+        task_worktree_status(&state, session_id, workspace::Trust::Desktop).await
+    })
+    .await
 }
 
 /// `worktree_status`, and the phone's `worktree.status` with its [`workspace::Trust`].
@@ -6489,10 +7677,10 @@ pub(crate) async fn task_worktree_status(state: &AppState, session_id: String, t
 }
 
 #[tauri::command]
-async fn merge_worktree(state: State<'_, AppState>, session_id: String) -> Result<workspace::WorktreeMerge> {
+async fn merge_worktree(state: State<'_, AppState>, session_id: String, attended: Option<bool>) -> Result<workspace::WorktreeMerge> {
     let store = state.store.clone();
     let agents = state.agents.clone();
-    blocking(move || merge_worktree_task(&store, &agents, &session_id, workspace::Trust::Desktop))
+    blocking_as(unattended(attended), move || merge_worktree_task(&store, &agents, &session_id, workspace::Trust::Desktop))
         .await
 }
 
@@ -6539,12 +7727,20 @@ async fn remove_worktree(
     state: State<'_, AppState>,
     session_id: String,
     delete_branch: Option<bool>,
+    attended: Option<bool>,
 ) -> Result<workspace::WorktreeRemoval> {
-    remove_task_worktree(&state, session_id, delete_branch.unwrap_or(false), workspace::Trust::Desktop).await
+    remove_task_worktree(&state, session_id, delete_branch.unwrap_or(false), workspace::Trust::Desktop, unattended(attended)).await
 }
 
-/// `remove_worktree`, and the phone's `worktree.remove` with its [`workspace::Trust`].
-pub(crate) async fn remove_task_worktree(state: &AppState, session_id: String, delete_branch: bool, trust: workspace::Trust) -> Result<workspace::WorktreeRemoval> {
+/// `remove_worktree`, and the phone's `worktree.remove` with its [`workspace::Trust`]; an
+/// `unattended` removal (a web tab, Connect) runs its Git isolated while computer use is on.
+pub(crate) async fn remove_task_worktree(
+    state: &AppState,
+    session_id: String,
+    delete_branch: bool,
+    trust: workspace::Trust,
+    unattended: bool,
+) -> Result<workspace::WorktreeRemoval> {
     if lock_agents(&state.agents).map_err(|e| e.to_string())?.contains_key(&session_id) {
         return Err("Stop the agent before removing its worktree.".into());
     }
@@ -6555,7 +7751,7 @@ pub(crate) async fn remove_task_worktree(state: &AppState, session_id: String, d
     let agents = state.agents.clone();
     let store = state.store.clone();
     let session_id = session_id.to_owned();
-    let removed = blocking(move || {
+    let removed = blocking_as(unattended, move || {
         let (
             _worktree_guard,
             StoredWorktreePaths {
@@ -6587,10 +7783,10 @@ pub(crate) async fn remove_task_worktree(state: &AppState, session_id: String, d
 }
 
 #[tauri::command]
-async fn recreate_worktree(state: State<'_, AppState>, session_id: String) -> Result<Session> {
+async fn recreate_worktree(state: State<'_, AppState>, session_id: String, attended: Option<bool>) -> Result<Session> {
     let store = state.store.clone();
     let agents = state.agents.clone();
-    blocking(move || {
+    blocking_as(unattended(attended), move || {
         let (
             _worktree_guard,
             StoredWorktreePaths {
@@ -7323,8 +8519,12 @@ async fn git_branches(
     state: State<'_, AppState>,
     project_id: String,
     session_id: Option<String>,
+    attended: Option<bool>,
 ) -> Result<workspace::BranchList> {
-    task_branches(&state, &project_id, session_id.as_deref(), workspace::Trust::Desktop).await
+    tab_scoped(attended, async move {
+        task_branches(&state, &project_id, session_id.as_deref(), workspace::Trust::Desktop).await
+    })
+    .await
 }
 
 /// `git_branches`, and the phone's `git.branches` (and `pull.create`'s base) with its [`workspace::Trust`].
@@ -7340,16 +8540,17 @@ async fn git_switch_branch(
     project_id: String,
     session_id: Option<String>,
     branch: String,
+    attended: Option<bool>,
 ) -> Result<workspace::BranchList> {
-    switch_branch(&state, &project_id, session_id.as_deref(), branch, workspace::Trust::Desktop).await
+    switch_branch(&state, &project_id, session_id.as_deref(), branch, workspace::Trust::Desktop, unattended(attended)).await
 }
 
-/// `git_switch_branch`, and the phone's `git.switchBranch` with its [`workspace::Trust`].
-pub(crate) async fn switch_branch(state: &AppState, project_id: &str, session_id: Option<&str>, branch: String, trust: workspace::Trust) -> Result<workspace::BranchList> {
+/// `git_switch_branch`, and the phone's `git.switchBranch` with its [`workspace::Trust`] (always `unattended`).
+pub(crate) async fn switch_branch(state: &AppState, project_id: &str, session_id: Option<&str>, branch: String, trust: workspace::Trust, unattended: bool) -> Result<workspace::BranchList> {
     let store = state.store.clone();
     let project_id = project_id.to_owned();
     let session_id = session_id.map(str::to_owned);
-    blocking(move || {
+    blocking_as(unattended, move || {
         let session_id = session_id.as_deref();
         let stored = {
             let store = store.lock().map_err(|error| error.to_string())?;
@@ -7406,9 +8607,10 @@ async fn git_push(
     state: State<'_, AppState>,
     project_id: String,
     session_id: Option<String>,
+    attended: Option<bool>,
 ) -> Result<String> {
     let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || workspace::git_push(&root, workspace::Trust::Desktop)).await
+    blocking_as(unattended(attended), move || workspace::git_push(&root, workspace::Trust::Desktop)).await
 }
 
 /// Images from the picker, a drop or a paste join the same PNG registry as browser
@@ -7480,45 +8682,89 @@ async fn describe_folder(path: String) -> Result<prompt_attachments::FolderSumma
     blocking(move || prompt_attachments::describe_folder(std::path::Path::new(&path))).await
 }
 
-/// The project's own app icon for its sidebar rows, as a `data:` URL; None shows the default.
+/// The project's icon for its sidebar rows, as a `data:` URL: the one the user chose, else its
+/// own app icon found in the folder; None shows the default.
 #[tauri::command]
 async fn project_icon(state: State<'_, AppState>, project_id: String) -> Result<Option<String>> {
-    let path = state.store.lock().map_err(|e| e.to_string())?.project(&project_id)?.path;
-    blocking(move || Ok(project_icon::find(std::path::Path::new(&path)))).await
+    let (project, choice) = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        (store.project(&project_id)?, store.project_icon_choice(&project_id)?)
+    };
+    let title = project.display_name.unwrap_or(project.name);
+    blocking(move || Ok(project_icon::custom::resolve(choice.as_ref(), &title, std::path::Path::new(&project.path)))).await
+}
+/// Which icon the project uses (`auto`, `image`, `emoji` or `color`, with the emoji or color).
+#[tauri::command]
+async fn project_icon_choice(state: State<'_, AppState>, project_id: String) -> Result<project_icon::custom::Summary> {
+    let choice = state.store.lock().map_err(|e| e.to_string())?.project_icon_choice(&project_id)?;
+    Ok(project_icon::custom::summary(choice.as_ref()))
+}
+/// Chooses the project's icon; null goes back to Automatic. A picked image is read once,
+/// checked and stored as a copy.
+#[tauri::command]
+async fn set_project_icon(state: State<'_, AppState>, project_id: String, icon: Option<project_icon::custom::Request>) -> Result<project_icon::custom::Summary> {
+    let store = state.store.clone();
+    blocking(move || {
+        let choice = icon.map(project_icon::custom::Request::into_choice).transpose()?;
+        store.lock().map_err(|e| e.to_string())?.set_project_icon(&project_id, choice.as_ref())?;
+        Ok(project_icon::custom::summary(choice.as_ref()))
+    })
+    .await
 }
 #[tauri::command]
-async fn github_repos() -> Result<Vec<github_hub::HubRepo>> {
-    blocking(github_hub::repos).await
+async fn github_repos(attended: Option<bool>) -> Result<Vec<github_hub::HubRepo>> {
+    tab_scoped(attended, async move {
+        blocking(github_hub::repos).await
+    })
+    .await
 }
 #[tauri::command]
-async fn github_repo_pulls(repo: String) -> Result<Vec<github_hub::HubPull>> {
-    blocking(move || github_hub::pulls(&repo)).await
+async fn github_repo_pulls(repo: String, attended: Option<bool>) -> Result<Vec<github_hub::HubPull>> {
+    tab_scoped(attended, async move {
+        blocking(move || github_hub::pulls(&repo)).await
+    })
+    .await
 }
 #[tauri::command]
-async fn github_repo_issues(repo: String) -> Result<Vec<github_hub::HubIssue>> {
-    blocking(move || github_hub::issues(&repo)).await
+async fn github_repo_issues(repo: String, attended: Option<bool>) -> Result<Vec<github_hub::HubIssue>> {
+    tab_scoped(attended, async move {
+        blocking(move || github_hub::issues(&repo)).await
+    })
+    .await
 }
 #[tauri::command]
-async fn github_repo_runs(repo: String) -> Result<Vec<github_hub::HubRun>> {
-    blocking(move || github_hub::runs(&repo)).await
+async fn github_repo_runs(repo: String, attended: Option<bool>) -> Result<Vec<github_hub::HubRun>> {
+    tab_scoped(attended, async move {
+        blocking(move || github_hub::runs(&repo)).await
+    })
+    .await
 }
 #[tauri::command]
-async fn github_run_details(repo: String, id: i64) -> Result<github_hub::RunDetails> {
-    blocking(move || github_hub::run_details(&repo, id)).await
+async fn github_run_details(repo: String, id: i64, attended: Option<bool>) -> Result<github_hub::RunDetails> {
+    tab_scoped(attended, async move {
+        blocking(move || github_hub::run_details(&repo, id)).await
+    })
+    .await
 }
 /// Which local projects check out which GitHub repositories, by their `origin` remote.
 #[tauri::command]
-async fn github_project_repos(state: State<'_, AppState>) -> Result<Vec<github_hub::ProjectRepo>> {
-    let projects = state.store.lock().map_err(|e| e.to_string())?.projects()?;
-    blocking(move || Ok(projects.into_iter().filter_map(|project| github_hub::project_repo(std::path::Path::new(&project.path)).map(|repo| github_hub::ProjectRepo { project_id: project.id, repo })).collect())).await
+async fn github_project_repos(state: State<'_, AppState>, attended: Option<bool>) -> Result<Vec<github_hub::ProjectRepo>> {
+    tab_scoped(attended, async move {
+        let projects = state.store.lock().map_err(|e| e.to_string())?.projects()?;
+        blocking(move || Ok(projects.into_iter().filter_map(|project| github_hub::project_repo(std::path::Path::new(&project.path)).map(|repo| github_hub::ProjectRepo { project_id: project.id, repo })).collect())).await
+    })
+    .await
 }
 /// Clones a repository into a folder the user chose and opens it as a project.
 #[tauri::command]
-async fn github_clone_repo(state: State<'_, AppState>, repo: String, parent: String) -> Result<Project> {
-    let destination = blocking(move || github_hub::clone(&repo, std::path::Path::new(&parent))).await?;
-    let project = state.store.lock().map_err(|e| e.to_string())?.add_project(&destination);
-    skill_manager::projects_changed();
-    project
+async fn github_clone_repo(state: State<'_, AppState>, repo: String, parent: String, attended: Option<bool>) -> Result<Project> {
+    tab_scoped(attended, async move {
+        let destination = blocking(move || github_hub::clone(&repo, std::path::Path::new(&parent))).await?;
+        let project = state.store.lock().map_err(|e| e.to_string())?.add_project(&destination);
+        skill_manager::projects_changed();
+        project
+    })
+    .await
 }
 
 #[tauri::command]
@@ -7526,9 +8772,13 @@ async fn github_status(
     state: State<'_, AppState>,
     project_id: String,
     session_id: Option<String>,
+    attended: Option<bool>,
 ) -> Result<github::GithubStatus> {
-    let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || Ok(github::status(&root))).await
+    tab_scoped(attended, async move {
+        let root = state.root(&project_id, session_id.as_deref())?;
+        blocking(move || Ok(github::status(&root))).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -7537,9 +8787,13 @@ async fn github_search(
     project_id: String,
     session_id: Option<String>,
     query: String,
+    attended: Option<bool>,
 ) -> Result<Vec<github::Item>> {
-    let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || github::search(&root, &query, 10)).await
+    tab_scoped(attended, async move {
+        let root = state.root(&project_id, session_id.as_deref())?;
+        blocking(move || github::search(&root, &query, 10)).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -7547,9 +8801,13 @@ async fn github_issues(
     state: State<'_, AppState>,
     project_id: String,
     filter: Option<github::IssueFilter>,
+    attended: Option<bool>,
 ) -> Result<Vec<github::Issue>> {
-    let root = state.root(&project_id, None)?;
-    blocking(move || github::issues(&root, &filter.unwrap_or_default())).await
+    tab_scoped(attended, async move {
+        let root = state.root(&project_id, None)?;
+        blocking(move || github::issues(&root, &filter.unwrap_or_default())).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -7558,9 +8816,13 @@ async fn github_resolve(
     project_id: String,
     session_id: Option<String>,
     numbers: Vec<i64>,
+    attended: Option<bool>,
 ) -> Result<Vec<github::Reference>> {
-    let root = state.root(&project_id, session_id.as_deref())?;
-    blocking(move || github::resolve(&root, &numbers)).await
+    tab_scoped(attended, async move {
+        let root = state.root(&project_id, session_id.as_deref())?;
+        blocking(move || github::resolve(&root, &numbers)).await
+    })
+    .await
 }
 
 #[derive(serde::Serialize)]
@@ -7572,27 +8834,30 @@ struct LinkedTask {
 
 /// Refresh every linked issue and pull request of a project in one batch.
 #[tauri::command]
-async fn github_refresh_links(state: State<'_, AppState>, project_id: String) -> Result<Vec<LinkedTask>> {
-    let root = state.root(&project_id, None)?;
-    let store = state.store.clone();
-    blocking(move || {
-        let links = store.lock().map_err(|e| e.to_string())?.project_links(&project_id)?;
-        if !links.is_empty() {
-            let repo = github::repository(&root).map_err(|error| if error.is_empty() { "This project has no GitHub remote.".to_string() } else { error })?;
-            let wanted: Vec<(String, i64)> = links.iter().map(|(_, link)| (link.kind.clone(), link.number)).collect();
-            let states: Vec<(String, i64, String, String)> = github::link_states(&root, &repo, &wanted)?
+async fn github_refresh_links(state: State<'_, AppState>, project_id: String, attended: Option<bool>) -> Result<Vec<LinkedTask>> {
+    tab_scoped(attended, async move {
+        let root = state.root(&project_id, None)?;
+        let store = state.store.clone();
+        blocking(move || {
+            let links = store.lock().map_err(|e| e.to_string())?.project_links(&project_id)?;
+            if !links.is_empty() {
+                let repo = github::repository(&root).map_err(|error| if error.is_empty() { "This project has no GitHub remote.".to_string() } else { error })?;
+                let wanted: Vec<(String, i64)> = links.iter().map(|(_, link)| (link.kind.clone(), link.number)).collect();
+                let states: Vec<(String, i64, String, String)> = github::link_states(&root, &repo, &wanted)?
+                    .into_iter()
+                    .map(|state| (state.kind, state.number, state.state, state.title))
+                    .collect();
+                store.lock().map_err(|e| e.to_string())?.update_link_states(&project_id, &states)?;
+            }
+            Ok(store
+                .lock()
+                .map_err(|e| e.to_string())?
+                .project_links(&project_id)?
                 .into_iter()
-                .map(|state| (state.kind, state.number, state.state, state.title))
-                .collect();
-            store.lock().map_err(|e| e.to_string())?.update_link_states(&project_id, &states)?;
-        }
-        Ok(store
-            .lock()
-            .map_err(|e| e.to_string())?
-            .project_links(&project_id)?
-            .into_iter()
-            .map(|(session_id, link)| LinkedTask { session_id, link })
-            .collect())
+                .map(|(session_id, link)| LinkedTask { session_id, link })
+                .collect())
+        })
+        .await
     })
     .await
 }
@@ -7620,6 +8885,7 @@ async fn github_create_pull_request(
     body: String,
     base: String,
     draft: Option<bool>,
+    attended: Option<bool>,
 ) -> Result<Session> {
     let root = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
@@ -7627,7 +8893,7 @@ async fn github_create_pull_request(
         store.workspace_root(&task.project_id, Some(&session_id))?
     };
     let store = state.store.clone();
-    blocking(move || {
+    blocking_as(unattended(attended), move || {
         let link = push_and_open_pull(&root, &title, &body, &base, draft.unwrap_or(false), workspace::Trust::Desktop)?;
         store.lock().map_err(|e| e.to_string())?.set_task_link(&session_id, "pull", Some(&link))
     })
@@ -7663,24 +8929,31 @@ fn linked_pull(state: &AppState, session_id: &str) -> Result<(PathBuf, i64)> {
 }
 
 #[tauri::command]
-async fn github_pull_request(state: State<'_, AppState>, session_id: String) -> Result<github_pull::PullDetail> {
-    let (root, number) = linked_pull(&state, &session_id)?;
-    blocking(move || github_pull::detail(&root, number)).await
+async fn github_pull_request(state: State<'_, AppState>, session_id: String, attended: Option<bool>) -> Result<github_pull::PullDetail> {
+    tab_scoped(attended, async move {
+        let (root, number) = linked_pull(&state, &session_id)?;
+        blocking(move || github_pull::detail(&root, number)).await
+    })
+    .await
 }
 
 #[tauri::command]
-async fn github_pull_request_diff(state: State<'_, AppState>, session_id: String) -> Result<github_pull::PullDiff> {
-    let (root, number) = linked_pull(&state, &session_id)?;
-    blocking(move || github_pull::diff(&root, number)).await
+async fn github_pull_request_diff(state: State<'_, AppState>, session_id: String, attended: Option<bool>) -> Result<github_pull::PullDiff> {
+    tab_scoped(attended, async move {
+        let (root, number) = linked_pull(&state, &session_id)?;
+        blocking(move || github_pull::diff(&root, number)).await
+    })
+    .await
 }
 
 /// Merge the task's linked pull request with the chosen method; returns the task with its link updated.
 #[tauri::command]
-async fn github_merge_pull_request(state: State<'_, AppState>, session_id: String, method: String) -> Result<Session> {
+/// `gh pr merge` may run Git in the checkout, so a web tab's merge runs isolated while computer use is on.
+async fn github_merge_pull_request(state: State<'_, AppState>, session_id: String, method: String, attended: Option<bool>) -> Result<Session> {
     let (root, number) = linked_pull(&state, &session_id)?;
     github_pull::merge_flag(&method)?;
     let store = state.store.clone();
-    blocking(move || {
+    blocking_as(unattended(attended), move || {
         let link = github_pull::merge(&root, number, &method)?;
         store.lock().map_err(|e| e.to_string())?.set_task_link(&session_id, "pull", Some(&link))
     })
@@ -7689,62 +8962,68 @@ async fn github_merge_pull_request(state: State<'_, AppState>, session_id: Strin
 
 /// After a turn, link the pull request the agent opened, if any. Returns the task only when it changed.
 #[tauri::command]
-async fn github_detect_pull_request(state: State<'_, AppState>, session_id: String) -> Result<Option<Session>> {
-    let (root, turn, started) = {
-        let store = state.store.lock().map_err(|e| e.to_string())?;
-        let task = store.session(&session_id)?;
-        // An open link stays: the user or an earlier turn chose it.
-        if task.pull_request.as_ref().is_some_and(|link| ["open", "draft"].contains(&link.state.as_str())) {
-            return Ok(None);
-        }
-        let mut turn = Vec::new();
-        let mut started = 0;
-        for message in store.messages(&session_id, None)? {
-            if message.role == "user" {
-                started = message.created_at;
-                break;
+async fn github_detect_pull_request(state: State<'_, AppState>, session_id: String, attended: Option<bool>) -> Result<Option<Session>> {
+    tab_scoped(attended, async move {
+        let (root, turn, started) = {
+            let store = state.store.lock().map_err(|e| e.to_string())?;
+            let task = store.session(&session_id)?;
+            // An open link stays: the user or an earlier turn chose it.
+            if task.pull_request.as_ref().is_some_and(|link| ["open", "draft"].contains(&link.state.as_str())) {
+                return Ok(None);
             }
-            turn.push(message.content);
-        }
-        if !turn.iter().any(|text| text.contains("/pull/")) {
-            return Ok(None);
-        }
-        (store.workspace_root(&task.project_id, Some(&session_id))?, turn, started)
-    };
-    let store = state.store.clone();
-    blocking(move || {
-        let repo = match github::repository(&root) {
-            Ok(repo) => repo,
-            Err(error) if error.is_empty() => return Ok(None),
-            Err(error) => return Err(error),
+            let mut turn = Vec::new();
+            let mut started = 0;
+            for message in store.messages(&session_id, None)? {
+                if message.role == "user" {
+                    started = message.created_at;
+                    break;
+                }
+                turn.push(message.content);
+            }
+            if !turn.iter().any(|text| text.contains("/pull/")) {
+                return Ok(None);
+            }
+            (store.workspace_root(&task.project_id, Some(&session_id))?, turn, started)
         };
-        let branch = workspace::git_status(&root, workspace::Trust::Desktop).map(|status| status.branch).unwrap_or_default();
-        let Some(link) = github_pull::detect(&root, &repo, &turn, &branch, started)? else { return Ok(None) };
-        let store = store.lock().map_err(|e| e.to_string())?;
-        if store.session(&session_id)?.pull_request.is_some_and(|current| current.number == link.number) {
-            return Ok(None);
-        }
-        store.set_task_link(&session_id, "pull", Some(&link)).map(Some)
+        let store = state.store.clone();
+        blocking(move || {
+            let repo = match github::repository(&root) {
+                Ok(repo) => repo,
+                Err(error) if error.is_empty() => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let branch = workspace::git_status(&root, workspace::Trust::Desktop).map(|status| status.branch).unwrap_or_default();
+            let Some(link) = github_pull::detect(&root, &repo, &turn, &branch, started)? else { return Ok(None) };
+            let store = store.lock().map_err(|e| e.to_string())?;
+            if store.session(&session_id)?.pull_request.is_some_and(|current| current.number == link.number) {
+                return Ok(None);
+            }
+            store.set_task_link(&session_id, "pull", Some(&link)).map(Some)
+        })
+        .await
     })
     .await
 }
 
 /// Link an existing pull request, given as a number or URL, to the task.
 #[tauri::command]
-async fn github_link_pull_request(state: State<'_, AppState>, session_id: String, reference: String) -> Result<Session> {
-    if reference.len() > 512 {
-        return Err("Enter a pull request number or its GitHub URL.".into());
-    }
-    let root = {
-        let store = state.store.lock().map_err(|e| e.to_string())?;
-        let task = store.session(&session_id)?;
-        store.workspace_root(&task.project_id, Some(&session_id))?
-    };
-    let store = state.store.clone();
-    blocking(move || {
-        let repo = github::repository(&root).map_err(|error| if error.is_empty() { "This project has no GitHub remote.".to_string() } else { error })?;
-        let link = github_pull::lookup(&root, github_pull::parse_reference(&reference, &repo.name_with_owner)?)?;
-        store.lock().map_err(|e| e.to_string())?.set_task_link(&session_id, "pull", Some(&link))
+async fn github_link_pull_request(state: State<'_, AppState>, session_id: String, reference: String, attended: Option<bool>) -> Result<Session> {
+    tab_scoped(attended, async move {
+        if reference.len() > 512 {
+            return Err("Enter a pull request number or its GitHub URL.".into());
+        }
+        let root = {
+            let store = state.store.lock().map_err(|e| e.to_string())?;
+            let task = store.session(&session_id)?;
+            store.workspace_root(&task.project_id, Some(&session_id))?
+        };
+        let store = state.store.clone();
+        blocking(move || {
+            let repo = github::repository(&root).map_err(|error| if error.is_empty() { "This project has no GitHub remote.".to_string() } else { error })?;
+            let link = github_pull::lookup(&root, github_pull::parse_reference(&reference, &repo.name_with_owner)?)?;
+            store.lock().map_err(|e| e.to_string())?.set_task_link(&session_id, "pull", Some(&link))
+        })
+        .await
     })
     .await
 }
@@ -9754,6 +11033,7 @@ async fn get_run_script(
 async fn run_turn_checks(
     state: State<'_, AppState>,
     session_id: String,
+    attended: Option<bool>,
 ) -> Result<serde_json::Value> {
     let project_id = state
         .store
@@ -9762,7 +11042,9 @@ async fn run_turn_checks(
         .session(&session_id)?
         .project_id;
     let root = state.root(&project_id, Some(&session_id))?;
-    blocking(move || Ok(checks::turn_report(&root))).await
+    // The checks after an unattended run (a schedule, Connect, a web tab) are unattended too.
+    let unattended = unattended(attended) || turn_origin::follow_up_unattended(&session_id);
+    blocking_as(unattended, move || Ok(checks::turn_report(&root))).await
 }
 #[tauri::command]
 async fn get_run_script_preview(
@@ -9800,6 +11082,7 @@ async fn get_run_script_preview(
     Ok(ready)
 }
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn start_run_script_terminal(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -9808,13 +11091,17 @@ async fn start_run_script_terminal(
     request_id: Option<String>,
     cols: u16,
     rows: u16,
+    attended: Option<bool>,
 ) -> Result<String> {
     if state.shutdown.load(Ordering::SeqCst) != 0 {
         return Err("PandaCode is shutting down.".into());
     }
     let root = state.root(&project_id, session_id.as_deref())?;
     let terms = state.terminals.clone();
-    blocking(move || {
+    // The window starts an agent's `pandacode_run_project` request as `attended: true`; the
+    // requesting run's origin still decides (none recorded, or no task, reads unattended).
+    let unattended = run_script_unattended(attended, request_id.as_deref(), session_id.as_deref());
+    blocking_as(unattended, move || {
         let state = app.state::<AppState>();
         let _admission = lock_agents(&state.agents).map_err(|_| "Agent state is unavailable.")?;
         agent_updates::ensure_not_installing()?;
@@ -9874,26 +11161,72 @@ async fn start_checked_harness_terminal(
     session_id: String,
     cols: u16,
     rows: u16,
+    attended: Option<bool>,
 ) -> Result<String> {
     {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         check_pandaos_install_run(&store, &store.session(&session_id)?)?;
     }
-    task_controls::start_harness_terminal(app, state, session_id, cols, rows).await
+    task_controls::start_harness_terminal_as(app, state, session_id, cols, rows, Origin::from_unattended(unattended(attended))).await
+}
+
+/// A sign-in runs `muse login` with a task's executable, environment and connection: only this
+/// Mac's window may start one, and only for a task that exists and runs on Muse.
+fn check_muse_login(state: &AppState, unattended: bool, session_id: Option<&str>) -> Result<()> {
+    if unattended {
+        return Err("Start Muse sign-in from PandaCode on this Mac.".into());
+    }
+    let session_id = session_id.ok_or("Select a Muse task before signing in.")?;
+    let provider = state.store.lock().map_err(|e| e.to_string())?.session(session_id)?.provider;
+    if provider != "muse" {
+        return Err("Muse sign-in runs only for a Muse task.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn muse_sign_in_needs_the_window_and_an_existing_muse_task() {
+    let (state, project) = crate::concurrent_task_tests::test_state();
+    let (muse, codex) = {
+        let store = state.store.lock().unwrap();
+        (store.create_session(&project, "muse", "default", "ask").unwrap(), store.create_session(&project, "codex", "default", "ask").unwrap())
+    };
+    assert_eq!(check_muse_login(&state, true, Some(&muse.id)).unwrap_err(), "Start Muse sign-in from PandaCode on this Mac.");
+    assert_eq!(check_muse_login(&state, false, None).unwrap_err(), "Select a Muse task before signing in.");
+    assert!(check_muse_login(&state, false, Some("missing")).is_err());
+    assert_eq!(check_muse_login(&state, false, Some(&codex.id)).unwrap_err(), "Muse sign-in runs only for a Muse task.");
+    assert!(check_muse_login(&state, false, Some(&muse.id)).is_ok());
+    let lib = include_str!("lib.rs");
+    // Split so this test's own source never matches the command it looks for.
+    let start = lib.find(concat!("async fn ", "start_terminal(")).unwrap();
+    let body = &lib[start..start + lib[start..].find("\n}\n").unwrap()];
+    let checked = body.find("check_muse_login(&state, unattended(attended), session_id.as_deref())?").expect("start_terminal checks the sign-in");
+    assert!(checked < body.find("terminal::start_muse_login(").unwrap(), "checked before spawning");
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn start_terminal(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     project_id: String,
     session_id: Option<String>,
+    login_provider: Option<String>,
     cols: u16,
     rows: u16,
+    attended: Option<bool>,
 ) -> Result<String> {
     if state.shutdown.load(Ordering::SeqCst) != 0 {
         return Err(SHUTDOWN_ERROR.into());
     }
+    if login_provider.as_deref().is_some_and(|provider| provider != "muse") {
+        return Err("Choose a supported login provider.".into());
+    }
+    if login_provider.is_some() {
+        check_muse_login(&state, unattended(attended), session_id.as_deref())?;
+    }
+    let login_session_id = session_id.clone();
     let root = state.root(&project_id, session_id.as_deref())?;
     let terms = state.terminals.clone();
     let start_app = app.clone();
@@ -9905,7 +11238,13 @@ async fn start_terminal(
             .lock()
             .map_err(|_| "Agent state is unavailable.")?;
         agent_updates::ensure_not_installing()?;
-        terminal::start(app.clone(), terms, &root, cols, rows)
+        if login_provider.is_some() {
+            // `check_muse_login` refused an unattended caller and any task that is not Muse's.
+            terminal::start_muse_login(app.clone(), terms, &root, login_session_id.as_deref(), cols, rows)
+        } else {
+            // Only the window's own shells send `attended: true`; anything else is unattended.
+            terminal::start_as(app.clone(), terms, &root, cols, rows, Origin::from_unattended(unattended(attended)))
+        }
     })
     .await?;
     // terminal.list on a phone groups shells by task; the webview adopts the ones it did not
@@ -9937,6 +11276,7 @@ async fn write_terminal(
     state: State<'_, AppState>,
     terminal_id: String,
     data: String,
+    attended: Option<bool>,
 ) -> Result<()> {
     let terms = state.terminals.clone();
     let store = state.store.clone();
@@ -9948,7 +11288,7 @@ async fn write_terminal(
             let store = store.lock().map_err(|e| e.to_string())?;
             check_pandaos_install_run(&store, &store.session(&session_id)?)?;
         }
-        terminal::write(&terms, &terminal_id, &data)
+        terminal::write_from(&terms, &terminal_id, &data, Origin::from_unattended(unattended(attended)))
     }).await
 }
 #[tauri::command]
@@ -10134,6 +11474,7 @@ fn setup_common(app: &tauri::App) -> crate::Result<PathBuf> {
     account_pool::setup(&dir);
     model_routing::setup(&dir);
     model_health::setup(&dir);
+    computer::setup(&dir);
     // Optional integration storage must never prevent the workspace from opening.
     if jev::setup(&dir).is_err() {
         eprintln!("Jev settings are unavailable; browser testing remains disabled.");
@@ -10178,6 +11519,7 @@ fn setup_common(app: &tauri::App) -> crate::Result<PathBuf> {
         terminals: Arc::new(Mutex::new(HashMap::new())),
         shutdown: AtomicU8::new(0),
     });
+    app.manage(LoomState::new(&dir));
     cloud_agents::init(app.handle());
     remote::setup(app.handle(), &dir);
     app.manage(browser::BrowserState::default());
@@ -10523,6 +11865,12 @@ pub(crate) fn install_main_window(app: &tauri::AppHandle, window: &tauri::Webvie
 /// the main webview) and `pandacode serve --port`'s hidden main webview.
 pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
     let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        loom_set_observed_sessions,
+        loom_compile_segment,
+        loom_interference_report,
+        loom_seal_session_cold,
+        loom_search_cold,
+        loom_telemetry,
         notifications::notifications_show,
         voice::voice_configuration,
         take_pending_deep_link,
@@ -10588,6 +11936,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         app_updates::app_update_install_supported,
         app_restart::restart_app,
         auto_resume::prepare_update_restart,
+        app_updates::app_update_publish,
         agent_updates::check_agent_updates,
         agent_updates::update_agent,
         moodboards::list_moodboards,
@@ -10751,6 +12100,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         bots::channels::bot_channel_set_enabled,
         bots::channels::bot_channel_remove,
         bots::channels::bot_pairing_decide,
+        bots::channels::bot_tunnel_candidates,
         bots::channels::bot_web_link,
         bots::channels::bot_web_new_link,
         bots::guard::bot_rule_add,
@@ -10759,6 +12109,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         conversation_import::import_conversations,
         provider_settings::provider_set_claude_connection_mode,
         provider_settings::provider_set_claude_cli_refresh,
+        provider_settings::provider_set_claude_code_mode,
         providers::privacy::harness_privacy,
         providers::privacy::harness_privacy_set,
         providers::claude_auth::provider_claude_status,
@@ -10795,7 +12146,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         architect::architect_design_mode_advance,
         architect::architect_design_mode_accept,
         architect::architect_start,
-        architect::architect_control,
+        architect::commands::architect_control,
         architect::architect_worker_messages,
         architect::coordination::architect_team_messages,
         task_controls::task_goal,
@@ -10832,12 +12183,13 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         start_task,
         configure_session,
         set_reasoning_effort,
-        update_session,
-        delete_session_with_attachment_cleanup,
+        update_session_command,
+        delete_session_command,
         central::central_ensure,
         chats::chat_create,
         chats::chat_cleanup,
         get_messages,
+        get_tool_output,
         boot_commands::open_thread,
         boot_commands::bootstrap_state,
         boot_commands::native_boot_read,
@@ -10849,7 +12201,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         list_subagents,
         sidebar_subagents,
         get_subagent,
-        send_message,
+        turn_launch::send_command::send_message,
         prewarm_commands::prewarm_claude,
         prewarm_commands::cancel_prewarm,
         visible_session::set_visible_session,
@@ -10861,9 +12213,9 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         recipes_dry_run,
         providers::acp::provider_check_connection,
         resolve_slash_command,
-        stop_session,
-        respond_approval,
-        respond_user_input,
+        stop_session_command,
+        reply_commands::respond_approval,
+        reply_commands::respond_user_input,
         list_agent_integrations,
         list_app_tools,
         open_external_url,
@@ -10899,6 +12251,8 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         github::gh_install,
         github_repos,
         project_icon,
+        project_icon_choice,
+        set_project_icon,
         github_repo_pulls,
         github_repo_issues,
         github_repo_runs,
@@ -10926,6 +12280,16 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         simulator::commands::simulator_appearance,
         simulator::commands::simulator_capture,
         simulator::android_setup::android_setup,
+        computer::commands::computer_status,
+        computer::commands::computer_set_settings,
+        computer::commands::computer_request_permission,
+        computer::commands::computer_approval_answer,
+        computer::commands::computer_handoff_answer,
+        computer::commands::computer_activity,
+        computer::commands::computer_apps,
+        computer::commands::computer_stop,
+        computer::takeover::computer_take_over,
+        computer::takeover::computer_hand_back,
         vm::commands::vm_status,
         vm::commands::vm_show,
         vm::commands::vm_create,
@@ -10976,6 +12340,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         skill_manager::skill_manager_add,
         skill_manager::skill_manager_add_library,
         skills::skills_list,
+        skills::skills_found,
         skills::skills_import_folder,
         skills::skills_import_github,
         skills::skills_activate,
@@ -11268,6 +12633,8 @@ pub fn run() {
                 overlay::setup(app.handle(), &dir).map_err(|error| error.to_string())
             })();
             boot_mark("overlay");
+            // After overlay::setup, which installs the global shortcut plugin.
+            computer::sync_stop_hotkey(app.handle());
             if let Err(error) = ready {
                 crash_guard::desktop_startup_failed(&error);
             }
@@ -11334,7 +12701,8 @@ pub fn run() {
                     list_provider_models,
                     search_files,
                     open_external_url,
-                    // Thumbnails in the launcher thread's tool rows.
+                    // Deferred output and thumbnails in the launcher thread.
+                    get_tool_output,
                     tool_image,
                 ];
                 return handler(invoke);

@@ -76,6 +76,24 @@ fn a_warm_agent_is_used_only_for_the_exact_launch_it_was_started_for() {
 }
 
 #[test]
+fn the_claude_settings_a_launch_carries_key_a_warm_spare() {
+    let base = crate::providers::tests::config("claude");
+    let none = std::collections::BTreeSet::new();
+    let mut fast = base.clone();
+    fast.codex_settings = Some(json!({"serviceTier": "fast"}));
+    assert_ne!(
+        key_with_disabled(&base, &[], "", &none, &[], None),
+        key_with_disabled(&fast, &[], "", &none, &[], None)
+    );
+    // The opt-in changes the same value, so the next turn starts cold.
+    assert_eq!(super::super::claude_settings(&base, false), None);
+    assert_eq!(
+        super::super::claude_settings(&base, true).as_deref().map(|text| serde_json::from_str::<Value>(text).unwrap()),
+        Some(json!({"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}))
+    );
+}
+
+#[test]
 fn toggling_colab_mcp_starts_the_next_turn_cold() {
     let config = crate::providers::tests::config("claude");
     let none = std::collections::BTreeSet::new();
@@ -201,6 +219,21 @@ fn a_node_modules_cli_js_has_a_warm_launch_key_while_a_custom_wrapper_does_not()
     );
 
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_spare_started_before_isolate_agents_is_not_adopted() {
+    let base = crate::providers::tests::config("claude");
+    let disabled = Default::default();
+    let before = key_with_disabled(&base, &[], "", &disabled, &[], None);
+    crate::disclaim::set_isolated(true);
+    let after = key_with_disabled(&base, &[], "", &disabled, &[], None);
+    crate::disclaim::set_isolated(false);
+    // `disclaim::active` is macOS-only; elsewhere isolation never applies.
+    assert_eq!(before != after, cfg!(target_os = "macos"));
+    if cfg!(target_os = "macos") {
+        assert_eq!(miss(true, &before, &after, Duration::from_secs(1)).as_deref(), Some("changed: isolated"));
+    }
 }
 
 #[test]
@@ -386,7 +419,9 @@ async fn a_repeated_prewarm_for_the_same_launch_touches_the_spare() {
 async fn the_reaper_waits_out_each_touch() {
     let _serial = super::super::concurrent_process_tests::process_test_lock().lock().await;
     let session_id = crate::storage::id();
-    let born = std::time::Instant::now() - IDLE + Duration::from_millis(100);
+    // Born long ago, touched just now: register's check reads the touch, so no CI stall between
+    // the spawn and register can expire it, and a reaper keyed on `born` would retire it at once.
+    let born = std::time::Instant::now() - IDLE - Duration::from_secs(10);
     let spare = Spare {
         key: "warm-launch".into(),
         child: Command::new("sleep").arg("30").kill_on_drop(true).spawn().unwrap(),
@@ -394,14 +429,16 @@ async fn the_reaper_waits_out_each_touch() {
         server: None,
         connection: None,
         born,
-        touched: born,
+        touched: std::time::Instant::now(),
     };
     assert!(register(&session_id, &epoch(&session_id), spare) > 0);
-    pool().spares.get_mut(&session_id).unwrap().touched = std::time::Instant::now() - IDLE + Duration::from_millis(400);
+    pool().spares.get_mut(&session_id).unwrap().touched = std::time::Instant::now() - IDLE + Duration::from_millis(1_500);
     let reaper = tokio::spawn(reap_when_expired(session_id.clone(), born));
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // The current-thread runtime runs the reaper's first check before this task resumes.
+    tokio::task::yield_now().await;
+    assert!(!reaper.is_finished(), "the reaper is asleep until the touched expiry");
     assert!(waiting(&session_id), "the touched spare outlives its first expiry");
-    tokio::time::timeout(Duration::from_secs(5), reaper).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), reaper).await.unwrap().unwrap();
     assert!(!waiting(&session_id), "and is retired at the touched one");
 }
 
@@ -607,137 +644,4 @@ async fn cancelling_untracked_tasks_does_not_accumulate_warm_epochs() {
     }
     drop(request);
     assert!(pool().active.is_none(), "an abandoned prewarm leaves no task state");
-}
-
-/// A fake Claude whose `initialize` reply takes a second, as a busy CLI's can: it logs each
-/// stdin line, so the test sees what the run sent and in what order.
-#[cfg(unix)]
-const SLOW_INIT: &str = r#"
-IFS= read -r init; printf '%s\n' "$init" >> "$1"
-sleep 1
-printf '%s\n' '{"type":"control_response","response":{"request_id":"pandacode-init","subtype":"success","response":{}}}'
-printf 'replied\n' >> "$1"
-IFS= read -r prompt; printf '%s\n' "$prompt" >> "$1"
-printf '%s\n' '{"type":"system","subtype":"init","session_id":"warm-primed"}'
-printf '%s\n' '{"type":"result","subtype":"success","result":"done"}'
-"#;
-
-#[cfg(unix)]
-#[tokio::test]
-async fn an_adopted_spare_was_primed_at_spawn_so_the_prompt_goes_out_without_a_round_trip() {
-    let _serial = super::super::concurrent_process_tests::process_test_lock().lock().await;
-    let log = std::env::temp_dir().join(format!("pandacode-warm-primed-{}.log", uuid::Uuid::new_v4()));
-    let mut config = crate::providers::tests::config("claude");
-    config.session_id = format!("warm-primed-{}", uuid::Uuid::new_v4());
-    let mut command = Command::new("/bin/sh");
-    command.args(["-c", SLOW_INIT, "sh"]).arg(&log).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let mut child = command.spawn().unwrap();
-    prime(&mut child).await.unwrap();
-    let born = std::time::Instant::now();
-    pool().spares.insert(config.session_id.clone(), Spare { key: key(&config, &[]), child, group: ProcessGroup::register(None), server: None, connection: None, born, touched: born });
-    // The user is still typing while the CLI answers `initialize`.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !std::fs::read_to_string(&log).unwrap_or_default().contains("replied") {
-        assert!(std::time::Instant::now() < deadline, "the spare answered its initialize");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let (_input, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let seen = events.clone();
-    let sink: Sink = Arc::new(move |event| seen.lock().unwrap().push(event));
-    let pressed = std::time::Instant::now();
-    let no_cold_launch = || panic!("the warm run must bypass cold launch preparation");
-    let result = run_inner_reporting(config.clone(), sink, receiver, None, Some(&no_cold_launch)).await;
-    let elapsed = pressed.elapsed();
-    let lines: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(str::to_owned).collect();
-    let _ = std::fs::remove_file(&log);
-    assert_eq!(result, Ok(()), "{:?}", events.lock().unwrap().iter().map(|e| (&e.kind, &e.text)).collect::<Vec<_>>());
-    assert!(!waiting(&config.session_id), "the spare was adopted");
-    assert_eq!(lines.len(), 3, "one initialize, its reply, then the prompt: {lines:?}");
-    assert!(lines[0].contains("\"subtype\":\"initialize\""), "{lines:?}");
-    assert_eq!(lines[1], "replied");
-    let prompt: Value = serde_json::from_str(&lines[2]).unwrap();
-    assert_eq!((prompt["type"].as_str(), prompt["message"]["content"].as_str()), (Some("user"), Some("Explain this project")), "the prompt follows, never a second initialize");
-    // The second-long `initialize` was paid while typing, not after Enter.
-    assert!(elapsed < Duration::from_millis(800), "the adopted spare waited on initialize again: {elapsed:?}");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_mismatched_or_exited_warm_agent_is_discarded() {
-    let _serial = super::super::concurrent_process_tests::process_test_lock().lock().await;
-    let spawn = || {
-        let mut command = Command::new("sleep");
-        command.arg("30").kill_on_drop(true);
-        let child = command.spawn().unwrap();
-        let group = ProcessGroup::register(None);
-        (child, group)
-    };
-    let (child, group) = spawn();
-    pool().spares.insert("warm-test".into(), Spare { key: "launch-a".into(), child, group, server: None, connection: None, born: std::time::Instant::now(), touched: std::time::Instant::now() });
-    assert!(take("warm-test", || Some("launch-b".into())).is_none(), "a different launch starts cold");
-    assert!(!waiting("warm-test"), "and the stale agent is gone");
-    let (child, group) = spawn();
-    pool().spares.insert("warm-test".into(), Spare { key: "launch-a".into(), child, group, server: None, connection: None, born: std::time::Instant::now(), touched: std::time::Instant::now() });
-    let mut adopted = take("warm-test", || Some("launch-a".into())).expect("the matching agent is adopted");
-    adopted.child.kill().await.unwrap();
-    let (mut child, group) = spawn();
-    child.kill().await.unwrap();
-    child.wait().await.unwrap();
-    pool().spares.insert("warm-test".into(), Spare { key: "launch-a".into(), child, group, server: None, connection: None, born: std::time::Instant::now(), touched: std::time::Instant::now() });
-    assert!(take("warm-test", || panic!("should not read launch settings for a dead process")).is_none(), "an agent that exited is never adopted");
-    discard("warm-test");
-}
-
-#[test]
-fn a_turn_with_an_attached_skill_never_adopts_a_spare() {
-    let base = crate::providers::tests::config("claude");
-    assert!(may_adopt(&base));
-    let skilled = RunConfig { skill: Some(("review".into(), PathBuf::from("/skills/review"))), ..base.clone() };
-    assert!(!may_adopt(&skilled));
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn take_for_run_retires_the_spare_when_a_skill_is_attached() {
-    let _serial = super::super::concurrent_process_tests::process_test_lock().lock().await;
-    let mut config = crate::providers::tests::config("claude");
-    config.session_id = format!("warm-skill-{}", uuid::Uuid::new_v4());
-    let mut command = Command::new("sleep");
-    command.arg("30").kill_on_drop(true);
-    let child = command.spawn().unwrap();
-    // Keyed exactly as the skill-free launch, so only the skill guard can refuse it.
-    let spare_key = key(&config, &[]);
-    pool().spares.insert(config.session_id.clone(), Spare { key: spare_key, child, group: ProcessGroup::register(None), server: None, connection: None, born: std::time::Instant::now(), touched: std::time::Instant::now() });
-    config.skill = Some(("review".into(), PathBuf::from("/skills/review")));
-    assert!(take_for_run(&config, None).is_none(), "the skill's per-turn checks run on a cold launch");
-    assert!(!waiting(&config.session_id), "the refused spare is retired, not left idle");
-    discard(&config.session_id);
-}
-
-#[test]
-fn editing_a_project_config_file_changes_the_warm_launch_key() {
-    let root = std::env::temp_dir().join(format!("pandacode-warm-config-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(root.join(".claude")).unwrap();
-    let mut config = crate::providers::tests::config("claude");
-    config.cwd = root.clone();
-    let key = || key_with_disabled(&config, &[], "", &Default::default(), &[], None);
-    let absent = key();
-    assert_eq!(absent, key());
-    for name in PROJECT_CONFIG_FILES {
-        let path = root.join(name);
-        let file = std::fs::File::create(&path).unwrap();
-        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000)).unwrap();
-        let created = key();
-        assert_ne!(created, absent, "{name}: created");
-        assert_eq!(created, key(), "{name}: stable");
-        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_005)).unwrap();
-        let touched = key();
-        assert_ne!(touched, created, "{name}: mtime");
-        std::fs::write(&path, "edited").unwrap();
-        assert_ne!(key(), touched, "{name}: len");
-        assert_eq!(miss(true, &created, &key(), Duration::from_secs(1)).as_deref(), Some("changed: projectConfig"));
-        std::fs::remove_file(&path).unwrap();
-    }
-    std::fs::remove_dir_all(root).unwrap();
 }

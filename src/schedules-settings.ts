@@ -9,7 +9,7 @@ import { openChoiceMenu } from './choice-menu';
 import { trackSegment } from './motion';
 import { infoMark } from './tooltip';
 import { cadence, clockAt, clockTime, schedulesApi, when, SCHEDULES_CHANGED, type ScheduleInput, type ScheduleKind, type ScheduleRun, type SchedulerSettings, type TaskSchedule, isFinished } from './schedules-api';
-import type { Project, Session } from './types';
+import type { Project, Provider, ProviderModel, ProviderId, Session } from './types';
 
 export interface SchedulesSettingsOptions {
   intent?: { newForSession?: string; editScheduleId?: string };
@@ -107,7 +107,9 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
       ${field('New task each time', '<input type="checkbox" class="settings-switch schedules-new-task" aria-label="New task each time">', 'schedules-new-task-field')}
       <p class="schedules-note">Each run starts its own task instead of messaging one thread.</p>
       ${field('Thread', '<select class="schedules-thread" aria-label="Thread"></select>', 'schedules-thread-field')}
-      <p class="schedules-note schedules-thread-note" hidden>Harness and model come from it. The thread itself isn’t messaged.</p>
+      <p class="schedules-note schedules-thread-note" hidden>The template supplies the default agent. The thread itself isn’t messaged.</p>
+      ${field('Leader agent', '<select class="schedules-agent" aria-label="Leader agent"></select>')}
+      <div class="schedules-agent-model-field" hidden>${field('Agent model', '<select class="schedules-agent-model" aria-label="Agent model"></select>')}</div>
       ${field('Title', '<input type="text" class="schedules-title" maxlength="120" autocomplete="off" aria-label="Title" placeholder="Optional; the message’s first words otherwise">')}
       ${field('Message', '<textarea class="schedules-message" rows="3" aria-label="Message" placeholder="What should the thread be asked?"></textarea>', 'schedules-field-top')}
       <div class="schedules-field"><span>When</span>${segmented('schedules-kinds', 'When', KINDS, 'kind')}</div>
@@ -147,6 +149,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
   const editor = $<HTMLFormElement>('.schedules-editor'), formError = editor.querySelector<HTMLElement>('.schedules-form-error')!, preview = editor.querySelector<HTMLElement>('.schedules-preview')!;
   const newTask = $<HTMLInputElement>('.schedules-new-task'), threadLabel = $<HTMLElement>('.schedules-thread-field>span'), threadNote = $<HTMLElement>('.schedules-thread-note');
   const thread = $<HTMLSelectElement>('.schedules-thread'), title = $<HTMLInputElement>('.schedules-title'), prompt = $<HTMLTextAreaElement>('.schedules-message');
+  const agent = $<HTMLSelectElement>('.schedules-agent'), agentModel = $<HTMLSelectElement>('.schedules-agent-model'), agentModelField = $<HTMLElement>('.schedules-agent-model-field');
   const kinds = $<HTMLElement>('.schedules-kinds'), runAt = $<HTMLInputElement>('.schedules-run-at'), every = $<HTMLInputElement>('.schedules-every'), unit = $<HTMLSelectElement>('.schedules-unit');
   const time = $<HTMLInputElement>('.schedules-time'), days = $<HTMLElement>('.schedules-days'), watch = $<HTMLSelectElement>('.schedules-watch');
   const success = $<HTMLInputElement>('.schedules-success'), maxRuns = $<HTMLInputElement>('.schedules-max');
@@ -157,6 +160,8 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
   const flowSuccess = $<HTMLInputElement>('.workflow-success'), flowMax = $<HTMLInputElement>('.workflow-max');
 
   let schedules: TaskSchedule[] = [], runs: ScheduleRun[] = [], settings: SchedulerSettings | null = null;
+  let agents: Provider[] = [];
+  const agentModels = new Map<string, ProviderModel[]>();
   let sessions: Session[] = [], known: Session[] = [], projects: Project[] = [], chipRuns = new Map<string, ScheduleRun[]>();
   let filter: Filter = 'all', kind: ScheduleKind = 'weekdays', start: Start = 'now', editing: TaskSchedule | null = null;
   let repeat: 'next' | 'every' = 'next', confirming: string | null = null;
@@ -164,6 +169,37 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
   const unsubscribes: (() => void)[] = [];
 
   const showError = (cause: unknown) => { error.textContent = message(cause); error.hidden = false; };
+  /** The harness a schedule is pinned to, by its display name; null when it keeps the thread's. */
+  const agentName = (id: string | null | undefined) => id ? agents.find(provider => provider.id === id)?.name ?? id : null;
+  /** Installed harnesses, plus the one this schedule already names (it may have been uninstalled since). */
+  function renderAgents(selected = ''): void {
+    const choices = agents.filter(provider => provider.installed || provider.id === selected);
+    agent.innerHTML = `<option value="">Thread’s current agent</option>${choices.map(provider => `<option value="${escape(provider.id)}" ${provider.id === selected ? 'selected' : ''}>${escape(provider.name)}</option>`).join('')}`;
+  }
+  /** The chosen harness's models, cached for this panel; nothing is chosen for the default agent. */
+  async function renderAgentModels(provider: string, selected: string | null = null): Promise<void> {
+    agentModelField.hidden = !provider;
+    if (!provider) { agentModel.innerHTML = ''; return; }
+    let models = agentModels.get(provider);
+    if (!models) {
+      agentModel.innerHTML = '<option value="">Loading models…</option>';
+      try { models = await call<ProviderModel[]>('list_provider_models', { attended: true, provider }); }
+      catch { models = []; }
+      if (disposed) return;
+      agentModels.set(provider, models);
+    }
+    const current = selected ?? (agentModel.value || null);
+    agentModel.innerHTML = models.length
+      ? models.map(model => `<option value="${escape(model.id)}" ${model.id === current ? 'selected' : ''}>${escape(model.name)}</option>`).join('')
+      : '<option value="">No models listed</option>';
+    if (current && models.some(model => model.id === current)) agentModel.value = current;
+  }
+  void call<Provider[]>('list_providers').then(found => {
+    if (disposed) return;
+    agents = found;
+    renderAgents(agent.value);
+    renderList();
+  }).catch(() => {});
   const threadName = (id: string) => sessions.find(session => session.id === id)?.title ?? schedules.find(s => s.sessionId === id)?.sessionTitle ?? 'Thread';
   const projectOf = (sessionId: string) => sessions.find(session => session.id === sessionId)?.projectId;
   /** Thread options by project; `projectId` keeps one project (a watched thread must share it), `exclude` drops a thread. */
@@ -222,7 +258,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
       : `${step || spent ? '' : `<input type="checkbox" class="settings-switch" data-toggle aria-label="${escape(schedule.title)}" ${held()} ${schedule.enabled ? 'checked' : ''}>`}<button type="button" class="icon-button" data-more aria-haspopup="menu" aria-label="More for ${escape(schedule.title)}" title="More">${icon('more')}</button>`;
     return `<li class="schedule-row" data-id="${escape(schedule.id)}" data-origin="${schedule.createdBy}" data-enabled="${schedule.enabled}">
       <div class="schedule-main"><strong>${escape(schedule.title)}</strong><span class="schedule-meta">${target}<span>${escape(how)}</span>${next}${project}</span>${progress}${schedule.newTask ? recentRunsHtml(schedule) : ''}</div>
-      <span class="schedule-origin">${schedule.createdBy === 'agent' ? `${icon('bot')}Agent` : 'You'}</span>${controls}
+      ${agentName(schedule.agentProvider) ? `<span class="schedule-agent" title="Leader agent">${icon('bot')}${escape(agentName(schedule.agentProvider)!)}</span>` : ''}<span class="schedule-origin">${schedule.createdBy === 'agent' ? `${icon('bot')}Agent` : 'You'}</span>${controls}
     </li>`;
   }
   /** A workflow as one unit: a header with one switch and menu, its steps indented below on one connector. */
@@ -333,6 +369,8 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
       onlyOnSuccess: kind === 'after' && success.checked,
       newTask: newTask.checked,
       maxRuns: kind === 'after' && repeat === 'next' ? 1 : stop ? Math.max(1, Math.round(Number(stop))) || null : null,
+      agentProvider: agent.value ? agent.value as ProviderId : null,
+      agentModel: agent.value ? agentModel.value || null : null,
     };
   }
   /** The first thing that would stop this schedule from saving, and the field to fix. */
@@ -344,6 +382,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     if (kind === 'weekly' && !input.days?.length) return { text: 'Pick at least one day.', field: days.querySelector('button')! };
     if (kind === 'once' && !(input.runAt && input.runAt > Date.now() - 60_000)) return { text: 'Pick a time in the future.', field: runAt };
     if (kind === 'after' && !input.watchSessionId) return { text: 'Pick a thread to follow.', field: watch };
+    if (input.agentProvider && !input.agentModel) return { text: 'Pick the model this agent runs.', field: agentModel };
     return null;
   }
   function updatePreview(): void {
@@ -354,7 +393,8 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     const name = sessions.find(session => session.id === input.sessionId)?.title ?? 'a thread';
     const next = nextRun(input);
     const stop = input.maxRuns && !stopField.hidden ? ` · stops after ${input.maxRuns} run${input.maxRuns === 1 ? '' : 's'}` : '';
-    preview.textContent = `${input.newTask ? `Starts a new task each time, from ${quote(name)},` : `Sends to ${quote(name)}`} ${phrase(input, input.watchSessionId ? threadName(input.watchSessionId) : null)}${next ? ` · next: ${when(next)}` : ''}${stop}`;
+    const by = agentName(input.agentProvider);
+    preview.textContent = `${input.newTask ? `Starts a new task each time, from ${quote(name)},` : `Sends to ${quote(name)}`} ${phrase(input, input.watchSessionId ? threadName(input.watchSessionId) : null)}${by ? ` on ${by}` : ''}${next ? ` · next: ${when(next)}` : ''}${stop}`;
   }
   function openEditor(schedule: TaskSchedule | null, seed: Partial<ScheduleInput> = {}): void {
     menu?.(); closeWorkflow(false);
@@ -362,6 +402,8 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     const source: Partial<ScheduleInput> = schedule ? { ...schedule, runAt: schedule.kind === 'once' ? schedule.nextRunAt : null } : seed;
     const sessionId = source.sessionId && sessions.some(s => s.id === source.sessionId) ? source.sessionId : sessions[0]?.id ?? '';
     thread.innerHTML = sessionOptions(sessionId);
+    renderAgents(source.agentProvider ?? '');
+    void renderAgentModels(source.agentProvider ?? '', source.agentModel ?? null);
     title.value = source.title ?? ''; prompt.value = source.prompt ?? '';
     const minutes = source.intervalMinutes ?? 30, hours = minutes % 60 === 0;
     every.value = String(hours ? minutes / 60 : minutes); unit.value = hours ? '60' : '1';
@@ -390,6 +432,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     if (/time|passed|one-off|year/.test(t)) return kind === 'once' ? runAt : time;
     if (/watch|follow|wake itself|same project|loop|chain/.test(t)) return kind === 'after' ? watch : thread;
     if (/max runs|stop/.test(t)) return maxRuns;
+    if (/agent|model/.test(t)) return agent;
     if (/title/.test(t)) return title;
     if (/message|prompt/.test(t)) return prompt;
     if (/thread|task/.test(t)) return thread;
@@ -599,6 +642,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     if (flowMore && flowId) openFlowMenu(flowMore, flowId);
   });
   editor.addEventListener('input', updatePreview);
+  agent.addEventListener('change', () => { void renderAgentModels(agent.value).then(updatePreview); });
   flow.addEventListener('input', updateFlowPreview);
   editor.addEventListener('submit', event => { event.preventDefault(); void save(); });
   flow.addEventListener('submit', event => { event.preventDefault(); void saveWorkflow(); });

@@ -1286,6 +1286,164 @@ fn restart_marks_team_interrupted_without_relaunching_workers() {
     drop(store);
     let _ = std::fs::remove_file(path);
 }
+#[test]
+fn a_ready_team_with_queued_workers_rejoins_the_scheduler() {
+    let (state, sid) = state_fixture();
+    call(
+        &state,
+        &sid,
+        "pandacode_dispatch_workers",
+        json!({"assignments":[assignment("parser","fast","src")]}),
+    )
+    .unwrap();
+    // The lead finishes its turn while the worker still waits: the team rests ready with a
+    // stranded queue the scheduler never scans.
+    {
+        let store = state.store.lock().unwrap();
+        let mut team = load(&store, &sid).unwrap().unwrap();
+        assert!(team.workers.iter().any(|w| w.status == "queued"));
+        team.status = "ready".into();
+        save(&store, &mut team).unwrap();
+    }
+    let mut notifications = 0;
+    let action = next_action_state(
+        &state,
+        &mut |_| {
+            notifications += 1;
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let store = state.store.lock().unwrap();
+    let team = load(&store, &sid).unwrap().unwrap();
+    assert_eq!(team.status, "running");
+    let worker = team.workers.iter().find(|w| w.status == "running").unwrap();
+    assert_eq!(action.sid, worker.session_id);
+    assert_eq!(notifications, 2, "one snapshot for the rescue, one for the launch");
+}
+#[test]
+fn an_interrupted_team_settles_its_queued_workers_with_a_reason() {
+    let (state, sid) = state_fixture();
+    call(
+        &state,
+        &sid,
+        "pandacode_dispatch_workers",
+        json!({"assignments":[assignment("parser","fast","src")]}),
+    )
+    .unwrap();
+    // A restart lands the team interrupted with the queue intact.
+    {
+        let store = state.store.lock().unwrap();
+        let mut team = load(&store, &sid).unwrap().unwrap();
+        assert!(team.workers.iter().any(|w| w.status == "queued"));
+        team.status = "interrupted".into();
+        save(&store, &mut team).unwrap();
+    }
+    let mut notifications = 0;
+    assert!(next_action_state(
+        &state,
+        &mut |_| {
+            notifications += 1;
+        },
+    )
+    .unwrap()
+    .is_none());
+    let store = state.store.lock().unwrap();
+    let team = load(&store, &sid).unwrap().unwrap();
+    assert_eq!(team.status, "interrupted");
+    assert!(team.workers.iter().all(|w| w.status == "stopped"));
+    assert!(team
+        .workers
+        .iter()
+        .all(|w| w.error.as_deref() == Some(STRANDED_INTERRUPTED_NOTE)));
+    assert_eq!(notifications, 1, "one snapshot for the rescue");
+}
+#[test]
+fn a_paused_team_keeps_its_queued_workers_untouched() {
+    let (state, sid) = state_fixture();
+    call(
+        &state,
+        &sid,
+        "pandacode_dispatch_workers",
+        json!({"assignments":[assignment("parser","fast","src")]}),
+    )
+    .unwrap();
+    // An explicit user pause must never be rescued.
+    {
+        let store = state.store.lock().unwrap();
+        let mut team = load(&store, &sid).unwrap().unwrap();
+        team.status = "paused".into();
+        save(&store, &mut team).unwrap();
+    }
+    let mut notifications = 0;
+    assert!(next_action_state(
+        &state,
+        &mut |_| {
+            notifications += 1;
+        },
+    )
+    .unwrap()
+    .is_none());
+    let store = state.store.lock().unwrap();
+    let team = load(&store, &sid).unwrap().unwrap();
+    assert_eq!(team.status, "paused");
+    assert!(team.workers.iter().any(|w| w.status == "queued"));
+    assert_eq!(notifications, 0);
+}
+/// A team resting `ready` with a queued worker and a stale rest note, as `rescue_stranded_queued`
+/// finds it.
+fn resting_with_queue(status: &str) -> (AppState, String) {
+    let (state, sid) = state_fixture();
+    call(&state, &sid, "pandacode_dispatch_workers", json!({"assignments":[assignment("parser","fast","src")]})).unwrap();
+    let store = state.store.lock().unwrap();
+    let mut team = load(&store, &sid).unwrap().unwrap();
+    assert!(team.workers.iter().any(|w| w.status == "queued"));
+    team.status = status.into();
+    team.error = Some("Team paused.".into());
+    save(&store, &mut team).unwrap();
+    drop(store);
+    (state, sid)
+}
+#[test]
+fn a_rescued_team_drops_its_stale_rest_note() {
+    let (state, sid) = resting_with_queue("ready");
+    let mut notifications = 0;
+    assert_eq!(watchdog::rescue_stranded_queued(&state, &mut |_| notifications += 1).unwrap(), 1);
+    let team = load(&state.store.lock().unwrap(), &sid).unwrap().unwrap();
+    assert_eq!(team.status, "running");
+    assert_eq!(team.error, None, "a running team shows no old pause note");
+    assert_eq!(notifications, 1);
+}
+#[test]
+fn the_rescue_keeps_resumes_gates_for_resting_teams() {
+    // Each case is a team Resume refuses (or one waiting on the user): the watchdog leaves it
+    // resting with its queue and its note, and wakes nobody.
+    type Settle = fn(&Store, &str);
+    let cases: [(&str, &str, Settle); 4] = [
+        ("ready", "install-locked", |store, sid| store.mark_pandaos_install_locked(sid, "", "install-usb").unwrap()),
+        ("ready", "archived", |store, sid| {
+            store.db.execute("UPDATE sessions SET archived=1 WHERE id=?1", [sid]).unwrap();
+        }),
+        ("ready", "completed", |store, sid| {
+            store.db.execute("UPDATE sessions SET task_stage='completed' WHERE id=?1", [sid]).unwrap();
+        }),
+        ("ready", "mirror", |store, sid| {
+            store.db.execute("UPDATE sessions SET remote_device='mac-mini' WHERE id=?1", [sid]).unwrap();
+        }),
+    ];
+    for (status, label, settle) in cases.into_iter().chain([("interrupted", "interrupted mirror", cases[3].2)]) {
+        let (state, sid) = resting_with_queue(status);
+        settle(&state.store.lock().unwrap(), &sid);
+        let mut notifications = 0;
+        assert_eq!(watchdog::rescue_stranded_queued(&state, &mut |_| notifications += 1).unwrap(), 0, "{label}");
+        let team = load(&state.store.lock().unwrap(), &sid).unwrap().unwrap();
+        assert_eq!(team.status, status, "{label}");
+        assert_eq!(team.error.as_deref(), Some("Team paused."), "{label}");
+        assert!(team.workers.iter().any(|w| w.status == "queued"), "{label}");
+        assert_eq!(notifications, 0, "{label}");
+        assert!(next_action_state(&state, &mut |_| {}).unwrap().is_none(), "{label}: nothing launches");
+    }
+}
 fn state_fixture() -> (AppState, String) {
     let (store, mut team) = fixture();
     team.config.workers.push(WorkerProfile {
@@ -1397,7 +1555,7 @@ fn switching_live_team_keeps_current_turn_and_worker_snapshots_until_boundary() 
             params![sid, r#"{"personality":"friendly"}"#]).unwrap();
     }
     let (parent, _rx) = claim(&state, Launch {
-        sid: sid.clone(), prompt: "Build the feature".into(), images: None,
+        sid: sid.clone(), prompt: "Build the feature".into(), images: None, queued: Origin::Attended,
         admission: Admission { parent: sid.clone(), generation: 1 },
     });
     let mut original = assignment("original", "fast", "src");
@@ -1449,7 +1607,7 @@ fn switching_live_team_keeps_current_turn_and_worker_snapshots_until_boundary() 
 fn live_team_switch_is_atomic_latest_wins_and_selecting_current_cancels_it() {
     let (state, sid) = state_fixture();
     let (parent, _rx) = claim(&state, Launch {
-        sid: sid.clone(), prompt: "Build the feature".into(), images: None,
+        sid: sid.clone(), prompt: "Build the feature".into(), images: None, queued: Origin::Attended,
         admission: Admission { parent: sid.clone(), generation: 1 },
     });
     let (original, selection) = {
@@ -1481,7 +1639,7 @@ fn stopping_with_a_pending_team_switch_applies_after_exit_without_resuming() {
     for action in ["pause", "stop"] {
         let (state, sid) = state_fixture();
         let (parent, _rx) = claim(&state, Launch {
-            sid: sid.clone(), prompt: "Build the feature".into(), images: None,
+            sid: sid.clone(), prompt: "Build the feature".into(), images: None, queued: Origin::Attended,
             admission: Admission { parent: sid.clone(), generation: 1 },
         });
         let config = load(&state.store.lock().unwrap(), &sid).unwrap().unwrap().config;
@@ -1534,7 +1692,7 @@ fn switching_a_reserved_review_preserves_its_single_turn_and_assignment_context(
 fn team_setup_numbers_are_kept_but_never_enforced() {
     let (state, sid) = state_fixture();
     let (_parent, _rx) = claim(&state, Launch {
-        sid: sid.clone(), prompt: "Build the feature".into(), images: None,
+        sid: sid.clone(), prompt: "Build the feature".into(), images: None, queued: Origin::Attended,
         admission: Admission { parent: sid.clone(), generation: 1 },
     });
     call(&state, &sid, "pandacode_dispatch_workers", json!({"assignments":[assignment("first","fast","src/a")]})).unwrap();
@@ -1595,7 +1753,7 @@ fn mixed_harness_delegation_review_followup_and_finish_use_real_task_lifecycle()
     let parent_action = Launch {
         sid: sid.clone(),
         prompt: "Build the feature".into(),
-        images: None,
+        images: None, queued: Origin::Attended,
         admission: Admission {
             parent: sid.clone(),
             generation: 1,
@@ -1838,7 +1996,7 @@ fn unlimited_team_launches_more_than_four_agents_without_bypassing_scope_ownersh
         save(&store, &mut team).unwrap();
     }
     let parent_action = Launch {
-        sid: sid.clone(), prompt: "Build independent parts".into(), images: None,
+        sid: sid.clone(), prompt: "Build independent parts".into(), images: None, queued: Origin::Attended,
         admission: Admission { parent: sid.clone(), generation: 1 },
     };
     let (_parent, _parent_rx) = claim(&state, parent_action);
@@ -2063,6 +2221,7 @@ fn resume_before_first_process_keeps_the_objective_and_recovers_reserved_review_
             reserved: true,
             reserved_at: storage::now(),
             kind: None,
+            unattended: false,
         });
         save(&store, &mut team).unwrap();
     }
@@ -2364,7 +2523,7 @@ fn a_latest_announcement_is_not_an_answer() {
 #[test]
 fn a_silent_turn_gets_one_continue_turn_then_pauses() {
     let (state, sid) = state_fixture();
-    let action = Launch { sid: sid.clone(), prompt: "Fix the parser bug".into(), images: None, admission: Admission { parent: sid.clone(), generation: 1 } };
+    let action = Launch { sid: sid.clone(), prompt: "Fix the parser bug".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.clone(), generation: 1 } };
     let (turn, _rx) = claim(&state, action);
     state.store.lock().unwrap().tool_message(&sid, "call-1", &json!({"type":"tool_activity"}).to_string()).unwrap();
     finish(&state, &turn, "", true);
@@ -2382,7 +2541,7 @@ fn a_silent_turn_gets_one_continue_turn_then_pauses() {
 #[test]
 fn a_turn_that_only_announces_work_gets_one_continue_turn() {
     let (state, sid) = state_fixture();
-    let action = Launch { sid: sid.clone(), prompt: "Fix the parser bug".into(), images: None, admission: Admission { parent: sid.clone(), generation: 1 } };
+    let action = Launch { sid: sid.clone(), prompt: "Fix the parser bug".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.clone(), generation: 1 } };
     let (turn, _rx) = claim(&state, action);
     finish(&state, &turn, "I'll dispatch the investigators now rather than keep reading serially. Three read-only workers, each with a different lens: the literal error source, the desktop-vs-phone start divergence, and the non-git checkout requirements in the agent run.", true);
     let nudge = next_action_state(&state, &mut |_| {}).unwrap().unwrap();
@@ -2399,7 +2558,7 @@ fn a_turn_that_only_announces_work_gets_one_continue_turn() {
 #[test]
 fn a_curly_apostrophe_announcement_gets_one_continue_turn() {
     let (state, sid) = state_fixture();
-    let action = Launch { sid: sid.clone(), prompt: "Fix the parser bug".into(), images: None, admission: Admission { parent: sid.clone(), generation: 1 } };
+    let action = Launch { sid: sid.clone(), prompt: "Fix the parser bug".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.clone(), generation: 1 } };
     let (turn, _rx) = claim(&state, action);
     finish(&state, &turn, "I\u{2019}ll dispatch the workers now.", true);
     let nudge = next_action_state(&state, &mut |_| {}).unwrap().unwrap();
@@ -2416,7 +2575,7 @@ fn a_curly_apostrophe_announcement_gets_one_continue_turn() {
 #[test]
 fn a_question_answered_without_delegating_leaves_the_team_ready() {
     let (state, sid) = state_fixture();
-    let action = Launch { sid: sid.clone(), prompt: "What do you think the issue is?".into(), images: None, admission: Admission { parent: sid.clone(), generation: 1 } };
+    let action = Launch { sid: sid.clone(), prompt: "What do you think the issue is?".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.clone(), generation: 1 } };
     let (turn, _rx) = claim(&state, action);
     finish(&state, &turn, "The parser drops the last token.", true);
     assert!(next_action_state(&state, &mut |_| {}).unwrap().is_none());
@@ -2427,7 +2586,7 @@ fn a_question_answered_without_delegating_leaves_the_team_ready() {
 #[test]
 fn a_failed_follow_up_never_reports_the_previous_attempts_success() {
     let (state, sid) = state_fixture();
-    let action = Launch { sid: sid.clone(), prompt: "Objective".into(), images: None, admission: Admission { parent: sid.clone(), generation: 1 } };
+    let action = Launch { sid: sid.clone(), prompt: "Objective".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.clone(), generation: 1 } };
     let (parent, _rx) = claim(&state, action);
     let dispatched = call(&state, &sid, "pandacode_dispatch_workers", json!({"assignments":[assignment("engine","fast","src")]})).unwrap();
     let id = dispatched["workerIds"][0].as_str().unwrap().to_owned();
@@ -2453,7 +2612,7 @@ fn a_failed_follow_up_never_reports_the_previous_attempts_success() {
 #[test]
 fn a_new_objective_runs_a_reused_key_again() {
     let (state, sid) = state_fixture();
-    let first = Launch { sid: sid.clone(), prompt: "Objective one".into(), images: None, admission: Admission { parent: sid.clone(), generation: 1 } };
+    let first = Launch { sid: sid.clone(), prompt: "Objective one".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.clone(), generation: 1 } };
     let (parent, _rx) = claim(&state, first);
     call(&state, &sid, "pandacode_dispatch_workers", json!({"assignments":[assignment("tests","fast","tests")]})).unwrap();
     let (worker, _w) = claim(&state, next_action_state(&state, &mut |_| {}).unwrap().unwrap());
@@ -2474,7 +2633,7 @@ fn a_new_objective_runs_a_reused_key_again() {
     let generation = load(&state.store.lock().unwrap(), &sid).unwrap().unwrap().generation;
     start_state(&state, &sid, "Objective two", None, None).unwrap();
     let generation = generation + 1;
-    let second = Launch { sid: sid.clone(), prompt: "Objective two".into(), images: None, admission: Admission { parent: sid.clone(), generation } };
+    let second = Launch { sid: sid.clone(), prompt: "Objective two".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.clone(), generation } };
     let (_turn, _rx) = claim(&state, second);
     let fresh = call(&state, &sid, "pandacode_dispatch_workers", json!({"assignments":[assignment("tests","fast","tests")]})).unwrap();
     assert_eq!(fresh["queued"], true);
@@ -2483,7 +2642,7 @@ fn a_new_objective_runs_a_reused_key_again() {
 #[test]
 fn pausing_and_resuming_does_not_use_up_worker_attempts() {
     let (state, sid) = state_fixture();
-    let action = Launch { sid: sid.clone(), prompt: "Objective".into(), images: None, admission: Admission { parent: sid.clone(), generation: 1 } };
+    let action = Launch { sid: sid.clone(), prompt: "Objective".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.clone(), generation: 1 } };
     let (parent, _rx) = claim(&state, action);
     call(&state, &sid, "pandacode_dispatch_workers", json!({"assignments":[assignment("engine","fast","src")]})).unwrap();
     finish(&state, &parent, "waiting", true);
@@ -2513,7 +2672,7 @@ fn one_team_with_a_missing_folder_does_not_stop_the_others() {
         parent.id
     };
     std::fs::remove_dir_all(&gone).unwrap();
-    let action = Launch { sid: healthy.clone(), prompt: "Objective".into(), images: None, admission: Admission { parent: healthy.clone(), generation: 1 } };
+    let action = Launch { sid: healthy.clone(), prompt: "Objective".into(), images: None, queued: Origin::Attended, admission: Admission { parent: healthy.clone(), generation: 1 } };
     let (_parent, _rx) = claim(&state, action);
     call(&state, &healthy, "pandacode_dispatch_workers", json!({"assignments":[assignment("engine","fast","src")]})).unwrap();
     let next = next_action_state(&state, &mut |_| {}).unwrap().unwrap();
@@ -2543,7 +2702,7 @@ fn new_results_keep_their_place_ahead_of_old_checkpoints() {
 #[test]
 fn a_worker_that_cannot_start_fails_alone() {
     let (state, sid) = state_fixture();
-    let action = Launch { sid: sid.clone(), prompt: "Objective".into(), images: None, admission: Admission { parent: sid.clone(), generation: 1 } };
+    let action = Launch { sid: sid.clone(), prompt: "Objective".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.clone(), generation: 1 } };
     let (parent, _rx) = claim(&state, action);
     call(&state, &sid, "pandacode_dispatch_workers", json!({"assignments":[assignment("one","fast","src/a"),assignment("two","fast","src/b")]})).unwrap();
     let first = next_action_state(&state, &mut |_| {}).unwrap().unwrap();
@@ -2560,7 +2719,7 @@ fn a_worker_that_cannot_start_fails_alone() {
 #[test]
 fn a_launch_failure_is_recorded_through_poisoned_locks() {
     let (state, sid) = state_fixture();
-    let action = Launch { sid: sid.clone(), prompt: "Objective".into(), images: None, admission: Admission { parent: sid.clone(), generation: 1 } };
+    let action = Launch { sid: sid.clone(), prompt: "Objective".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.clone(), generation: 1 } };
     let (parent, _rx) = claim(&state, action);
     call(&state, &sid, "pandacode_dispatch_workers", json!({"assignments":[assignment("one","fast","src/a")]})).unwrap();
     let first = next_action_state(&state, &mut |_| {}).unwrap().unwrap();
@@ -2580,7 +2739,7 @@ fn a_launch_failure_is_recorded_through_poisoned_locks() {
     drop(parent);
 }
 fn objective_turn(state: &AppState, sid: &str) -> crate::PreparedRun {
-    let action = Launch { sid: sid.into(), prompt: "Objective".into(), images: None, admission: Admission { parent: sid.into(), generation: 1 } };
+    let action = Launch { sid: sid.into(), prompt: "Objective".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.into(), generation: 1 } };
     claim(state, action).0
 }
 fn settle(state: &AppState, run: &crate::PreparedRun, successful: bool, stopped: bool) {
@@ -3682,7 +3841,7 @@ fn worker_id(actor: &coordination::Actor) -> String {
 /// The architect's turn, then one direct worker ("engine", scope src) running.
 fn nested_fixture() -> (AppState, String, crate::PreparedRun, crate::PreparedRun, String) {
     let (state, sid) = state_fixture();
-    let (lead, _) = claim(&state, Launch { sid: sid.clone(), prompt: "Build the feature".into(), images: None, admission: Admission { parent: sid.clone(), generation: 1 } });
+    let (lead, _) = claim(&state, Launch { sid: sid.clone(), prompt: "Build the feature".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.clone(), generation: 1 } });
     let (run, actor) = running_worker(&state, &sid, "engine", "src");
     (state, sid, lead, run, worker_id(&actor))
 }
@@ -3814,7 +3973,7 @@ fn a_pause_before_a_parked_parent_relaunches_keeps_its_sub_worker_results() {
 #[test]
 fn a_direct_codex_worker_from_an_older_catalog_restarts_its_context() {
     let (state, sid) = state_fixture();
-    let (_lead, _) = claim(&state, Launch { sid: sid.clone(), prompt: "Build the feature".into(), images: None, admission: Admission { parent: sid.clone(), generation: 1 } });
+    let (_lead, _) = claim(&state, Launch { sid: sid.clone(), prompt: "Build the feature".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.clone(), generation: 1 } });
     let (_run, actor) = running_worker(&state, &sid, "engine", "src");
     let id = worker_id(&actor);
     let store = state.store.lock().unwrap();
@@ -4356,7 +4515,7 @@ fn a_reserved_turn_without_an_agent_is_released_once_old() {
     let reserve = |state: &AppState| {
         let store = state.store.lock().unwrap();
         let mut team = load(&store, &sid).unwrap().unwrap();
-        team.pending_turn = Some(PendingTurn { prompt: "Review it".into(), images: None, reserved: true, reserved_at: storage::now(), kind: Some(internal_turns::CoordinationKind::WorkerReview) });
+        team.pending_turn = Some(PendingTurn { prompt: "Review it".into(), images: None, reserved: true, reserved_at: storage::now(), kind: Some(internal_turns::CoordinationKind::WorkerReview), unattended: false });
         save(&store, &mut team).unwrap();
     };
     reserve(&state);
@@ -4642,7 +4801,7 @@ fn a_lead_whose_setup_failed_gives_its_row_back_for_the_retry() {
     {
         let store = state.store.lock().unwrap();
         let mut team = load(&store, &sid).unwrap().unwrap();
-        team.pending_turn = Some(PendingTurn { prompt: "Also do this".into(), images: None, reserved: false, reserved_at: 0, kind: None });
+        team.pending_turn = Some(PendingTurn { prompt: "Also do this".into(), images: None, reserved: false, reserved_at: 0, kind: None, unattended: false });
         save(&store, &mut team).unwrap();
     }
     let lead = next_action_state(&state, &mut |_| {}).unwrap().unwrap();
@@ -4710,7 +4869,7 @@ fn a_worker_that_replies_after_its_nudge_completes_and_a_silent_parent_still_par
 #[test]
 fn a_failing_team_stops_a_lead_mid_turn() {
     let (state, sid) = state_fixture();
-    let (lead, mut lead_rx) = claim(&state, Launch { sid: sid.clone(), prompt: "Build it".into(), images: None, admission: Admission { parent: sid.clone(), generation: 1 } });
+    let (lead, mut lead_rx) = claim(&state, Launch { sid: sid.clone(), prompt: "Build it".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.clone(), generation: 1 } });
     assert_eq!(lead.config.session_id, sid);
     {
         let store = state.store.lock().unwrap();
@@ -4881,7 +5040,7 @@ fn a_long_objective_is_kept_whole_as_a_reserved_note_and_quoted_by_head_and_tail
     assert!(objective.len() > OBJECTIVE_QUOTE);
     let (_, admission) = start_state(&state, &sid, &objective, None, None).unwrap();
     // The first turn is reserved by start_state and launched by its caller.
-    let (lead, _rx) = claim(&state, Launch { sid: sid.clone(), prompt: objective.clone(), images: None, admission });
+    let (lead, _rx) = claim(&state, Launch { sid: sid.clone(), prompt: objective.clone(), images: None, queued: Origin::Attended, admission });
     assert!(lead.config.prompt.contains(&objective), "the user's own message is whole");
     let notes = |args: Value| coordinate(&state, &sid, &coordination::Actor::Architect, "pandacode_team_notes", args);
     let mut whole = String::new();
@@ -4939,7 +5098,7 @@ fn end_lead_turn(state: &AppState, sid: &str) -> Option<String> {
 /// A team with a running worker, its lead idle; the worker's handles are returned.
 fn team_with_running_worker() -> (AppState, String, coordination::Actor, crate::PreparedRun) {
     let (state, sid) = state_fixture();
-    let (lead, _rx) = claim(&state, Launch { sid: sid.clone(), prompt: "Objective".into(), images: None, admission: Admission { parent: sid.clone(), generation: 1 } });
+    let (lead, _rx) = claim(&state, Launch { sid: sid.clone(), prompt: "Objective".into(), images: None, queued: Origin::Attended, admission: Admission { parent: sid.clone(), generation: 1 } });
     call(&state, &sid, "pandacode_dispatch_workers", json!({"assignments":[assignment("a","fast","src/a")]})).unwrap();
     finish(&state, &lead, "Waiting.", true);
     let (run, _w) = claim(&state, next_action_state(&state, &mut |_| {}).unwrap().unwrap());
@@ -5120,7 +5279,7 @@ fn a_turn_that_quotes_a_long_objective_restores_a_missing_note() {
 fn events_leave_out_the_objective_pending_prompt_and_catalogs() {
     let (_store, mut team) = fixture();
     team.objective = "o".repeat(1024);
-    team.pending_turn = Some(PendingTurn { prompt: "p".repeat(1024), images: None, reserved: true, reserved_at: storage::now(), kind: None });
+    team.pending_turn = Some(PendingTurn { prompt: "p".repeat(1024), images: None, reserved: true, reserved_at: storage::now(), kind: None, unattended: false });
     team.config.catalog = vec![WorkerProfile { id: "m".into(), name: "M".into(), provider: "codex".into(), model: "m".into(), reasoning_effort: None }];
     let lean = event_payload(&team);
     assert!(lean.objective.is_empty() && lean.pending_turn.is_none() && lean.config.catalog.is_empty());
@@ -5533,7 +5692,7 @@ fn a_failed_user_turn_keeps_its_workers_and_reports_them_once() {
     let parent = {
         let store = state.store.lock().unwrap();
         let mut team = load(&store, &sid).unwrap().unwrap();
-        team.pending_turn = Some(PendingTurn { prompt: "Also do this".into(), images: None, reserved: false, reserved_at: 0, kind: None });
+        team.pending_turn = Some(PendingTurn { prompt: "Also do this".into(), images: None, reserved: false, reserved_at: 0, kind: None, unattended: false });
         save(&store, &mut team).unwrap();
         drop(store);
         claim(&state, next_action_state(&state, &mut |_| {}).unwrap().unwrap()).0
@@ -5604,7 +5763,7 @@ fn a_lead_that_cannot_launch_leaves_live_workers_running_and_tries_again() {
     {
         let store = state.store.lock().unwrap();
         let mut team = load(&store, &sid).unwrap().unwrap();
-        team.pending_turn = Some(PendingTurn { prompt: "Also do this".into(), images: None, reserved: false, reserved_at: 0, kind: None });
+        team.pending_turn = Some(PendingTurn { prompt: "Also do this".into(), images: None, reserved: false, reserved_at: 0, kind: None, unattended: false });
         save(&store, &mut team).unwrap();
     }
     let lead = next_action_state(&state, &mut |_| {}).unwrap().unwrap();
@@ -5622,7 +5781,7 @@ fn a_lead_that_cannot_launch_with_nothing_live_fails_the_team() {
     {
         let store = state.store.lock().unwrap();
         let mut team = load(&store, &sid).unwrap().unwrap();
-        team.pending_turn = Some(PendingTurn { prompt: "Also do this".into(), images: None, reserved: false, reserved_at: 0, kind: None });
+        team.pending_turn = Some(PendingTurn { prompt: "Also do this".into(), images: None, reserved: false, reserved_at: 0, kind: None, unattended: false });
         save(&store, &mut team).unwrap();
     }
     let lead = next_action_state(&state, &mut |_| {}).unwrap().unwrap();
@@ -6064,6 +6223,7 @@ fn effort_model(id: &str, levels: &[&str]) -> crate::providers::ModelInfo {
         default_reasoning_effort: None,
         context_window: None,
         speed_tiers: Vec::new(),
+        ..crate::providers::ModelInfo::default()
     }
 }
 #[test]

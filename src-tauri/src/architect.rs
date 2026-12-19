@@ -22,6 +22,7 @@ use crate::{
     message_queue,
     providers::ToolHost,
     storage::{self, Store},
+    turn_origin::Origin,
     AppState, LiveMessagePage, Result, RunInput,
 };
 use rusqlite::{params, OptionalExtension};
@@ -464,6 +465,10 @@ pub struct PendingTurn {
     reserved_at: i64,
     #[serde(default)]
     kind: Option<internal_turns::CoordinationKind>,
+    /// The prompt folds queued text nobody at this Mac wrote (`wake_lead`), so every launch of
+    /// it, including the watchdog's relaunch, is unattended. Absent in older snapshots: false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unattended: bool,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Admission {
@@ -1580,16 +1585,30 @@ pub async fn architect_get(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
+    attended: Option<bool>,
 ) -> Result<Option<TeamSnapshot>> {
-    let mut emitted = false;
-    let team = architect_get_state(&state, &session_id, &mut |team| {
-        emitted = true;
-        emit(&app, team);
-    })?;
-    if emitted && team.as_ref().is_some_and(|t| active(&t.status)) {
-        wake(app);
+    crate::tab_scoped(attended, async {
+        let mut emitted = false;
+        let team = architect_get_state(&state, &session_id, &mut |team| {
+            emitted = true;
+            emit(&app, team);
+        })?;
+        if emitted && team.as_ref().is_some_and(|t| active(&t.status)) {
+            wake_from_refresh(&session_id, attended);
+            wake(app);
+        }
+        Ok(team)
+    })
+    .await
+}
+
+/// A refresh's wake runs on the scheduler's own task, which no `tab_scoped` reaches: one nobody
+/// at this Mac asked for (a tab's forced `false`, a caller that sent no flag) wakes the team
+/// unattended, as Connect's wake does, so its next launches can't take an attended origin.
+pub(crate) fn wake_from_refresh(lead: &str, attended: Option<bool>) {
+    if attended != Some(true) {
+        crate::turn_origin::wake_unattended(lead);
     }
-    Ok(team)
 }
 fn architect_get_state(
     state: &AppState,
@@ -1667,7 +1686,10 @@ pub async fn architect_configure(
     config: Option<TeamConfig>,
     architect: Option<profiles::ModelSelection>,
     profile_id: Option<String>,
+    attended: Option<bool>,
 ) -> Result<Option<TeamSnapshot>> {
+    // Its wake may lift a held lead: a tab's or a phone's (`attended: false`) goes on unattended.
+    crate::turn_origin::resume_team(&session_id, attended);
     let changed = configure_state(
         &state,
         &session_id,
@@ -1693,7 +1715,10 @@ pub async fn architect_set_council(
     state: State<'_, AppState>,
     session_id: String,
     council: Option<CouncilConfig>,
+    attended: Option<bool>,
 ) -> Result<Option<TeamSnapshot>> {
+    // Ending the asking state starts a lead turn: a tab's or a phone's (`attended: false`) is unattended.
+    crate::turn_origin::resume_team(&session_id, attended);
     if council.is_some() {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         refuse_install_team(&store, &session_id)?;
@@ -1705,7 +1730,9 @@ pub async fn architect_set_council(
 }
 /// Accepts this cycle's Council scores: the lead may finish now, and Council stays on.
 #[tauri::command]
-pub async fn architect_council_accept(app: tauri::AppHandle, state: State<'_, AppState>, session_id: String) -> Result<TeamSnapshot> {
+pub async fn architect_council_accept(app: tauri::AppHandle, state: State<'_, AppState>, session_id: String, attended: Option<bool>) -> Result<TeamSnapshot> {
+    // Accepting wakes the lead to finish: a tab's or a phone's (`attended: false`) wake is unattended.
+    crate::turn_origin::resume_team(&session_id, attended);
     let team = council::accept(&state, &session_id)?;
     emit(&app, &team);
     wake(app);
@@ -1718,7 +1745,10 @@ pub async fn architect_set_design_mode(
     state: State<'_, AppState>,
     session_id: String,
     design_mode: Option<DesignModeConfig>,
+    attended: Option<bool>,
 ) -> Result<Option<TeamSnapshot>> {
+    // Its wake may start a lead turn: a tab's (`attended: false`) is unattended.
+    crate::turn_origin::resume_team(&session_id, attended);
     let team = design_mode::set(&state, &session_id, design_mode)?;
     emit(&app, &team);
     wake(app);
@@ -1730,7 +1760,10 @@ pub async fn architect_design_mode_advance(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
+    attended: Option<bool>,
 ) -> Result<TeamSnapshot> {
+    // It starts a lead turn (and may unpause the team): a tab's (`attended: false`) is unattended.
+    crate::turn_origin::resume_team(&session_id, attended);
     let (result, persisted) = design_mode::advance_outcome(&state, &session_id);
     if let Some(team) = result.as_ref().ok().or(persisted.as_ref()) {
         emit(&app, team);
@@ -1744,7 +1777,10 @@ pub async fn architect_design_mode_accept(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
+    attended: Option<bool>,
 ) -> Result<TeamSnapshot> {
+    // It starts a lead turn (and may unpause the team): a tab's (`attended: false`) is unattended.
+    crate::turn_origin::resume_team(&session_id, attended);
     let (result, persisted) = design_mode::accept_outcome(&state, &session_id);
     if let Some(team) = result.as_ref().ok().or(persisted.as_ref()) {
         emit(&app, team);
@@ -2015,16 +2051,31 @@ fn apply_pending_setup(
     Ok(true)
 }
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn architect_start(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     text: String,
     image_ids: Option<Vec<String>>,
+    queue_entry_id: Option<String>,
+    follow_up: Option<bool>,
+    from_task: Option<bool>,
+    attended: Option<bool>,
 ) -> Result<()> {
-    architect_start_in_project(app, state, session_id, text, image_ids, None).await
+    // A queued entry nobody at this Mac wrote stays unattended when the webview delivers it,
+    // an automatic follow-up takes its run's origin, and a board Start (`from_task`: a task's
+    // title or description, which an agent or a paired device may have written) is
+    // unattended. `from_task` can only make the origin stricter.
+    let origin = crate::turn_origin::send_origin(&session_id, queue_entry_id.as_deref(), follow_up, attended);
+    let origin = if from_task == Some(true) { Origin::Unattended } else { origin };
+    architect_start_from(app, state, session_id, text, image_ids, None, origin).await?;
+    crate::turn_origin::delivered(queue_entry_id.as_deref());
+    Ok(())
 }
 
+
+/// A new objective from a bot or a paired device (Connect): an unattended run.
 pub(crate) async fn architect_start_in_project(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -2033,13 +2084,30 @@ pub(crate) async fn architect_start_in_project(
     image_ids: Option<Vec<String>>,
     expected_project: Option<String>,
 ) -> Result<()> {
+    architect_start_from(app, state, session_id, text, image_ids, expected_project, Origin::Unattended).await
+}
+
+/// A new objective for the team led by `session_id`; its `origin` carries to every turn of
+/// the run (`turn_origin::team_launch_origin`).
+pub(crate) async fn architect_start_from(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    text: String,
+    image_ids: Option<Vec<String>>,
+    expected_project: Option<String>,
+    origin: Origin,
+) -> Result<()> {
     text_check(&text)?;
     let (team, admission) = match admit_lead_send(&state, &session_id, &text, image_ids.clone(), expected_project.as_deref()).await? {
         LeadSend::Maintenance(command) => {
-            return crate::launch_team_maintenance(app, state, session_id, text, image_ids, expected_project, command).await;
+            return crate::launch_team_maintenance(app, state, session_id, text, image_ids, expected_project, command, origin).await;
         }
         LeadSend::Team(team, admission) => (*team, admission),
     };
+    // Workers an unattended run left behind keep its origin, whatever this objective's is.
+    crate::turn_origin::keep_workers_unattended(&session_id, team.workers.iter().map(|w| w.session_id.as_str()));
+    crate::turn_origin::set_team(&session_id, origin);
     emit(&app, &team);
     if let Err(error) = crate::launch_team_task(
         app.clone(),
@@ -2048,6 +2116,7 @@ pub(crate) async fn architect_start_in_project(
         text,
         image_ids,
         admission.clone(),
+        origin,
     )
     .await
     {
@@ -2170,6 +2239,7 @@ pub(crate) fn start_state(
         reserved: true,
         reserved_at: storage::now(),
         kind: None,
+        unattended: false,
     });
     save_with_design(&store, &mut team, design_summary)?;
     let admission = Admission {
@@ -2181,7 +2251,27 @@ pub(crate) fn start_state(
 fn text_check(value: &str) -> Result<()> {
     text(value, "Assignment")
 }
-#[tauri::command]
+/// The `architect_control` command, which (unlike Connect's and the quit path's direct
+/// calls) takes `attended`: web access forces it false, so a tab's Resume runs unattended.
+pub mod commands {
+    use super::*;
+    #[tauri::command]
+    pub async fn architect_control(
+        app: tauri::AppHandle,
+        state: State<'_, AppState>,
+        session_id: String,
+        action: String,
+        attended: Option<bool>,
+    ) -> Result<Value> {
+        if action == "resume" {
+            crate::turn_origin::resume_team(&session_id, attended);
+        }
+        // A tab's call (forced `false`) runs unattended, so Stop never starts a cloud lead's
+        // sandbox CLI unisolated while computer use is on (`cloud_agents::tasks::sandbox_cli_refused`).
+        let control = super::architect_control(app, state, session_id, action);
+        if attended == Some(false) { crate::disclaim::unattended(control).await } else { control.await }
+    }
+}
 pub async fn architect_control(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -2198,7 +2288,10 @@ pub async fn architect_control(
     if action == "stop" && crate::runs_team_maintenance(&state, &session_id)? {
         crate::remote::orchestrate::task_stopped(&app, &session_id);
         if crate::cloud_agents::transport::is_cloud(&session_id) {
-            crate::cloud_agents::tasks::stop_run(&app, &session_id);
+            // Refused for an unattended caller while computer use is on; the run still stops here.
+            if let Err(error) = crate::cloud_agents::tasks::stop_run(&app, &session_id) {
+                eprintln!("PandaCode: a cloud team's remote run was left running: {error}");
+            }
         }
     }
     // Right after Pause or Stop the old agents can still be exiting; give them a moment
@@ -3265,6 +3358,9 @@ fn dispatch_as_inner(
                     worker_permission_mode(&team, &worker),
                 )?;
                 worker.session_id = session.id;
+                if let Some(me) = &me {
+                    crate::turn_origin::pin_sub_worker(&me.session_id, &worker.session_id);
+                }
                 store.db.execute("UPDATE sessions SET title=?2,task_description=?3,worktree_path=?4,reasoning_effort=?5 WHERE id=?1",params![worker.session_id,worker.name,worker.assignment,parent.worktree_path,worker.reasoning_effort]).map_err(|e|e.to_string())?;
                 store.db.execute("INSERT INTO architect_workers(parent_session_id,worker_id,session_id) VALUES(?1,?2,?3)",params![sid,worker.id,worker.session_id]).map_err(|e|e.to_string())?;
                 record_request(&store, sid, &request_key(&worker.keys[0]), "dispatch", &request, &worker.id)?;
@@ -3628,6 +3724,7 @@ pub(super) fn wake_scheduler(app: tauri::AppHandle) {
                             action.prompt,
                             action.images,
                             action.admission.clone(),
+                            action.queued,
                         )
                         .await
                         {
@@ -3715,7 +3812,22 @@ struct Launch {
     sid: String,
     prompt: String,
     images: Option<Vec<String>>,
+    /// Unattended when the prompt carries queued text nobody at this Mac wrote: the launch is
+    /// then unattended whatever the team's origin. Attended defers to `team_launch_origin`.
+    queued: Origin,
     admission: Admission,
+}
+impl Launch {
+    /// The lead's launch of its saved pending turn.
+    fn pending(lead: &str, generation: u64, pending: &PendingTurn) -> Self {
+        Self {
+            sid: lead.to_owned(),
+            prompt: pending.prompt.clone(),
+            images: pending.images.clone(),
+            queued: Origin::from_unattended(pending.unattended),
+            admission: Admission { parent: lead.to_owned(), generation },
+        }
+    }
 }
 struct ScheduledLaunch {
     launch: Launch,
@@ -3727,6 +3839,21 @@ const QUEUED_USER_LABEL: &str = "User message:\n";
 const QUEUED_USER_END: &str = "PandaCode coordination:\n\n";
 // Leave room for the encoded coordination envelope as well as the raw prompt.
 const QUEUED_WAKE_LIMIT: usize = 120 * 1024;
+
+/// Whether the lead's next turn would get computer tools (switch on, macOS, attended, not a
+/// cloud agent), the same gate as its admission mark. Only then does a wake stop folding at
+/// unattended queued text; with computer use off every ready entry folds, as before.
+/// `store` is the caller's held guard: `transport::is_cloud` would lock it again and deadlock.
+/// An unreadable cloud column counts as cloud, so the gate fails closed.
+fn lead_gets_computer_tools(store: &Store, lead: &str) -> bool {
+    let origin = crate::turn_origin::team_launch_origin(lead, lead);
+    let cloud = !matches!(crate::cloud_agents::load(store, lead), Ok(None));
+    #[cfg(test)]
+    if let Some(on) = lead_wake_origin_tests::COMPUTER_USE.with(std::cell::Cell::get) {
+        return on && !cloud && !origin.is_unattended();
+    }
+    crate::computer::tools::admission_marks(origin, cloud)
+}
 
 /// Reserves an architect turn that PandaCode starts itself and saves the team, unless that many turns
 /// in a row made no progress: then it pauses the team, so nothing spends tokens unattended forever.
@@ -3758,11 +3885,15 @@ fn wake_lead(
     let mut steering = String::new();
     let entries = if matches!(kind, internal_turns::CoordinationKind::WorkerReview | internal_turns::CoordinationKind::Continue) {
         let budget = QUEUED_WAKE_LIMIT.saturating_sub(prompt.len() + QUEUED_USER_HEADER.len() + QUEUED_USER_END.len());
+        // An attended wake has computer tools: unattended text (Connect, an agent tool, a
+        // schedule) never folds into it, and normal queue delivery runs it as its own turn.
+        let attended = lead_gets_computer_tools(store, &team.session_id);
         message_queue::take_all_ready(&transaction, &team.session_id, |entry| {
             // Normal queue delivery resolves attachments and slash commands. Keep these entries
             // and everything after them in place, including text that cannot fit this wake.
             let bytes = QUEUED_USER_LABEL.len() + entry.text.len() + 2;
-            if !entry.attachments.as_array().is_some_and(Vec::is_empty)
+            if (attended && entry.unattended)
+                || !entry.attachments.as_array().is_some_and(Vec::is_empty)
                 || crate::slash_commands::split_command(&entry.text).is_some()
                 || bytes > budget.saturating_sub(steering.len())
             {
@@ -3777,6 +3908,15 @@ fn wake_lead(
         Vec::new()
     };
     let queue_changed = !entries.is_empty();
+    // Folded text nobody here wrote (computer use off) keeps this turn unattended even if the
+    // switch is on by the time it launches or the watchdog relaunches it.
+    let unattended = entries.iter().any(|entry| entry.unattended);
+    if unattended {
+        // The folded text stays in the lead's transcript, so the whole team is unattended from
+        // here (workers it dispatches, later wakes, relaunches) until someone at this Mac gives
+        // it a new objective (`architect_start_from`).
+        crate::turn_origin::set_team(&team.session_id, Origin::Unattended);
+    }
     let prompt = if queue_changed {
         for entry in &entries {
             store.message(&team.session_id, "user", &entry.text)?;
@@ -3792,11 +3932,13 @@ fn wake_lead(
         reserved: true,
         reserved_at: storage::now(),
         kind: Some(kind),
+        unattended,
     });
     let launch = Launch {
         sid: team.session_id.clone(),
         prompt,
         images: None,
+        queued: Origin::from_unattended(unattended),
         admission: Admission {
             parent: team.session_id.clone(),
             generation: team.generation,
@@ -3900,12 +4042,25 @@ fn lead_answered(store: &Store, sid: &str) -> Result<bool> {
 
 /// The internal turn that resumes a parked worker with its sub-workers' bounded results it has not
 /// seen. Omitted ones are counted and readable, and count as reported with the rest (see `team_action`),
-/// or the same omitted results would park the parent again forever.
+/// or the same omitted results would park the parent again forever. An unattended child's text is
+/// withheld from a parent that can use computer tools (`coordination::Gate`, as `lead_review`).
+fn gated_child_results(store: &Store, team: &TeamSnapshot, parent: &str) -> Result<String> {
+    let gate = coordination::Gate::new(store, coordination::Roster::Team(team), parent);
+    child_results_in(team, parent, &|id| gate.withholds(id))
+}
+#[cfg(test)]
 fn child_results(team: &TeamSnapshot, parent: &str) -> Result<String> {
+    child_results_in(team, parent, &|_| false)
+}
+fn child_results_in(team: &TeamSnapshot, parent: &str, hidden: &dyn Fn(&str) -> bool) -> Result<String> {
     let mut remaining = 36 * 1024usize;
     let unreported = |w: &&Worker| child_of(w, parent) && !w.reported;
     let mut left = team.workers.iter().filter(unreported).count();
     let mut children = team.workers.iter().filter(unreported).rev().map(|w| {
+        if hidden(&w.id) {
+            left -= 1;
+            return json!({"id":w.id,"name":w.name,"status":w.status,"abandoned":w.abandoned,"withheld":coordination::WITHHELD});
+        }
         // A fair share of what is left, so the oldest of many are not cut to nothing.
         let summary = bounded(&w.summary, fair_share(remaining, left));
         remaining = remaining.saturating_sub(wire_len(&summary) + ROW_OVERHEAD);
@@ -3947,11 +4102,62 @@ fn fail_blocked(team: &mut TeamSnapshot, direct: bool) -> bool {
     }
     changed
 }
+/// The reason a queued worker that never started carries when its team is rescued from
+/// `interrupted`: the queue survived a quit or restart that the scheduler never scans.
+pub(crate) const STRANDED_INTERRUPTED_NOTE: &str =
+    "The team was interrupted before this worker started.";
 const SCHEDULER_TEAMS_WHERE: &str = "typeof(content)='text' AND json_valid(content, 2) \
     AND (json_extract(content,'$.status') IN ('running','waiting') \
          OR (json_extract(content,'$.status')='paused' AND json_extract(content,'$.config.designMode') IS NOT NULL) \
          OR EXISTS(SELECT 1 FROM architect_workers aw JOIN sessions s ON s.id=aw.session_id \
                    WHERE aw.parent_session_id=architect_teams.session_id AND s.status IN ('running','waiting')))";
+// As for ACTIVE_TEAMS, writable open reconciles missing metadata rows and triggers keep them
+// current. A still-running worker also reserves files for an inactive parent, independently
+// of its metadata. Recheck the snapshot below for damaged rows and paused non-design teams.
+const SCHEDULER_CANDIDATES: &str = "session_id IN (\
+    SELECT session_id FROM architect_team_meta WHERE status IN ('running','waiting','paused') \
+    UNION SELECT aw.parent_session_id FROM sessions s JOIN architect_workers aw ON aw.session_id=s.id \
+          WHERE s.status IN ('running','waiting')) AND ";
+
+#[derive(Clone, Copy)]
+enum SchedulerRead {
+    SessionIds,
+    Snapshots,
+}
+
+impl SchedulerRead {
+    fn sql(self, candidates: &str) -> String {
+        let (column, order) = match self {
+            Self::SessionIds => ("session_id", ""),
+            Self::Snapshots => ("content", " ORDER BY json_extract(content,'$.updatedAt'),session_id"),
+        };
+        format!("SELECT {column} FROM architect_teams WHERE {candidates}{SCHEDULER_TEAMS_WHERE}{order}")
+    }
+
+    fn read(self, store: &Store) -> Result<Vec<String>> {
+        tracker_or_snapshot(store, SCHEDULER_CANDIDATES, "", |candidates| {
+            let mut query = store.db.prepare_cached(&self.sql(candidates)).map_err(|e| e.to_string())?;
+            // A cached statement can discover a dropped tracker on step, after prepare.
+            // Skip unreadable IDs as before, but let SQL errors reach tracker_or_snapshot.
+            let mut rows = query.query([]).map_err(|e| e.to_string())?;
+            let mut values = Vec::new();
+            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                match row.get(0) {
+                    Ok(value) => values.push(value),
+                    Err(_) if matches!(self, Self::SessionIds) => continue,
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            Ok(values)
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn bench_scheduler_candidates_prod(store: &Store) -> Result<Vec<String>> {
+    SchedulerRead::Snapshots.read(store)
+}
+
 const MAX_SCHEDULER_PROBES: usize = 3;
 
 type WorkspacePaths = (std::path::PathBuf, Option<std::path::PathBuf>);
@@ -3965,17 +4171,9 @@ fn read_scheduler_workspace_roots(state: &AppState) -> ResolvedRoots {
         let Ok(store) = state.store.lock() else {
             return ResolvedRoots::new();
         };
-        let sql = format!("SELECT session_id FROM architect_teams WHERE {SCHEDULER_TEAMS_WHERE}");
-        let Ok(mut query) = store.db.prepare(&sql) else {
+        let Ok(sids) = SchedulerRead::SessionIds.read(&store) else {
             return ResolvedRoots::new();
         };
-        let sids: Vec<String> = query
-            .query_map([], |r| r.get::<_, String>(0))
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(std::result::Result::ok)
-            .collect();
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for sid in sids {
@@ -4036,6 +4234,10 @@ fn next_scheduled_launch_with(
     mut read_roots: impl FnMut(&AppState) -> ResolvedRoots,
     notify: &mut impl FnMut(&TeamSnapshot),
 ) -> Result<Option<ScheduledLaunch>> {
+    // Resting teams are never scanned, so a lead turn that ends — or a restart — with workers
+    // still queued would strand them: rejoin ready teams to the scan below and settle
+    // interrupted ones first, then launch under the unchanged admission gates.
+    watchdog::rescue_stranded_queued(state, notify)?;
     for attempt in 0..MAX_SCHEDULER_PROBES {
         let (probed_sids, design_summaries) = design_mode::read_active_summaries_and_targets(state);
         let resolved_roots = read_roots(state);
@@ -4044,17 +4246,7 @@ fn next_scheduled_launch_with(
             return Ok(None);
         }
         let store = state.store.lock().map_err(|e| e.to_string())?;
-        let sql = format!(
-            "SELECT content FROM architect_teams WHERE {SCHEDULER_TEAMS_WHERE} ORDER BY json_extract(content,'$.updatedAt'),session_id"
-        );
-        let mut query = store.db.prepare(&sql).map_err(|e| e.to_string())?;
-        let teams = query
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(|e| e.to_string())?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        drop(query);
-        let teams = teams
+        let teams = SchedulerRead::Snapshots.read(&store)?
             .into_iter()
             .filter_map(|s| match serde_json::from_str::<TeamSnapshot>(&s) {
                 Ok(team) => Some(team),
@@ -4291,7 +4483,7 @@ fn team_action<'a>(
             // A parked worker resumes with its sub-workers' results, using no attempt or round.
             if team.workers[index].status == "parked" {
                 let id = team.workers[index].id.clone();
-                team.workers[index].resume_prompt = Some(child_results(&team, &id)?);
+                team.workers[index].resume_prompt = Some(gated_child_results(store, &team, &id)?);
                 for child in team.workers.iter_mut().filter(|w| child_of(w, &id)) {
                     child.reported = true;
                 }
@@ -4313,6 +4505,7 @@ fn team_action<'a>(
                 sid: worker.session_id.clone(),
                 prompt,
                 images: None,
+                queued: Origin::Attended,
                 admission: Admission {
                     parent: team.session_id.clone(),
                     generation: team.generation,
@@ -4330,15 +4523,7 @@ fn team_action<'a>(
             }
             pending.reserved = true;
             pending.reserved_at = storage::now();
-            let action = Launch {
-                sid: team.session_id.clone(),
-                prompt: pending.prompt.clone(),
-                images: pending.images.clone(),
-                admission: Admission {
-                    parent: team.session_id.clone(),
-                    generation: team.generation,
-                },
-            };
+            let action = Launch::pending(&team.session_id, team.generation, pending);
             save(store, &mut team)?;
             notify(&team);
             return Ok(Some(ScheduledLaunch { launch: action, queue_changed: false }));
@@ -4376,7 +4561,7 @@ fn team_action<'a>(
     {
         team.round += 1;
         let compact =
-            serde_json::to_string(&review_summaries_in(&team, false, design_summary)).map_err(|e| e.to_string())?;
+            serde_json::to_string(&lead_review(store, &team, false, design_summary)).map_err(|e| e.to_string())?;
         team.reviewed_revision = team.dispatch_revision;
         team.reviewed_coordination_revision = team.coordination_revision;
         let prompt = format!("{FAILED_PREFIX}{}{}{compact}", objective_quote(&team), failed_body(&team));
@@ -4395,7 +4580,7 @@ fn team_action<'a>(
         team.last_wake_at = storage::now();
         team.reviewed_coordination_revision = team.coordination_revision;
         let compact =
-            serde_json::to_string(&review_summaries_in(&team, false, design_summary)).map_err(|e| e.to_string())?;
+            serde_json::to_string(&lead_review(store, &team, false, design_summary)).map_err(|e| e.to_string())?;
         let prompt = format!("A teammate sent a message or reported a blocker for this objective: {}\n\nRead your addressed messages and these progress checkpoints. Reply through send_team_message. Use read_worker for checkpoints omitted by this context budget. Other workers are still active: do not edit their files, repeat completed assignments, or poll. You may end this turn after coordinating; settled work will trigger review.\n\n{compact}", objective_quote(&team));
         return wake_lead(store, &mut team, prompt, internal_turns::CoordinationKind::WorkerUpdate, notify);
     }
@@ -4416,15 +4601,7 @@ fn team_action<'a>(
             if let Some(pending) = &mut team.pending_turn {
                 pending.reserved = true;
                 pending.reserved_at = storage::now();
-                let action = Launch {
-                    sid: team.session_id.clone(),
-                    prompt: pending.prompt.clone(),
-                    images: pending.images.clone(),
-                    admission: Admission {
-                        parent: team.session_id.clone(),
-                        generation: team.generation,
-                    },
-                };
+                let action = Launch::pending(&team.session_id, team.generation, pending);
                 save_with_design(store, &mut team, design_summary)?;
                 notify(&team);
                 return Ok(Some(ScheduledLaunch { launch: action, queue_changed: false }));
@@ -4521,7 +4698,7 @@ fn team_action<'a>(
         team.round += 1;
         team.status = "running".into();
         let compact =
-            serde_json::to_string(&review_summaries_in(&team, true, design_summary)).map_err(|e| e.to_string())?;
+            serde_json::to_string(&lead_review(store, &team, true, design_summary)).map_err(|e| e.to_string())?;
         team.reviewed_revision = team.dispatch_revision;
         team.reviewed_coordination_revision = team.coordination_revision;
         // A finish reopened for Council (`reopen_for_council`) keeps its refusal as the team's error.
@@ -4671,7 +4848,7 @@ fn lift_turn(store: &Store, team: &mut TeamSnapshot, ask: &str) -> Result<()> {
     team.error = None;
     team.design_held = false;
     let prompt = format!("{ask} The objective: {}", objective_quote(team));
-    team.pending_turn = Some(PendingTurn { prompt, images: None, reserved: false, reserved_at: 0, kind: Some(internal_turns::CoordinationKind::Continue) });
+    team.pending_turn = Some(PendingTurn { prompt, images: None, reserved: false, reserved_at: 0, kind: Some(internal_turns::CoordinationKind::Continue), unattended: false });
     Ok(())
 }
 /// Rests a team whose lead ended its turn on a round below the target: it asks the user, who can
@@ -4812,15 +4989,22 @@ pub(crate) fn mark_started(store: &Store, sid: &str, admission: Option<&Admissio
 }
 #[cfg(test)]
 fn review_summaries(team: &TeamSnapshot, all: bool) -> Value {
-    review_summaries_in(team, all, None)
+    review_summaries_in(team, all, None, &|_| false)
+}
+/// The lead's worker list, with the text of workers an unattended run left withheld from a lead
+/// that can use computer tools (`coordination::Gate`).
+fn lead_review(store: &Store, team: &TeamSnapshot, all: bool, design_summary: Option<&crate::design::DesignWorkspaceSummary>) -> Value {
+    let gate = coordination::Gate::new(store, coordination::Roster::Team(team), "architect");
+    review_summaries_in(team, all, design_summary, &|id| gate.withholds(id))
 }
 /// The worker list of a lead turn. `all` lists every direct worker (a review needs the whole
 /// set to finish); otherwise only changed or unsettled ones, which is all an update or failure
-/// turn acts on, and the rest are counted.
+/// turn acts on, and the rest are counted. A worker `hidden` names keeps its id, name and status.
 fn review_summaries_in(
     team: &TeamSnapshot,
     all: bool,
     design_summary: Option<&crate::design::DesignWorkspaceSummary>,
+    hidden: &dyn Fn(&str) -> bool,
 ) -> Value {
     // The architect keeps its harness context; only changed results need to be repeated.
     // New results get the budget first, newest first, then checkpoints of live or changed
@@ -4830,14 +5014,14 @@ fn review_summaries_in(
     let changed = |w: &Worker| w.result_revision > team.reviewed_revision;
     // A live blocker goes first: it may be why this turn started, and long summaries must not crowd it out.
     let mut checkpoints: Vec<Option<Value>> = vec![None; team.workers.len()];
-    for (i, w) in team.workers.iter().enumerate().rev().filter(|(_, w)| w.parent_worker.is_none() && unsettled(&w.status)) {
+    for (i, w) in team.workers.iter().enumerate().rev().filter(|(_, w)| w.parent_worker.is_none() && unsettled(&w.status) && !hidden(&w.id)) {
         if let Some(c) = w.checkpoint.as_ref().filter(|c| c.blocker.is_some()) {
             checkpoints[i] = take_checkpoint(c, &mut remaining);
         }
     }
     let mut summaries = vec![String::new(); team.workers.len()];
-    let mut left = team.workers.iter().filter(|w| changed(w) && w.parent_worker.is_none()).count();
-    for (i, w) in team.workers.iter().enumerate().rev().filter(|(_, w)| changed(w) && w.parent_worker.is_none()) {
+    let mut left = team.workers.iter().filter(|w| changed(w) && w.parent_worker.is_none() && !hidden(&w.id)).count();
+    for (i, w) in team.workers.iter().enumerate().rev().filter(|(_, w)| changed(w) && w.parent_worker.is_none() && !hidden(&w.id)) {
         // A fair share of what is left, so the oldest of many are not cut to nothing.
         summaries[i] = bounded(&w.summary, fair_share(remaining, left));
         remaining = remaining.saturating_sub(wire_len(&summaries[i]) + ROW_OVERHEAD);
@@ -4846,10 +5030,14 @@ fn review_summaries_in(
     let settled = team.workers.iter().filter(|w| w.parent_worker.is_none() && !changed(w) && !unsettled(&w.status)).count();
     let workers = team.workers.iter().enumerate().filter(|(_, w)| w.parent_worker.is_none() && (all || changed(w) || unsettled(&w.status))).map(|(i, w)| {
         let children = team.workers.iter().filter(|c| child_of(c, &w.id)).map(|c| {
-            let note = c.error.as_deref().filter(|_| c.status != "completed").unwrap_or(&c.summary);
+            let note = if hidden(&c.id) { coordination::WITHHELD } else { c.error.as_deref().filter(|_| c.status != "completed").unwrap_or(&c.summary) };
             format!("{} {}: {}{}", c.id, c.name, c.status, if note.is_empty() { String::new() } else { format!(" - {}", bounded(&note.replace('\n', " "), 160)) })
         }).collect::<Vec<_>>();
-        let mut item = review_item(team, w, &summaries[i], checkpoints[i].take(), &mut remaining);
+        let mut item = if hidden(&w.id) {
+            json!({"id":w.id,"name":w.name,"status":w.status,"attempt":w.attempt,"changed":changed(w),"summary":"","error":null,"abandoned":w.abandoned,"checkpoint":null,"withheld":coordination::WITHHELD})
+        } else {
+            review_item(team, w, &summaries[i], checkpoints[i].take(), &mut remaining)
+        };
         if !children.is_empty() {
             item["subWorkers"] = json!(children);
         }
@@ -5408,6 +5596,241 @@ mod pandaos_install_tests {
 mod tests;
 #[cfg(test)]
 mod json_probe;
+#[cfg(test)]
+mod lead_wake_origin_tests {
+    use super::*;
+    use crate::message_queue;
+    use crate::turn_origin::{set_team, Origin};
+
+    fn team() -> (Store, TeamSnapshot) {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let project = store.add_project(&std::env::temp_dir()).unwrap();
+        let lead = store.create_session(&project.id, "claude", "default", "ask").unwrap();
+        let config = serde_json::from_value(serde_json::json!({"workers":[],"maxParallel":0,"maxRounds":0,"maxAssignments":0,"workspace":"shared","summaryLimit":0})).unwrap();
+        (store, new_team(lead.id, config))
+    }
+
+    thread_local! {
+        /// Stands in for the computer use switch (and macOS) in `lead_gets_computer_tools`.
+        pub(super) static COMPUTER_USE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Queues attended, unattended, attended; wakes the lead with computer use on; returns the wake prompt and what stayed queued.
+    fn wake(origin: Origin) -> (String, Vec<message_queue::QueuedMessage>) {
+        wake_with(origin, true)
+    }
+
+    fn wake_with(origin: Origin, computer_use: bool) -> (String, Vec<message_queue::QueuedMessage>) {
+        COMPUTER_USE.with(|on| on.set(Some(computer_use)));
+        let (store, mut team) = team();
+        let lead = team.session_id.clone();
+        set_team(&lead, origin);
+        message_queue::insert(&store, &lead, "typed here first", &serde_json::json!([]), Origin::Attended).unwrap();
+        message_queue::add(&store, &lead, "from a phone", &serde_json::json!([])).unwrap();
+        message_queue::insert(&store, &lead, "typed here later", &serde_json::json!([]), Origin::Attended).unwrap();
+        let scheduled = wake_lead(&store, &mut team, "Review.".into(), internal_turns::CoordinationKind::Continue, &mut |_| {}).unwrap().unwrap();
+        crate::turn_origin::forget_session(&lead);
+        (scheduled.launch.prompt, message_queue::list(&store, Some(&lead)).unwrap())
+    }
+
+    #[test]
+    fn an_attended_lead_wake_never_folds_unattended_text() {
+        let (prompt, left) = wake(Origin::Attended);
+        assert!(prompt.contains("typed here first"), "attended entries still batch");
+        assert!(!prompt.contains("from a phone") && !prompt.contains("typed here later"), "the drain stops at the unattended entry");
+        assert_eq!(left.iter().map(|entry| (entry.text.as_str(), entry.unattended)).collect::<Vec<_>>(), [("from a phone", true), ("typed here later", false)]);
+    }
+
+    #[test]
+    fn an_attended_lead_wake_folds_everything_when_computer_use_is_off() {
+        let (prompt, left) = wake_with(Origin::Attended, false);
+        assert!(["typed here first", "from a phone", "typed here later"].iter().all(|text| prompt.contains(text)), "{prompt}");
+        assert!(left.is_empty());
+    }
+
+    #[test]
+    fn computer_use_off_in_tests_means_no_lead_gets_tools() {
+        COMPUTER_USE.with(|on| on.set(None));
+        crate::turn_origin::set_team("lead-gate-test", Origin::Attended);
+        assert!(!lead_gets_computer_tools(&team().0, "lead-gate-test"), "the real gate: tests run with computer use off");
+        crate::turn_origin::forget_session("lead-gate-test");
+    }
+
+    /// Reads the cloud column through the caller's store (no second lock): a local attended lead
+    /// gets the tools, the same lead marked cloud never does.
+    #[test]
+    fn a_cloud_lead_never_gets_computer_tools() {
+        COMPUTER_USE.with(|on| on.set(Some(true)));
+        let (store, team) = team();
+        let lead = team.session_id.clone();
+        set_team(&lead, Origin::Attended);
+        assert!(lead_gets_computer_tools(&store, &lead), "a local attended lead");
+        let cloud = crate::cloud_agents::State { provider: "daytona".into(), stage: "ready".into(), ..Default::default() };
+        crate::cloud_agents::save(&store, &lead, Some(&cloud)).unwrap();
+        assert!(!lead_gets_computer_tools(&store, &lead), "a cloud lead");
+        crate::turn_origin::forget_session(&lead);
+        COMPUTER_USE.with(|on| on.set(None));
+    }
+
+    /// Computer use off folds a phone's text into an attended lead's turn; turning it on before that turn
+    /// launches, or the watchdog relaunching the saved turn, must not hand that prompt computer tools.
+    #[test]
+    fn folded_unattended_text_keeps_the_launch_unattended_when_computer_use_turns_on() {
+        COMPUTER_USE.with(|on| on.set(Some(false)));
+        let (store, mut team) = team();
+        let lead = team.session_id.clone();
+        set_team(&lead, Origin::Attended);
+        message_queue::add(&store, &lead, "from a phone", &serde_json::json!([])).unwrap();
+        let scheduled = wake_lead(&store, &mut team, "Review.".into(), internal_turns::CoordinationKind::Continue, &mut |_| {}).unwrap().unwrap();
+        assert!(scheduled.launch.prompt.contains("from a phone"), "computer use off still folds everything");
+        COMPUTER_USE.with(|on| on.set(Some(true)));
+        assert!(!lead_gets_computer_tools(&store, &lead), "the fold taints the team");
+        let origin = |launch: &Launch| crate::turn_origin::queued_launch_origin(&launch.admission.parent, &launch.sid, launch.queued);
+        assert_eq!(origin(&scheduled.launch), Origin::Unattended, "the first launch");
+        // The watchdog's relaunch reads the saved turn back.
+        let saved = load(&store, &lead).unwrap().unwrap();
+        let pending = saved.pending_turn.as_ref().unwrap();
+        assert!(pending.unattended);
+        assert_eq!(origin(&Launch::pending(&lead, saved.generation, pending)), Origin::Unattended, "the relaunch");
+        // A worker the tainted lead dispatches launches with `queued: Attended`.
+        assert_eq!(crate::turn_origin::queued_launch_origin(&lead, "worker-after-fold", Origin::Attended), Origin::Unattended, "a worker dispatched after the fold");
+        // The lead's next wake folds nothing new but resumes the transcript holding the phone's text.
+        team.pending_turn = None;
+        let next = wake_lead(&store, &mut team, "Review.".into(), internal_turns::CoordinationKind::WorkerReview, &mut |_| {}).unwrap().unwrap();
+        assert!(!next.queue_changed);
+        assert_eq!(origin(&next.launch), Origin::Unattended, "the next empty-queue wake");
+        // A new objective from this Mac clears the taint, through `architect_start_from`'s reset.
+        crate::turn_origin::keep_workers_unattended(&lead, team.workers.iter().map(|w| w.session_id.as_str()));
+        set_team(&lead, Origin::Attended);
+        team.pending_turn = None;
+        let fresh = wake_lead(&store, &mut team, "Review.".into(), internal_turns::CoordinationKind::WorkerReview, &mut |_| {}).unwrap().unwrap();
+        assert_eq!(origin(&fresh.launch), Origin::Attended, "attended again after a new objective");
+        assert_eq!(crate::turn_origin::queued_launch_origin(&lead, "worker-after-objective", Origin::Attended), Origin::Attended);
+        crate::turn_origin::forget_session(&lead);
+    }
+
+    #[test]
+    fn an_attended_fold_launches_with_the_teams_origin() {
+        COMPUTER_USE.with(|on| on.set(Some(true)));
+        let (store, mut team) = team();
+        let lead = team.session_id.clone();
+        set_team(&lead, Origin::Attended);
+        message_queue::insert(&store, &lead, "typed here", &serde_json::json!([]), Origin::Attended).unwrap();
+        let scheduled = wake_lead(&store, &mut team, "Review.".into(), internal_turns::CoordinationKind::Continue, &mut |_| {}).unwrap().unwrap();
+        assert_eq!(scheduled.launch.queued, Origin::Attended);
+        assert!(!team.pending_turn.as_ref().unwrap().unattended);
+        assert_eq!(crate::turn_origin::queued_launch_origin(&lead, &lead, scheduled.launch.queued), Origin::Attended);
+        crate::turn_origin::forget_session(&lead);
+    }
+
+    #[test]
+    fn an_unattended_lead_wake_folds_every_ready_entry() {
+        let (prompt, left) = wake(Origin::Unattended);
+        assert!(["typed here first", "from a phone", "typed here later"].iter().all(|text| prompt.contains(text)));
+        assert!(left.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod scheduler_selection_tests {
+    use super::*;
+
+    fn fixture() -> Store {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let db = &store.db;
+        db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        for (sid, content) in [
+            ("running", r#"{"status":"running","updatedAt":4}"#),
+            ("waiting", r#"{"status":"waiting","updatedAt":2}"#),
+            ("design", r#"{"status":"paused","config":{"designMode":{}},"updatedAt":2}"#),
+            ("paused", r#"{"status":"paused","config":{"designMode":null}}"#),
+            ("busy", r#"{"status":"completed","updatedAt":1}"#),
+            ("idle", r#"{"status":"completed","updatedAt":0}"#),
+            ("bad", r#"{"status":"running""#),
+            ("json5", "{status:'running',updatedAt:3}"),
+        ] {
+            db.execute("INSERT INTO architect_teams(session_id,content) VALUES(?1,?2)", [sid, content]).unwrap();
+        }
+        db.execute_batch(r#"INSERT INTO architect_teams(session_id,content) VALUES('blob',CAST('{"status":"running"}' AS BLOB))"#).unwrap();
+        for (parent, status) in [
+            ("busy", "running"), ("busy", "waiting"), ("idle", "idle"),
+            ("running", "waiting"), ("bad", "running"), ("blob", "running"),
+        ] {
+            let sid = format!("{parent}-{status}");
+            db.execute("INSERT INTO sessions(id,project_id,title,provider,model,mode,status,created_at,updated_at)
+                        VALUES(?1,'project',?1,'codex','default','full',?2,0,0)", params![sid, status]).unwrap();
+            db.execute("INSERT INTO architect_workers(parent_session_id,worker_id,session_id) VALUES(?1,?2,?2)",
+                       params![parent, sid]).unwrap();
+        }
+        store
+    }
+
+    fn check_candidates(store: &Store) {
+        let expected = ["busy", "design", "waiting", "json5", "running"];
+        let mut ids = SchedulerRead::SessionIds.read(store).unwrap();
+        ids.sort();
+        assert_eq!(ids, ["busy", "design", "json5", "running", "waiting"]);
+        let contents = expected.map(|id| {
+            store.db.query_row("SELECT content FROM architect_teams WHERE session_id=?1", [id], |r| r.get::<_, String>(0)).unwrap()
+        });
+        assert_eq!(bench_scheduler_candidates_prod(store).unwrap(), contents);
+    }
+
+    #[test]
+    fn scheduler_skips_large_historical_json_and_falls_back_when_tracker_disappears() {
+        let store = fixture();
+        let history = json!({"status":"completed", "objective":"x".repeat(256 << 10)}).to_string();
+        store.db.execute("INSERT INTO architect_teams(session_id,content) VALUES('history',?1)", [&history]).unwrap();
+        // Worker reservations must survive even if the parent's metadata row is gone.
+        store.db.execute("DELETE FROM architect_team_meta WHERE session_id='busy'", []).unwrap();
+        let probe = json_probe::JsonParseProbe::install(&store.db, 128 << 10);
+        check_candidates(&store);
+        assert_eq!(probe.take(), 0, "neither scheduler read should parse the historical team");
+        assert!(store.team_meta_usable());
+
+        store.db.execute_batch("DROP TABLE architect_team_meta").unwrap();
+        check_candidates(&store);
+        assert!(!store.team_meta_usable());
+        assert!(probe.take() > 0, "control: the fallback examines historical snapshots");
+    }
+
+    #[test]
+    fn scheduler_reads_use_both_status_indexes_and_snapshot_key_lookups() {
+        let store = fixture();
+        for plan in scheduler_plans(&store) {
+            assert!(plan.contains("architect_team_meta_status"), "{plan}");
+            assert!(plan.contains("sessions_active_status"), "{plan}");
+            assert!(plan.contains("SEARCH architect_teams") && !plan.contains("SCAN architect_teams"), "{plan}");
+        }
+    }
+
+    #[test]
+    fn optimized_scheduler_keeps_keyed_snapshot_reads() {
+        let store = fixture();
+        // With only nine teams most are active and SQLite favors a scan.
+        // Reproduce the 320-team workload with a small active subset.
+        store.db.execute_batch(r#"
+            WITH RECURSIVE history(n) AS (
+                VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n < 311
+            )
+            INSERT INTO architect_teams(session_id,content)
+            SELECT 'history-' || n, '{"status":"completed"}' FROM history;
+        "#).unwrap();
+        store.db.execute_batch("PRAGMA analysis_limit=400; PRAGMA optimize;").unwrap();
+        for plan in scheduler_plans(&store) {
+            assert!(plan.contains("SEARCH architect_teams") && !plan.contains("SCAN architect_teams"), "{plan}");
+        }
+    }
+
+    fn scheduler_plans(store: &Store) -> [String; 2] {
+        [SchedulerRead::SessionIds, SchedulerRead::Snapshots].map(|read| {
+            let sql = format!("EXPLAIN QUERY PLAN {}", read.sql(SCHEDULER_CANDIDATES));
+            let mut query = store.db.prepare(&sql).unwrap();
+            let rows = query.query_map([], |row| row.get::<_, String>(3)).unwrap();
+            rows.collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n")
+        })
+    }
+}
 #[cfg(test)]
 mod is_active_tests {
     use super::*;

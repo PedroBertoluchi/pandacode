@@ -92,7 +92,7 @@ pub(crate) fn start(app: tauri::AppHandle) {
                 if done.contains(&id) {
                     continue;
                 }
-                let result = crate::send_prompt(app.clone(), state.clone(), id.clone(), PROMPT.into(), None).await;
+                let result = crate::send_prompt(app.clone(), state.clone(), id.clone(), PROMPT.into(), None, crate::turn_origin::Origin::Unattended).await;
                 failed |= outcome(&app, round, &id, "task", result, &mut done);
             }
             for id in teams {

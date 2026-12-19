@@ -1,5 +1,6 @@
 /** Sidebar sort and view preferences, and the comparators every sidebar list uses. Pure: no DOM. */
 import type { Project, Session, TaskStage } from './types';
+import { projectTitle } from './project-title.ts';
 
 export type TaskSort = 'manual' | 'recent' | 'created';
 export type ProjectSort = 'recent' | 'added' | 'name' | 'manual';
@@ -72,15 +73,16 @@ export function compareCompleted(a: Session, b: Session): number {
   return newest(done(a), done(b)) || settle(a, b);
 }
 
+const compareProjectName = (a: Project, b: Project) => projectTitle(a).localeCompare(projectTitle(b), undefined, { sensitivity: 'base', numeric: true }) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
 /** Orders folders. `latest` holds each project's newest activity across all its tasks; `manual`
  * is the dragged order, where projects not in it yet (new ones) lead, most recent first. */
 export function projectComparator(sort: ProjectSort, projects: readonly Project[], latest: ReadonlyMap<string, number>, manual: readonly string[] = []): (a: Project, b: Project) => number {
   const added = new Map(projects.map((project, index) => [project.id, index]));
-  const byName = (a: Project, b: Project) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  const recent = (a: Project, b: Project) => (latest.get(b.id) ?? 0) - (latest.get(a.id) ?? 0) || byName(a, b);
-  if (sort === 'name') return byName;
+  const recent = (a: Project, b: Project) => (latest.get(b.id) ?? 0) - (latest.get(a.id) ?? 0) || compareProjectName(a, b);
+  if (sort === 'name') return compareProjectName;
   // The native list comes sorted by name, so Added reads each project's addedOrder (its rowid).
-  if (sort === 'added') return (a, b) => (a.addedOrder ?? added.get(a.id) ?? 0) - (b.addedOrder ?? added.get(b.id) ?? 0) || byName(a, b);
+  if (sort === 'added') return (a, b) => (a.addedOrder ?? added.get(a.id) ?? 0) - (b.addedOrder ?? added.get(b.id) ?? 0) || compareProjectName(a, b);
   if (sort === 'manual') {
     const rank = new Map(manual.map((id, index) => [id, index]));
     return (a, b) => (rank.get(a.id) ?? -1) - (rank.get(b.id) ?? -1) || recent(a, b);
@@ -108,26 +110,20 @@ export interface ProjectSectionsInput {
   listed: readonly Session[];
   running(task: Session): boolean;
   stage(task: Session): TaskStage;
-  sort?: ProjectSort;
-  manual?: readonly string[];
 }
 
-/** One section per project that lists a task: projects with work running first, then the most
- * unsettled tasks, then the project sort. Tasks keep the order they came in. */
-export function projectSections({ projects, tasks, listed, running, stage, sort = 'recent', manual = [] }: ProjectSectionsInput): ProjectSection[] {
-  const latest = new Map<string, number>(), counts = new Map<string, { running: number; active: number; finished: number }>();
+export function projectSections({ projects, tasks, listed, running, stage }: ProjectSectionsInput): ProjectSection[] {
+  const counts = new Map<string, { running: number; active: number; finished: number }>();
   for (const task of tasks) {
-    latest.set(task.projectId, Math.max(latest.get(task.projectId) ?? 0, activityAt(task)));
     const count = counts.get(task.projectId) ?? { running: 0, active: 0, finished: 0 };
     if (running(task)) count.running++;
     if (stage(task) === 'completed') count.finished++; else count.active++;
     counts.set(task.projectId, count);
   }
-  const order = projectComparator(sort, projects, latest, manual);
   return projects
     .map(project => ({ project, running: 0, active: 0, finished: 0, ...counts.get(project.id), tasks: listed.filter(task => task.projectId === project.id) }))
     .filter(section => section.tasks.length)
-    .sort((a, b) => Number(b.running > 0) - Number(a.running > 0) || b.active - a.active || order(a.project, b.project));
+    .sort((a, b) => compareProjectName(a.project, b.project));
 }
 
 /** Lower-case text a sidebar filter matches: title, branch, linked PR or issue, project. */

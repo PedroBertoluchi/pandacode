@@ -20,6 +20,7 @@ use tauri::{
 
 const ID: &str = "pandacode";
 const LABEL: &str = "tray";
+const STOP_COMPUTER: &str = "stop-computer-use";
 const WIDTH: f64 = 340.0;
 const MAX_HEIGHT: f64 = 560.0;
 const GAP: f64 = 6.0;
@@ -38,15 +39,30 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The icon's right-click menu; "Stop computer actions" is listed only while computer use is
+/// on (the menu bar counterpart of the stop hotkey: it stops what agents are doing now, and
+/// computer use stays on).
+fn menu(app: &AppHandle, computer_use: bool) -> tauri::Result<Menu<tauri::Wry>> {
+    let show = MenuItem::with_id(app, "show", "Open PandaCode", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit PandaCode", true, None::<&str>)?;
+    if computer_use {
+        let stop = MenuItem::with_id(app, STOP_COMPUTER, "Stop computer actions", true, None::<&str>)?;
+        return Menu::with_items(app, &[&stop, &show, &quit]);
+    }
+    Menu::with_items(app, &[&show, &quit])
+}
+
+/// Shows or hides "Stop computer actions" after the setting changes.
+pub(crate) fn sync_computer(app: &AppHandle) {
+    let Some(tray) = app.tray_by_id(ID) else { return };
+    if let Err(error) = menu(app, crate::computer::settings().enabled).and_then(|menu| tray.set_menu(Some(menu))) {
+        eprintln!("Menu bar item menu: {error}");
+    }
+}
+
 /// Registers the tray icon before the main window's close handler is installed.
 pub(crate) fn setup(app: &AppHandle) -> tauri::Result<()> {
-    let menu = Menu::with_items(
-        app,
-        &[
-            &MenuItem::with_id(app, "show", "Open PandaCode", true, None::<&str>)?,
-            &MenuItem::with_id(app, "quit", "Quit PandaCode", true, None::<&str>)?,
-        ],
-    )?;
+    let menu = menu(app, crate::computer::settings().enabled)?;
     TrayIconBuilder::with_id(ID)
         .icon(Image::from_bytes(include_bytes!("../icons/tray-template@2x.png"))?)
         .icon_as_template(true)
@@ -101,6 +117,9 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
     match event.id.as_ref() {
         "show" => show(app),
         "quit" => app.exit(0),
+        STOP_COMPUTER => {
+            crate::computer::user_stop(app);
+        }
         _ => {}
     }
 }
@@ -153,21 +172,30 @@ pub(crate) fn hide_on_close(window: &WebviewWindow) {
     window.on_window_event(move |event| {
         let tauri::WindowEvent::CloseRequested { api, .. } = event else { return };
         api.prevent_close();
-        if main_close_quits(main.app_handle()) {
-            main.app_handle().exit(0);
-        } else if cfg!(target_os = "macos") && main.is_fullscreen().unwrap_or(false) {
+        close_main(main.app_handle());
+    });
+}
+
+/// What both the red close button and the app menu's Hide PandaCode (Cmd+W) do to the main
+/// window: one decision tree, so the menu shortcut cannot take a path the close button would
+/// not on a newer macOS (#663). With no main window there is nothing to hide; the menu bar's
+/// Open PandaCode rebuilds one.
+pub(crate) fn close_main(app: &AppHandle) {
+    if main_close_quits(app) {
+        app.exit(0);
+    } else if let Some(window) = app.get_webview_window("main") {
+        if cfg!(target_os = "macos") && window.is_fullscreen().unwrap_or(false) {
             // Hiding a window in native fullscreen leaves its black Space behind.
             // ponytail: a fixed wait for the exit animation; a reopen inside it is hidden again.
-            let _ = main.set_fullscreen(false);
-            let main = main.clone();
+            let _ = window.set_fullscreen(false);
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(FULLSCREEN_EXIT).await;
-                let _ = main.hide();
+                let _ = window.hide();
             });
         } else {
-            let _ = main.hide();
+            let _ = window.hide();
         }
-    });
+    }
 }
 
 fn hide(app: &AppHandle) {

@@ -210,8 +210,21 @@ pub fn command(root: &Path) -> Result<CommandBuilder, String> {
         ]);
         command.arg(crate::providers::external_path(&path));
     }
+    let mut command = isolated(command)?;
     command.env("PATH", crate::providers::executable_path()?);
     Ok(command)
+}
+
+/// The script through the agent isolation trampoline while it is on (`disclaim`): an agent
+/// can write the script and run it, so it must not inherit PandaCode's grants either.
+fn isolated(command: CommandBuilder) -> Result<CommandBuilder, String> {
+    let mut argv = command.get_argv().clone();
+    let program = argv.remove(0);
+    let (program, args) = crate::disclaim::wrap(program, argv)
+        .map_err(|cause| format!("{}, but PandaCode couldn't start the run script isolated: {cause}.", crate::disclaim::reason()))?;
+    let mut wrapped = CommandBuilder::new(program);
+    wrapped.args(args);
+    Ok(wrapped)
 }
 
 // The existing terminal launcher synchronously obtains its command from run_script::command.
@@ -765,6 +778,44 @@ mod tests {
             Path::new(&cmd.get_argv()[0]),
             Path::new("C:/Program Files/Git/bin/bash.exe")
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn run_script_goes_through_the_trampoline_when_isolated() {
+        let f = Fixture::new();
+        f.script("echo hi\n");
+        crate::disclaim::set_isolated(true);
+        let isolated = command(&f.0);
+        crate::disclaim::set_isolated(false);
+        let isolated = isolated.unwrap();
+        assert_eq!(
+            isolated.get_argv(),
+            &[
+                std::env::current_exe().unwrap().into_os_string(),
+                OsString::from(crate::disclaim::FLAG),
+                OsString::from("/bin/sh"),
+                OsString::from("./pandacode-run.sh")
+            ]
+        );
+        assert!(isolated.get_env("PATH").is_some(), "PATH survives the wrap");
+        let plain = command(&f.0).unwrap();
+        assert_eq!(plain.get_argv()[0], OsString::from("/bin/sh"), "not opted in: unchanged");
+    }
+
+    /// While computer use is on, a web tab's or Connect's run script starts isolated whatever
+    /// Isolate agents says; the window's own does not.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unattended_run_script_is_isolated_while_computer_use_is_on() {
+        let f = Fixture::new();
+        f.script("echo hi\n");
+        crate::disclaim::set_computer_use(Some(true));
+        let unattended = crate::disclaim::launching_as(true, || command(&f.0));
+        let attended = crate::disclaim::launching_as(false, || command(&f.0));
+        crate::disclaim::set_computer_use(None);
+        assert_eq!(unattended.unwrap().get_argv()[1], OsString::from(crate::disclaim::FLAG));
+        assert_eq!(attended.unwrap().get_argv()[0], OsString::from("/bin/sh"));
     }
 
     #[cfg(unix)]

@@ -21,6 +21,7 @@ import { mountResourceUsage, resourceUsageHtml } from './resource-usage-settings
 import { mountModelRouting } from './model-routing';
 import { mountAgentTeams, type AgentTeamsOptions } from './agent-teams';
 import { mountCloudSettings, type CloudSettingsHost } from './cloud-settings';
+import { mountComputerSettings } from './computer-settings';
 import { mountBambooedSettings } from './bambooed-settings';
 import { mountSkillsLibrary, type SkillsLibraryHost } from './skills-library';
 import { call, subscribe, webMode, nativeDesktop } from './bridge';
@@ -279,6 +280,7 @@ function sectionHtml(id: SettingsPage, options: SettingsOptions): string {
     case 'schedules': return '<div id="schedules-settings"></div>';
     case 'skills': return '<div id="skill-manager"></div>';
     case 'rules': return '<div id="skills-library"></div>';
+    case 'computer': return '<div id="computer-settings"></div>';
     case 'cloud': return '<div id="cloud-settings"></div>';
     case 'remote': return '<div id="remote-settings"></div><h3 class="settings-heading">Web access</h3><div id="web-server-settings"></div><p class="web-server-notice" role="status" aria-live="polite"></p><p class="web-server-notice web-server-notice-error" role="alert"></p>';
     case 'github': return '<div id="github-settings"></div>';
@@ -603,6 +605,9 @@ export function mountSettings(host: HTMLElement, options: SettingsOptions): Sett
     }
     if (id === 'skills' && options.skills) cleanups.push(mountSkillManager(panel.querySelector<HTMLElement>('#skill-manager')!, options.skills));
     if (id === 'rules' && options.skills) cleanups.push(mountSkillsLibrary(panel.querySelector<HTMLElement>('#skills-library')!, options.skills));
+    // Computer use drives the PandaCode Mac's own apps: a browser tab or another OS gets a note instead of failing computer_* calls.
+    if (id === 'computer' && (webMode || !isMac)) panel.querySelector<HTMLElement>('#computer-settings')!.innerHTML = `<div class="settings-group"><div class="setting-row"><div><strong>Computer use</strong><small>${webMode ? 'Computer use controls apps on the PandaCode machine and is only available in the desktop app.' : 'Computer use is only available on macOS.'}</small></div></div></div>`;
+    else if (id === 'computer') cleanups.push(mountComputerSettings(panel.querySelector<HTMLElement>('#computer-settings')!));
     if (id === 'providers') cleanups.push(mountBambooedSettings(panel.querySelector<HTMLElement>('#bambooed-settings')!));
     if (id === 'cloud' && options.cloud) cleanups.push(mountCloudSettings(panel.querySelector<HTMLElement>('#cloud-settings')!, options.cloud));
     if (id === 'about') {

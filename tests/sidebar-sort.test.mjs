@@ -60,17 +60,28 @@ test('project sections count running, active and finished, and list only unsettl
   assert.deepEqual(sections.map(s => [s.project.id, s.running, s.active, s.finished, ids(s.tasks)]), [['a', 1, 2, 1, ['a1', 'a2']]]);
 });
 
-test('project sections: running first, then the most active, then the project sort; tasks keep their order', () => {
-  const projects = [{ id: 'z', name: 'Zeta', path: '/z' }, { id: 'a', name: 'Alpha', path: '/a' }, { id: 'm', name: 'Mid', path: '/m' }, { id: 'q', name: 'Quiet', path: '/q' }];
-  const spec = { z: [3, false], a: [1, true], m: [3, false], q: [2, false] };
-  const tasks = Object.entries(spec).flatMap(([project, [count, busy]]) => Array.from({ length: count }, (_, i) => task(`${project}${i}`, { projectId: project, taskStage: 'review', lastPromptAt: project === 'm' ? 50 : 10 })).map((t, i) => ({ ...t, busy: busy && i === 0 })));
-  const listed = [...tasks].reverse();
-  const run = sort => projectSections({ projects, tasks, listed, running: t => t.busy, stage: t => t.taskStage, sort }).map(s => s.project.id);
-  assert.deepEqual(run('recent'), ['a', 'm', 'z', 'q']);
-  assert.deepEqual(run('name'), ['a', 'm', 'z', 'q']);
-  assert.deepEqual(run('added'), ['a', 'z', 'm', 'q']);
-  const sections = projectSections({ projects, tasks, listed, running: t => t.busy, stage: t => t.taskStage });
-  assert.deepEqual(ids(sections.find(s => s.project.id === 'z').tasks), ['z2', 'z1', 'z0']);
+test('project sections stay alphabetical when chats settle, start or disappear', () => {
+  const projects = [{ id: 'z', name: 'Zeta', path: '/z' }, { id: 'a', name: 'Zulu', displayName: 'Alpha', path: '/a' }, { id: 'm', name: 'Mid', path: '/m' }];
+  const tasks = [
+    task('z1', { projectId: 'z', busy: true, lastPromptAt: 100 }),
+    task('z2', { projectId: 'z' }),
+    task('a1', { projectId: 'a' }),
+    task('m1', { projectId: 'm' }),
+    task('m2', { projectId: 'm' }),
+  ];
+  const sections = () => projectSections({
+    projects, tasks, listed: [...tasks].reverse().filter(t => t.taskStage !== 'completed'),
+    running: t => !!t.busy, stage: t => t.taskStage,
+  }).map(s => [s.project.id, ids(s.tasks)]);
+  assert.deepEqual(sections(), [['a', ['a1']], ['m', ['m2', 'm1']], ['z', ['z2', 'z1']]]);
+  tasks[0].busy = false;
+  tasks[0].taskStage = 'completed';
+  tasks[2].busy = true;
+  tasks.pop();
+  assert.deepEqual(sections(), [['a', ['a1']], ['m', ['m1']], ['z', ['z2']]]);
+  tasks.shift();
+  tasks.shift();
+  assert.deepEqual(sections(), [['a', ['a1']], ['m', ['m1']]]);
 });
 
 test('project sections drop projects with nothing to list and never list another project\'s task', () => {

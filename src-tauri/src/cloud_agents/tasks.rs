@@ -366,21 +366,41 @@ fn pull(app: &tauri::AppHandle, sid: &str) -> Result<()> {
     result.map(drop)
 }
 
-/// Stop: kills the remote run's process group (best effort, in the background).
-pub(crate) fn stop_run(app: &tauri::AppHandle, sid: &str) {
-    let Ok(Some(state)) = with_store(app, |store| super::load(store, sid)) else { return };
-    let (Some(native), Some(run_id)) = (state.native().map(str::to_owned), state.run_id.clone()) else { return };
+pub(crate) const SANDBOX_CLI_REFUSED: &str = "Computer use is on, so a browser tab can't reach this task's cloud machine: its command line tool would start with PandaCode's permissions. Stop or delete it on the Mac.";
+
+/// Whether this call is unattended (a web tab, Connect) while computer use is on. The sandbox
+/// CLIs (`cloud::docker`, `cloud::ssh` and the other providers) start without the disclaim
+/// trampoline, so such a call must not start them at all.
+pub(crate) fn sandbox_cli_refused() -> bool {
+    crate::disclaim::forced(crate::disclaim::scoped_unattended())
+}
+
+/// Stop: kills the remote run's process group (best effort, in the background). Refused for an
+/// unattended caller while computer use is on ([`sandbox_cli_refused`]); the caller still stops
+/// the local run.
+pub(crate) fn stop_run(app: &tauri::AppHandle, sid: &str) -> crate::Result<()> {
+    let Ok(Some(state)) = with_store(app, |store| super::load(store, sid)) else { return Ok(()) };
+    let (Some(native), Some(run_id)) = (state.native().map(str::to_owned), state.run_id.clone()) else { return Ok(()) };
+    if sandbox_cli_refused() {
+        return Err(SANDBOX_CLI_REFUSED.into());
+    }
     std::thread::spawn(move || {
         if let Err(error) = sandbox::connected_for(&state.provider, state.api_url.as_deref(), state.boat_account.as_deref()).and_then(|sandbox| bridge::kill(&*sandbox, &native, &run_id)) {
             eprintln!("Cloud agents: could not stop a cloud run: {error}");
         }
     });
+    Ok(())
 }
 
 /// A deleted task's machine goes too (best effort, in the background).
 pub(crate) fn forget_machine(state: Option<State>) {
     let Some(state) = state else { return };
     let Some(native) = state.native().map(str::to_owned) else { return };
+    if sandbox_cli_refused() {
+        // `delete_session` refuses a tab's delete of a cloud task first; never start the CLI here.
+        eprintln!("Cloud agents: a task's machine was left running: {SANDBOX_CLI_REFUSED}");
+        return;
+    }
     std::thread::spawn(move || {
         match sandbox::connected_for(&state.provider, state.api_url.as_deref(), state.boat_account.as_deref()).and_then(|sandbox| sandbox.power(&native, "delete")) {
             Ok(()) => colab_released(super::app(), &state.provider, &native),
@@ -389,9 +409,18 @@ pub(crate) fn forget_machine(state: Option<State>) {
     });
 }
 
+/// `git -C root args` in the user's checkout, through the disclaim trampoline (failing
+/// closed) while Isolate agents is on: `add -A` runs the checkout's filters and fsmonitor.
+fn git_command(root: &Path, args: &[&str]) -> Result<Command> {
+    let argv = ["-C".into(), root.as_os_str().to_owned()]
+        .into_iter()
+        .chain(args.iter().map(Into::into))
+        .collect();
+    workspace::isolated_command("git".into(), argv, "Git")
+}
+
 fn git(root: &Path, index: Option<&Path>, args: &[&str]) -> Result<String> {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(root).args(args);
+    let mut command = git_command(root, args)?;
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
@@ -612,6 +641,26 @@ pub(crate) async fn cloud_agent_action(app: tauri::AppHandle, session_id: String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The snapshot's `add -A` runs the checkout's filters: it goes through the trampoline
+    /// while Isolate agents is on and runs plain Git, arguments unchanged, while it is off.
+    #[test]
+    fn non_commit_git_calls_are_isolated_only_while_active() {
+        let root = Path::new("/tmp/checkout");
+        let args = |command: &Command| command.get_args().map(ToOwned::to_owned).collect::<Vec<_>>();
+        crate::disclaim::set_isolated(false);
+        let plain = git_command(root, &["add", "-A"]).unwrap();
+        assert_eq!(plain.get_program(), "git");
+        assert_eq!(args(&plain), ["-C", "/tmp/checkout", "add", "-A"]);
+        crate::disclaim::set_isolated(true);
+        let isolated = git_command(root, &["add", "-A"]);
+        crate::disclaim::set_isolated(false);
+        let isolated = isolated.unwrap();
+        if cfg!(target_os = "macos") {
+            assert_eq!(isolated.get_program(), std::env::current_exe().unwrap().as_os_str());
+            assert_eq!(args(&isolated), [crate::disclaim::FLAG, "git", "-C", "/tmp/checkout", "add", "-A"]);
+        }
+    }
 
     fn repo() -> PathBuf {
         let root = std::env::temp_dir().join(format!("pandacode-cloud-repo-{}", uuid::Uuid::new_v4()));

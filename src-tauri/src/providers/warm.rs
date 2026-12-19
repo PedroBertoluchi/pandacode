@@ -282,6 +282,8 @@ fn key_with_disabled(
     stdio: &[mcp_host::Stdio],
     executable: Option<(&Path, Option<cli_versions::BinaryStamp>)>,
 ) -> String {
+    // The `--settings` value the launch carries: the opt-in changes it, so the next turn starts cold.
+    let settings = super::claude_settings(config, crate::provider_settings::claude_code_mode());
     json!({
         "namedConnection": connection,
         "provider": config.provider, "model": config.model, "effort": config.reasoning_effort,
@@ -290,6 +292,7 @@ fn key_with_disabled(
         // Claude's fast mode rides `--settings` on the command line.
         "serviceTier": config.codex_settings.as_ref().map(|settings| settings["serviceTier"].clone()),
         "disabledSkills": disabled,
+        "launchSettings": settings,
         // The login a process starts with (API key or subscription) is fixed at spawn.
         "connection": format!("{:?}", crate::provider_settings::claude_connection_mode()),
         // A saved environment variable change starts the next turn cold.
@@ -304,6 +307,9 @@ fn key_with_disabled(
         // An edited CLAUDE.md, settings or MCP file must never adopt a spare that already read it.
         "projectConfig": project_config_stamps(&config.cwd),
         "stdioMcp": stdio.iter().map(|server| json!([server.name, server.command, server.args])).collect::<Vec<_>>(),
+        // Isolation is fixed at spawn: a spare started before Isolate agents was turned on
+        // must never be adopted unisolated.
+        "isolated": crate::disclaim::active(),
     })
     .to_string()
 }
@@ -633,7 +639,10 @@ async fn start(mut config: RunConfig, tools: Vec<Value>, approval_tools: HashSet
     };
     // The same `--mcp-config` a cold launch builds, Colab's MCP included.
     if let Some(servers) = mcp_host::claude_mcp_config(server.as_ref().map(mcp_host::Server::claude_config), &stdio) {
-        command.args(["--mcp-config", &servers.to_string()]);
+        match &server {
+            Some(server) => command.arg("--mcp-config").arg(server.claude_config_path(&servers)?),
+            None => command.args(["--mcp-config", &servers.to_string()]),
+        };
     }
     command
         .current_dir(&config.cwd)
@@ -759,6 +768,9 @@ pub(crate) async fn test_archive_discards_warm_spare(session_id: &str, archive: 
 #[cfg(test)]
 #[path = "warm_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "warm_tests_more.rs"]
+mod tests_more;
 #[cfg(test)]
 #[path = "warm_budget_tests.rs"]
 mod budget_tests;

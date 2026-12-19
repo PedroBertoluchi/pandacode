@@ -28,5 +28,5 @@ fn real_data() {
     let recent: String = store.db.query_row("SELECT id FROM sessions ORDER BY updated_at DESC LIMIT 1", [], |r| r.get(0)).unwrap();
     time("message_page_recent", 7, || store.message_page(&recent, None).unwrap().messages.len());
     time("prompt_activity_year", 3, || store.prompt_activity(crate::storage::now() - 366 * 86_400_000).unwrap().len());
-    time("usage_cache_load", 3, || crate::usage_ledger::bench_load(&Path::new(&dir).join("usage-ledger-cache.json")));
+    time("usage_cache_load", 3, || crate::usage_ledger::bench_load(&Path::new(&dir).join("usage-ledger-cache.sqlite3")));
 }

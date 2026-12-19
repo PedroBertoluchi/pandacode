@@ -3,7 +3,8 @@
 //! and pushes the agent events of the tasks they mirror. Remote prompts run under the
 //! same approval policy as local ones.
 use super::{images, remote, socket, start, Subscriber};
-use crate::{message_queue, providers::AgentEvent, AppState, Result};
+use crate::turn_origin::{allow_unattended_answer, declines_input, refuse_computer_approval};
+use crate::{message_queue, providers::AgentEvent, turn_origin::Origin, AppState, Result};
 use rusqlite::OptionalExtension;
 use base64::Engine;
 use serde_json::{json, Value};
@@ -738,14 +739,14 @@ async fn allow_remote_approval(state: &AppState, session_id: &str, request_id: &
         return Err("Local Models approvals require full review on the desktop app.".into());
     }
     allow_remote_team_for(state, session_id, full_access).await?;
+    {
+        let agents = crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?;
+        match agents.get(session_id) {
+            Some(agent) => refuse_computer_approval(agent.pending_requests.lock().map_err(|e| e.to_string())?.get(request_id), session_id)?,
+            None => refuse_computer_approval(None, session_id)?,
+        }
+    }
     allow_remote_lasting(state, session_id, request_id, full_access)
-}
-
-/// Whether an `input.respond` response only cancels or declines the question
-/// (`{action: "cancel" | "decline"}`, or a questions form sent back with no answers).
-fn declines_input(response: &Value) -> bool {
-    matches!(response["action"].as_str(), Some("cancel" | "decline"))
-        || (response.get("action").is_none() && response["answers"].as_object().is_some_and(|answers| answers.is_empty()))
 }
 
 async fn allow_named_team_mode(app: &tauri::AppHandle, params: &Value) -> Result<()> {
@@ -768,8 +769,15 @@ async fn allow_named_team_mode(app: &tauri::AppHandle, params: &Value) -> Result
     }).await
 }
 
-/// The response to one request frame, or None when it has no usable id.
+/// The response to one request frame, or None when it has no usable id. The one entry for a
+/// paired device's requests, so the one place they become unattended: everything a request
+/// reaches (`crate::blocking` included) runs inside `disclaim::unattended`, so its Git, Jujutsu,
+/// `gh`, checks and run script start isolated while computer use is on, or not at all.
 pub(crate) async fn handle(app: &tauri::AppHandle, from: &str, message: &Value) -> Option<Value> {
+    crate::disclaim::unattended(handle_unattended(app, from, message)).await
+}
+
+async fn handle_unattended(app: &tauri::AppHandle, from: &str, message: &Value) -> Option<Value> {
     let id = message["id"].as_str().filter(|id| valid_id(id).is_ok())?;
     let method = message["method"].as_str().unwrap_or_default();
     // The Inner lock is released before the grant check (and redeem), which take it themselves.
@@ -1697,10 +1705,10 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
         }
         Call::TasksList { limit } => {
             let handle = app.clone();
-            tauri::async_runtime::spawn_blocking(move || {
+            tauri::async_runtime::spawn_blocking(crate::disclaim::carry(move || {
                 let state = handle.state::<AppState>();
                 tasks_list(&state, limit)
-            })
+            }))
             .await
             .map_err(|e| e.to_string())?
         }
@@ -1829,6 +1837,8 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
                 resume_allowed(crate::architect::load(&store, &id)?.as_ref())
             })
             .await?;
+            // Nobody at this Mac resumed it: every turn of the resumed run is unattended.
+            crate::turn_origin::set_team(&session_id, Origin::Unattended);
             crate::architect::architect_control(app.clone(), state, session_id, "resume".into()).await?;
             Ok(json!({}))
         }
@@ -1840,7 +1850,7 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
                 allow_task_mode(&task.mode, None, full_access)?;
                 // A steered lead can dispatch workers too.
                 allow_remote_team_for(&state, &session_id, full_access).await?;
-                message_queue::steer_task(app.clone(), state, session_id, text).await
+                message_queue::steer_task_from(app.clone(), state, session_id, text, crate::turn_origin::Origin::Unattended).await
             })
             .await
         }
@@ -1879,7 +1889,7 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
             // Approving lets a lead run the tool and dispatch full-access workers. Declining is allowed
             // without the switch: the lead's turn goes on, but the phone adds no text and approves nothing.
             allow_remote_approval(&state, &session_id, &request_id, approve, full_access).await?;
-            crate::respond_approval(app.clone(), state, session_id.clone(), request_id.clone(), approve).await?;
+            crate::unattended_approval(app.clone(), state, session_id.clone(), request_id.clone(), approve).await?;
             answered(app, session_id, "approval_cancelled", request_id);
             Ok(json!({}))
         }
@@ -1890,7 +1900,11 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
             if !declines_input(&response) {
                 allow_remote_team_for(&state, &session_id, full_access).await?;
             }
-            crate::respond_user_input(app.clone(), state, session_id.clone(), request_id.clone(), response).await?;
+            {
+                let _agents = crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?;
+                allow_unattended_answer(&session_id, &response)?;
+            }
+            crate::unattended_answer(app.clone(), state, session_id.clone(), request_id.clone(), response).await?;
             answered(app, session_id, "input_cancelled", request_id);
             Ok(json!({}))
         }
@@ -1936,7 +1950,8 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
             let store = state.store.clone();
             let cache_session_id = session_id.clone();
             let trust = crate::workspace::Trust::phone(full_access);
-            crate::blocking(move || {
+            // `gh pr merge` may run Git in the checkout: isolated while computer use is on.
+            crate::blocking_as(true, move || {
                 // `merge_as` refuses a checkout whose config names a program while the switch is off.
                 let link = crate::github_pull::merge_as(&root, Some(&repo), number, &method, trust)?;
                 store.lock().map_err(|e| e.to_string())?.set_task_link(&session_id, "pull", Some(&link)).map(|_| ())
@@ -1949,7 +1964,8 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
         Call::PullDetect { session_id } => detect_pull(app, &state, &session_id, crate::workspace::Trust::phone(full_access)).await,
         Call::Changes { session_id } => {
             let root = task_root(&state, &session_id).await?;
-            crate::blocking(move || {
+            // A status runs the checkout's filters and fsmonitor: isolated while computer use is on.
+            crate::blocking_as(true, move || {
                 let trust = crate::workspace::Trust::phone(full_access);
                 let status = crate::workspace::git_status(&root, trust)?;
                 let (ahead, behind) = if status.is_repo { ahead_behind(&root, trust)? } else { (0, 0) };
@@ -1961,7 +1977,8 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
             let root = task_root(&state, &session_id).await?;
             // Secret files (files.rs's list) stay hidden below Full, as in `files.read`.
             let full = super::grants::scope_name(app, from) == Some("full");
-            crate::blocking(move || {
+            // A diff runs the checkout's filters and textconv: isolated while computer use is on.
+            crate::blocking_as(true, move || {
                 // Round 22: a project rooted at the home folder (or above) is Full-only.
                 super::methods::files::allow_root(&root, full)?;
                 // Inside `blocking`: `secret_path` canonicalizes (file system).
@@ -1985,21 +2002,21 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
         }
         Call::BotsList => {
             let handle = app.clone();
-            tauri::async_runtime::spawn_blocking(move || {
+            tauri::async_runtime::spawn_blocking(crate::disclaim::carry(move || {
                 let state = handle.state::<AppState>();
                 bots_list(&state)
-            })
+            }))
             .await
             .map_err(|e| e.to_string())?
         }
         Call::BotThread { bot_id } => {
             let store = state.store.clone();
-            let (session_id, created) = tauri::async_runtime::spawn_blocking(move || {
+            let (session_id, created) = tauri::async_runtime::spawn_blocking(crate::disclaim::carry(move || {
                 let store = crate::task_mode_gate::write_then_lock(&store)?;
                 let bot = crate::bots::get(&store, &bot_id)?;
                 crate::local_models::require_desktop_review(&bot.provider, Some(&bot.mode))?;
                 crate::bots::thread_session(&store, &bot, crate::bots::DESKTOP, crate::bots::DESKTOP, &format!("{} · You", bot.name))
-            })
+            }))
             .await
             .map_err(|e| e.to_string())??;
             if created {
@@ -2013,11 +2030,11 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
             let store = state.store.clone();
             once_per_send(key, async move {
                 let id = bot_id.clone();
-                tauri::async_runtime::spawn_blocking(move || {
+                tauri::async_runtime::spawn_blocking(crate::disclaim::carry(move || {
                     let store = store.lock().map_err(|e| e.to_string())?;
                     super::methods::admin::allow_bot_mode(&store, &id, full_access)?;
                     allow_remote_bot_team(&store, &id, crate::bots::DESKTOP, full_access)
-                })
+                }))
                 .await
                     .map_err(|e| e.to_string())??;
                 let session_id = crate::bots::bot_message(app.clone(), bot_id, text, None, None, None).await?;
@@ -2030,9 +2047,9 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
                 crate::bots::gateway::stop_bot(app, &bot_id).await;
             }
             let store = state.store.clone();
-            tauri::async_runtime::spawn_blocking(move || {
+            tauri::async_runtime::spawn_blocking(crate::disclaim::carry(move || {
                 crate::bots::set_paused(&*store.lock().map_err(|e| e.to_string())?, &bot_id, paused).map(|_| ())
-            })
+            }))
             .await
             .map_err(|e| e.to_string())??;
             let _ = app.emit("bots-changed", ());
@@ -2075,7 +2092,7 @@ async fn deliver_prompt(app: &tauri::AppHandle, session_id: String, text: String
         }
     }
     let before = newest_user_message(&state, &session_id)?;
-    if let Err(error) = crate::send_message(app.clone(), state.clone(), session_id.clone(), text, Some(image_ids), None).await {
+    if let Err(error) = crate::send_prompt(app.clone(), state.clone(), session_id.clone(), text, Some(image_ids), crate::turn_origin::Origin::Unattended).await {
         // Saved, then the harness failed to start: a retry must not save the prompt again.
         let saved = newest_user_message(&state, &session_id).is_ok_and(|after| after > before);
         let _ = app.emit("sessions-changed", ());
@@ -2441,7 +2458,7 @@ where
     let mut done = entry.result.subscribe();
     if fresh {
         let entry = entry.clone();
-        tauri::async_runtime::spawn(async move {
+        tauri::async_runtime::spawn(crate::disclaim::carried(async move {
             // A panic (or the task being dropped) below still settles the start.
             let settle = Settle(entry.clone());
             // A cancel is refused once the task is being made, so a made task is never unseen.
@@ -2450,7 +2467,7 @@ where
                 super::diagnostics::record("start.failed", error.chars().take(200).collect::<String>());
             }
             settle.finish(result);
-        });
+        }));
     }
     let result = done.wait_for(Option::is_some).await.ok().and_then(|slot| slot.clone());
     result.unwrap_or_else(|| Err(START_ENDED.into()))
@@ -2875,7 +2892,7 @@ async fn pull_detail_cached(session_id: &str, root: PathBuf, repo: String, numbe
         Ok(value) => return Ok(value),
         Err(started) => started,
     };
-    let mut value = serde_json::to_value(crate::blocking(move || crate::github_pull::detail_as(&root, Some(&repo), number, trust)).await?)
+    let mut value = serde_json::to_value(crate::blocking_as(true, move || crate::github_pull::detail_as(&root, Some(&repo), number, trust)).await?)
         .map_err(|error| error.to_string())?;
     fit_pull_detail(&mut value);
     with_pull_cache(|cache| {
@@ -2897,7 +2914,7 @@ async fn pull_diff_cached(session_id: &str, root: PathBuf, repo: String, number:
         Ok(value) => return Ok(value),
         Err(started) => started,
     };
-    let value = crate::blocking(move || {
+    let value = crate::blocking_as(true, move || {
         let diff = crate::github_pull::diff_as(&root, Some(&repo), number, trust)?;
         let (patch, truncated) = pull_file_patch(&diff.patch, &path, diff.truncated);
         let (patch, truncated) = bounded_diff(patch, truncated);
@@ -2929,7 +2946,8 @@ pub(crate) fn invalidate_pull_cache(session_id: &str) {
 async fn detect_pull(app: &tauri::AppHandle, state: &AppState, session_id: &str, trust: crate::workspace::Trust) -> Result<Value> {
     let store = state.store.clone();
     let session_id_owned = session_id.to_owned();
-    let context = crate::blocking(move || {
+    // Reads the checkout's remotes with Git: isolated while computer use is on, as the lookups below.
+    let context = crate::blocking_as(true, move || {
         let store = store.lock().map_err(|e| e.to_string())?;
         let task = workspace_session_from(&store, &session_id_owned)?;
         let pull = task_reads::pull(&store, &session_id_owned)?;
@@ -2975,7 +2993,7 @@ async fn detect_pull(app: &tauri::AppHandle, state: &AppState, session_id: &str,
         return Ok(value);
     }
     let detect_root = root.clone();
-    let detection = crate::blocking(move || {
+    let detection = crate::blocking_as(true, move || {
         // The branch alone: a full status would run the checkout's filters and enter submodules.
         let branch = crate::workspace::current_branch(&detect_root, trust).unwrap_or_default();
         // Each lookup is pinned to the repository in its link (never `gh repo view`).
@@ -3557,19 +3575,26 @@ fn add_task_stage(item: &mut Value, stage: &str, archived: bool) {
 }
 
 /// Resolves only registered non-bot projects, keeping filesystem icon reads off the async runtime.
+/// A project's chosen icon (stored in the database) wins over the one found in its folder, as on
+/// the desktop.
 fn project_icons(state: &AppState, ids: &[String]) -> Result<Value> {
-    let project_paths = {
+    let (projects, choices) = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let bot_projects: HashSet<String> = crate::bots::project_ids(&store)?.into_iter().collect();
-        store
+        let projects = store
             .projects()?
             .into_iter()
             .filter(|project| !bot_projects.contains(&project.id))
-            .map(|project| (project.id, std::path::PathBuf::from(project.path)))
-            .collect::<HashMap<_, _>>()
+            .map(|project| {
+                let title = project.display_name.unwrap_or(project.name);
+                (project.id, (title, std::path::PathBuf::from(project.path)))
+            })
+            .collect::<HashMap<_, _>>();
+        (projects, store.project_icon_choices()?)
     };
     let entries = ids.iter().filter_map(|id| {
-        project_paths.get(id).map(|path| (id.clone(), crate::project_icon::find(path)))
+        let (title, path) = projects.get(id)?;
+        Some((id.clone(), crate::project_icon::custom::resolve(choices.get(id), title, path)))
     });
     Ok(fit_project_icons(entries))
 }
@@ -5365,7 +5390,7 @@ mod tests {
             let body = &source[source.find(name).unwrap()..];
             let body = &body[..body.find("\n}\n").unwrap()];
             let read = body.find("cache.generation(session_id)").expect(name);
-            assert!(read < body.find("crate::blocking(").unwrap(), "{name}: read before fetching");
+            assert!(read < body.find("crate::blocking").unwrap(), "{name}: read before fetching");
             assert!(body.contains("if cache.may_store(session_id, started)"), "{name}: store only if unchanged");
         }
     }
@@ -5745,6 +5770,86 @@ mod tests {
     }
 
     /// Every remote way to prompt, steer, resume or start a team checks the team gate.
+    /// A team a paired device resumes runs unattended: no turn of it gets host computer tools,
+    /// even if someone at this Mac started it.
+    #[test]
+    fn a_connect_team_resume_is_unattended() {
+        let host = include_str!("host.rs");
+        let arm = &host[host.find("Call::TeamResume { session_id } => {").unwrap()..];
+        let arm = &arm[..arm.find("\n        Call::").unwrap()];
+        let mark = arm.find("crate::turn_origin::set_team(&session_id, Origin::Unattended);").expect("TeamResume marks the team unattended");
+        assert!(mark < arm.find("architect_control(").unwrap(), "before it resumes");
+        let lead = uuid::Uuid::new_v4().to_string();
+        crate::turn_origin::set_team(&lead, Origin::Attended);
+        crate::turn_origin::set_team(&lead, Origin::Unattended);
+        assert_eq!(crate::turn_origin::team_launch_origin(&lead, &lead), Origin::Unattended);
+    }
+
+    /// "Continue now" and resume-at-reset wake a held team the way `team.resume` does: unattended.
+    #[test]
+    fn a_connect_limit_wake_is_unattended() {
+        let composer = include_str!("methods/composer.rs");
+        for (run, change) in [("impl Run for ClearLimit", "clear_limited("), ("impl Run for ResumeAtReset", "set_resume_at_reset(")] {
+            let body = &composer[composer.find(run).unwrap()..];
+            let body = &body[..body.find("\n}\n").unwrap()];
+            let mark = body.find("crate::turn_origin::wake_unattended(&self.session_id);").unwrap_or_else(|| panic!("{run}"));
+            assert!(mark < body.find(change).unwrap(), "{run}: before the wake");
+        }
+        // Council's Accept and setting wake the lead the same way, and the window's command reads it too.
+        let team = include_str!("methods/team.rs");
+        for (run, change) in [("impl Run for CouncilAccept", "architect_council_accept("), ("impl Run for SetCouncil", "architect_set_council(")] {
+            let body = &team[team.find(run).unwrap()..];
+            let body = &body[..body.find("\n}\n").unwrap()];
+            let mark = body.find("crate::turn_origin::wake_unattended(&session_id);").unwrap_or_else(|| panic!("{run}"));
+            let call = body.find(change).unwrap();
+            assert!(mark < call, "{run}: before the wake");
+            assert!(body[call..].starts_with(&format!("{change}ctx.app.clone(), ctx.state(), session_id")) && body[call..body[call..].find(".await").unwrap() + call].ends_with("Some(false))"), "{run}: passes attended: false");
+        }
+        let lead = uuid::Uuid::new_v4().to_string();
+        crate::turn_origin::set_team(&lead, Origin::Attended);
+        crate::turn_origin::resume_team(&lead, None);
+        assert_eq!(crate::turn_origin::team_launch_origin(&lead, &lead), Origin::Attended, "the window's Accept keeps the team's origin");
+        crate::turn_origin::wake_unattended(&lead);
+        assert_eq!(crate::turn_origin::team_launch_origin(&lead, &lead), Origin::Unattended, "a phone's Accept lifts the lead unattended");
+        crate::turn_origin::forget_session(&lead);
+        // A solo task's later follow-up continue takes the last run's origin: the wake leaves it unattended.
+        let task = uuid::Uuid::new_v4().to_string();
+        crate::turn_origin::record_run(&task, Origin::Attended);
+        crate::turn_origin::wake_unattended(&task);
+        assert!(crate::turn_origin::send_origin(&task, None, Some(true), None).is_unattended());
+        crate::turn_origin::forget_session(&task);
+    }
+
+    /// A phone answer with text never reaches a run with computer tools; a decline still does.
+    #[test]
+    fn a_connect_answer_never_reaches_a_computer_run() {
+        let task = uuid::Uuid::new_v4().to_string();
+        let answer = json!({"action": "accept", "content": {"x": 1}});
+        assert!(allow_unattended_answer(&task, &answer).is_ok(), "no computer run");
+        let _run = crate::turn_origin::computer_run(&task, true);
+        assert!(allow_unattended_answer(&task, &answer).unwrap_err().starts_with("Not delivered"));
+        assert!(allow_unattended_answer(&task, &json!({"action": "decline"})).is_ok());
+        assert!(allow_unattended_answer(&task, &json!({"answers": {}})).is_ok());
+        let arm = &include_str!("host.rs")[include_str!("host.rs").find("Call::Answer { session_id, request_id, response } => {").unwrap()..];
+        assert!(arm.find("allow_unattended_answer(&session_id, &response)?").unwrap() < arm.find("crate::unattended_answer(").unwrap());
+    }
+
+    /// A phone may decline a computer tool's approval but never approve it.
+    #[test]
+    fn a_connect_approval_never_approves_a_computer_tool() {
+        let task = uuid::Uuid::new_v4().to_string();
+        let request = |name: &str| AgentEvent { session_id: task.clone(), kind: "approval".into(), text: name.into(), request_id: Some("r1".into()), data: Some(json!({"tool": name})), tool: None };
+        let mut requests = HashMap::from([("r1".to_owned(), request("Bash"))]);
+        assert!(refuse_computer_approval(requests.get("r1"), &task).is_ok());
+        requests.insert("r1".into(), request("mcp__pandacode__pandacode_computer_act"));
+        assert_eq!(refuse_computer_approval(requests.get("r1"), &task).unwrap_err(), crate::turn_origin::APPROVE_ON_THE_MAC);
+        requests.insert("r1".into(), request("Bash"));
+        let _run = crate::turn_origin::computer_run(&task, true);
+        assert_eq!(refuse_computer_approval(requests.get("r1"), &task).unwrap_err(), crate::turn_origin::APPROVE_ON_THE_MAC, "any approval in a computer run");
+        let gate = &include_str!("host.rs")[include_str!("host.rs").find("async fn allow_remote_approval(").unwrap()..];
+        assert!(gate.find("if !approve {").unwrap() < gate.find("refuse_computer_approval(").unwrap(), "declining stays allowed");
+    }
+
     #[test]
     fn every_remote_entry_that_drives_a_team_checks_the_team_gate() {
         fn after<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
@@ -6243,13 +6348,74 @@ diff --git a/README.md b/README.md\n@@ -1 +1 @@\n-x\n+y\n";
     fn secret_path_checks_run_off_the_async_thread() {
         let source = include_str!("host.rs");
         let source = &source[..source.find("\nmod tests {").unwrap()];
-        for arm in ["Call::PullDiff {", "Call::Diff {"] {
-            let body = &source[source.find(arm).unwrap()..];
+        // The `run_one` arms (not `parse`'s), up to the next arm.
+        for arm in ["\n        Call::PullDiff {", "\n        Call::Diff {"] {
+            let body = &source[source.find(arm).unwrap() + 1..];
             let body = &body[..body.find("\n        Call::").unwrap()];
+            assert!(body.contains("secret_path(&") || body.contains("without_secret"), "{arm}: the arm checks secret paths");
             for call in ["secret_path(&", "without_secret_patches(&", "without_secret_pull_patch(&"] {
                 if let Some(at) = body.find(call) {
-                    let blocking = body.find("crate::blocking(move ||").expect(arm);
+                    let blocking = ["crate::blocking(move ||", "crate::blocking_as(true, move ||"].iter().filter_map(|pool| body.find(pool)).min().expect(arm);
                     assert!(blocking < at, "{arm}: {call} before any crate::blocking");
+                }
+            }
+        }
+    }
+
+    /// Every paired device's request enters through `handle`, which runs it whole inside
+    /// `disclaim::unattended`; `run` and `run_one` are reached only from there.
+    #[test]
+    fn every_connect_request_runs_inside_the_unattended_scope() {
+        let source = include_str!("host.rs");
+        let source = &source[..source.find("\nmod tests {").unwrap()];
+        assert!(source.contains("pub(crate) async fn handle(app: &tauri::AppHandle, from: &str, message: &Value) -> Option<Value> {\n    crate::disclaim::unattended(handle_unattended(app, from, message)).await\n}"));
+        assert_eq!(source.matches("handle_unattended(").count(), 2, "defined once, called only by `handle`");
+        let inner = &source[source.find("async fn handle_unattended(").unwrap()..];
+        let inner = &inner[..inner.find("\n}\n").unwrap()];
+        assert_eq!(source.matches(" run(app, from, call, full_access)").count(), inner.matches(" run(app, from, call, full_access)").count(), "`run` only from `handle`");
+        let run = &source[source.find("async fn run(app").unwrap()..];
+        let run = &run[..run.find("\n}\n").unwrap()];
+        assert_eq!(source.matches("run_one(app, from").count(), run.matches("run_one(app, from").count(), "`run_one` only from `run`");
+        let socket = include_str!("socket.rs");
+        assert_eq!(socket.matches("host::handle(").count(), 1, "the socket's one entry");
+    }
+
+    /// A thread or task spawned while a request runs doesn't inherit its scope: on the host side
+    /// of Connect each one carries it (`disclaim::carry`/`carried`) unless listed here as reaching
+    /// no program.
+    #[test]
+    fn connect_spawns_carry_the_unattended_scope() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/remote");
+        let mut files = vec![dir.join("host.rs"), dir.join("start.rs"), dir.join("images.rs")];
+        let mut pending = vec![dir.join("methods")];
+        while let Some(next) = pending.pop() {
+            for entry in std::fs::read_dir(&next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() { pending.push(path) } else if path.extension().is_some_and(|ext| ext == "rs") && !path.to_string_lossy().contains("test") { files.push(path) }
+            }
+        }
+        // Spawns that start no program: timers, a pipe reader, a watchdog, a sign-in's watchers.
+        let exempt = [
+            "spawn(queue_team_settled(", "spawn(flush(", "spawn(sweep_later(", "std::thread::spawn(move || read_progress(",
+            "let watchdog = std::thread::spawn(", "tokio::spawn(async move {\n        loop {", "let task = tokio::spawn(async move {\n        let guard = GroupGuard(pid);",
+        ];
+        let spawns = ["tauri::async_runtime::spawn_blocking(", "tokio::task::spawn_blocking(", "tauri::async_runtime::spawn(", "tokio::spawn(", "std::thread::spawn(", "scope.spawn("];
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let text = &text[..text.find("#[cfg(test)]").unwrap_or(text.len())];
+            for spawn in spawns {
+                for (at, _) in text.match_indices(spawn) {
+                    let rest = &text[at + spawn.len()..];
+                    let (mut from, mut to) = (at.saturating_sub(40), (at + 120).min(text.len()));
+                    while !text.is_char_boundary(from) { from -= 1 }
+                    while !text.is_char_boundary(to) { to += 1 }
+                    let exempted = exempt.iter().any(|line| text[from..to].contains(line));
+                    assert!(
+                        rest.starts_with("crate::disclaim::carry(") || rest.starts_with("crate::disclaim::carried(") || exempted,
+                        "{}: {spawn}{} must carry the request's unattended scope",
+                        file.display(),
+                        &rest[..rest.len().min(60)]
+                    );
                 }
             }
         }

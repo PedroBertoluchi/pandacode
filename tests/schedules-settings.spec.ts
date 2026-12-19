@@ -47,6 +47,29 @@ test('schedules editor creates a weekly schedule with a live preview', async ({ 
   await expect(row(page, 'Weekly review')).toHaveText(/Weekly on Mon, Wed at/);
 });
 
+test('a schedule can pin the agent and model that wake its thread', async ({ page }) => {
+  await open(page);
+  // The seeded Morning summary is pinned to Codex; a schedule without a pin shows no badge.
+  await expect(row(page, 'Morning summary')).toContainText('Codex');
+  await expect(row(page, 'Check the CI run').locator('.schedule-agent')).toHaveCount(0);
+  await panel(page).getByRole('button', { name: 'New schedule', exact: true }).click();
+  await editor(page).getByRole('textbox', { name: 'Message', exact: true }).fill('Continue on the other harness.');
+  const leader = editor(page).getByRole('combobox', { name: 'Leader agent', exact: true });
+  const model = editor(page).getByRole('combobox', { name: 'Agent model', exact: true });
+  await expect(leader.locator('option').first()).toHaveText(/Thread.s current agent/);
+  await expect(model).toBeHidden();
+  await leader.selectOption('claude');
+  await expect(model).toBeVisible();
+  await expect(model.locator('option')).toHaveCount(3);
+  await expect(editor(page).locator('.schedules-preview')).toContainText('on Claude Code');
+  await model.selectOption('opus');
+  await editor(page).getByRole('button', { name: 'Save schedule', exact: true }).click();
+  await expect(editor(page)).toBeHidden();
+  const saved = row(page, 'Continue on the other harness.');
+  await expect(saved.locator('.schedule-agent')).toHaveText(/Claude Code/);
+  await expect(saved).toContainText('Weekdays at');
+});
+
 test('schedules editor shows the interval hint, refuses two minutes and an empty message, and Escape closes it', async ({ page }) => {
   await open(page);
   await panel(page).getByRole('button', { name: 'New schedule', exact: true }).click();
@@ -219,12 +242,12 @@ test('a refused workflow step shows inline and leaves no partial chain', async (
 
 const group = (page: Page, name: string) => panel(page).getByRole('region', { name, exact: true });
 
-test('the sidebar Schedules button opens Settings on the Schedules page', async ({ page }) => {
+test('the sidebar Schedules panel opens Settings on the Schedules page', async ({ page }) => {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await expect(prompt(page)).toBeEnabled();
   const button = page.locator('.sidebar-actions').getByRole('button', { name: 'Schedules', exact: true });
-  await expect(button).toHaveAttribute('title', 'Schedules');
   await button.click();
+  await page.getByRole('dialog', { name: 'Schedules', exact: true }).getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(region(page).getByRole('tab', { name: 'Schedules', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(panel(page).getByRole('heading', { name: 'Upcoming', exact: true })).toBeVisible();
 });
@@ -309,7 +332,7 @@ test('the New task each time switch turns Thread into Template thread and rules 
   await expect(after).toHaveAttribute('aria-pressed', 'false');
   await expect(editor(page).getByRole('button', { name: 'Once', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(editor(page).getByRole('combobox', { name: 'Template thread', exact: true })).toBeVisible();
-  await expect(editor(page).getByText('Harness and model come from it. The thread itself isn’t messaged.')).toBeVisible();
+  await expect(editor(page).getByText('The template supplies the default agent. The thread itself isn’t messaged.')).toBeVisible();
   await expect(editor(page).getByRole('combobox', { name: 'Thread', exact: true })).toHaveCount(0);
   await editor(page).getByRole('textbox', { name: 'Message', exact: true }).fill('Check it');
   await expect(editor(page).locator('.schedules-preview')).toContainText('Starts a new task each time, from');

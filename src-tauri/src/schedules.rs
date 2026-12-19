@@ -17,7 +17,7 @@ use crate::{storage::Store, AppState, Result};
 pub(crate) use firing::GLOBAL_CLAIM_CLEANUP_TEST_LOCK;
 pub(crate) use firing::{claim_cleanup, run_finished, wait_for_claim_cleanup, ClaimCleanup};
 pub(crate) use wording::{cadence, message};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::future::Future;
@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS task_schedules(id TEXT PRIMARY KEY,
   run_count INTEGER NOT NULL DEFAULT 0, max_runs INTEGER, consecutive_failures INTEGER NOT NULL DEFAULT 0,
   trigger_ok INTEGER, workflow_id TEXT, chain_from_id TEXT, saved_remotely INTEGER NOT NULL DEFAULT 0,
   new_task INTEGER NOT NULL DEFAULT 0, last_task_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+  agent_provider TEXT, agent_model TEXT,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS task_schedules_due ON task_schedules(enabled,next_run_at);
 CREATE INDEX IF NOT EXISTS task_schedules_session ON task_schedules(session_id);
@@ -77,6 +78,40 @@ CREATE TABLE IF NOT EXISTS task_schedule_runs(id TEXT PRIMARY KEY, schedule_id T
 CREATE INDEX IF NOT EXISTS task_schedule_runs_session ON task_schedule_runs(session_id,at DESC);
 CREATE INDEX IF NOT EXISTS task_schedule_runs_schedule ON task_schedule_runs(schedule_id,at DESC);
 CREATE TABLE IF NOT EXISTS scheduler_settings(id INTEGER PRIMARY KEY CHECK(id=1), content TEXT NOT NULL CHECK(json_valid(content)));";
+
+/// The columns a schedule's agent pin (#496) needs. Both nullable: no pin keeps the
+/// thread's current agent.
+const AGENT_COLUMNS: [(&str, &str); 2] = [("agent_provider", "TEXT"), ("agent_model", "TEXT")];
+
+/// Adds the agent-pin columns a database created before them lacks. They are additive, like
+/// the version 38 objects and the PandaOS install-lock columns: `user_version` stays at 37 so
+/// older PandaCode releases can still open the database, and every read-write open adds any
+/// missing column. A database with both columns takes no write lock.
+pub(crate) fn ensure_agent_columns(db: &mut Connection) -> std::result::Result<(), String> {
+    let mut missing = Vec::new();
+    for (name, definition) in AGENT_COLUMNS {
+        let exists: bool = db
+            .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_schedules') WHERE name=?1)", [name], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        if !exists {
+            missing.push((name, definition));
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let upgrade = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    // Another app instance may have added them while this one waited.
+    for (name, definition) in missing {
+        let exists: bool = upgrade
+            .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_schedules') WHERE name=?1)", [name], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        if !exists {
+            upgrade.execute_batch(&format!("ALTER TABLE task_schedules ADD COLUMN {name} {definition};")).map_err(|e| e.to_string())?;
+        }
+    }
+    upgrade.commit().map_err(|e| e.to_string())
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +154,10 @@ pub struct TaskSchedule {
     /// For a pending `after` run: whether the watched run succeeded.
     #[serde(skip)]
     pub trigger_ok: Option<bool>,
+    /// The harness and model this schedule wakes its thread with; both null means the
+    /// thread's current agent (#496).
+    pub agent_provider: Option<String>,
+    pub agent_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -152,6 +191,9 @@ pub struct ScheduleInput {
     pub workflow_id: Option<String>,
     pub chain_from_id: Option<String>,
     pub new_task: bool,
+    /// A harness id from the known list, with the model to run it on. Both or neither.
+    pub agent_provider: Option<String>,
+    pub agent_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -211,7 +253,7 @@ pub(crate) fn remote_team_gate(store: &Store, schedule: &TaskSchedule, remote_fu
     Ok(leads_team.then_some(REMOTE_TEAM_SKIP))
 }
 
-const COLUMNS: &str = "t.id,t.session_id,s.title,s.project_id,COALESCE(p.display_name,p.name),t.title,t.prompt,t.kind,t.interval_minutes,t.time_of_day,t.days,t.watch_session_id,w.title,t.only_on_success,t.next_run_at,t.last_run_at,t.enabled,t.created_by,t.created_by_session,t.run_count,t.max_runs,t.created_at,t.updated_at,c.title,t.trigger_ok,t.workflow_id,t.chain_from_id,t.new_task,t.last_task_id";
+const COLUMNS: &str = "t.id,t.session_id,s.title,s.project_id,COALESCE(p.display_name,p.name),t.title,t.prompt,t.kind,t.interval_minutes,t.time_of_day,t.days,t.watch_session_id,w.title,t.only_on_success,t.next_run_at,t.last_run_at,t.enabled,t.created_by,t.created_by_session,t.run_count,t.max_runs,t.created_at,t.updated_at,c.title,t.trigger_ok,t.workflow_id,t.chain_from_id,t.new_task,t.last_task_id,t.agent_provider,t.agent_model";
 const FROM: &str = "FROM task_schedules t JOIN sessions s ON s.id=t.session_id JOIN projects p ON p.id=s.project_id LEFT JOIN sessions w ON w.id=t.watch_session_id LEFT JOIN sessions c ON c.id=t.created_by_session";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSchedule> {
@@ -245,6 +287,8 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSchedule> {
         chain_from_id: r.get(26)?,
         new_task: r.get(27)?,
         last_task_id: r.get(28)?,
+        agent_provider: r.get(29)?,
+        agent_model: r.get(30)?,
     })
 }
 
@@ -328,6 +372,7 @@ fn validate(store: &Store, input: &ScheduleInput, existing: Option<&str>, now: i
     if input.max_runs.is_some_and(|runs| !(1..=1000).contains(&runs)) {
         return Err("Max runs must be 1 to 1000, or empty to run until removed.".into());
     }
+    let (agent_provider, agent_model) = agent_pair(input)?;
     if input.new_task && input.kind == "after" {
         return Err(NEW_TASK_NEEDS_CLOCK.into());
     }
@@ -395,7 +440,29 @@ fn validate(store: &Store, input: &ScheduleInput, existing: Option<&str>, now: i
         None => None,
         Some(id) => Some(chain_from(store, &plan, &target.project_id, id, existing)?),
     };
+    plan.agent_provider = agent_provider;
+    plan.agent_model = agent_model;
     Ok(Plan { input: plan, next_run_at })
+}
+
+/// The schedule's pinned harness and model, or neither. A schedule that names one harness but
+/// not the model to run it on cannot work, so it is refused with the reason.
+fn agent_pair(input: &ScheduleInput) -> Result<(Option<String>, Option<String>)> {
+    let provider = input.agent_provider.as_deref().map(str::trim).filter(|id| !id.is_empty());
+    let model = input.agent_model.as_deref().map(str::trim).filter(|id| !id.is_empty());
+    match (provider, model) {
+        (None, None) => Ok((None, None)),
+        (Some(provider), Some(model)) => {
+            if !crate::providers::PROVIDERS.iter().any(|(id, _)| *id == provider) {
+                return Err("Unknown agent. Pick one from the list, or leave it on the thread's current agent.".into());
+            }
+            if model.chars().count() > 200 {
+                return Err("The agent's model name is too long.".into());
+            }
+            Ok((Some(provider.to_owned()), Some(model.to_owned())))
+        }
+        _ => Err("Pick both an agent and its model, or neither.".into()),
+    }
 }
 
 /// Checks a workflow step's predecessor: an existing schedule in the same project whose
@@ -423,9 +490,9 @@ pub(crate) fn create(store: &Store, input: &ScheduleInput, created_by: &str, cre
     store
         .db
         .execute(
-            "INSERT INTO task_schedules(id,session_id,title,prompt,kind,interval_minutes,time_of_day,days,watch_session_id,only_on_success,next_run_at,enabled,created_by,created_by_session,max_runs,created_at,updated_at,workflow_id,chain_from_id,new_task)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,1,?12,?13,?14,?15,?15,?16,?17,?18)",
-            params![id, input.session_id, input.title, input.prompt, input.kind, input.interval_minutes, input.time_of_day, json!(input.days).to_string(), input.watch_session_id, input.only_on_success, next_run_at, created_by, created_by_session, input.max_runs, now, input.workflow_id, input.chain_from_id, input.new_task],
+            "INSERT INTO task_schedules(id,session_id,title,prompt,kind,interval_minutes,time_of_day,days,watch_session_id,only_on_success,next_run_at,enabled,created_by,created_by_session,max_runs,created_at,updated_at,workflow_id,chain_from_id,new_task,agent_provider,agent_model)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,1,?12,?13,?14,?15,?15,?16,?17,?18,?19,?20)",
+            params![id, input.session_id, input.title, input.prompt, input.kind, input.interval_minutes, input.time_of_day, json!(input.days).to_string(), input.watch_session_id, input.only_on_success, next_run_at, created_by, created_by_session, input.max_runs, now, input.workflow_id, input.chain_from_id, input.new_task, input.agent_provider, input.agent_model],
         )
         .map_err(|e| e.to_string())?;
     get(store, &id)
@@ -454,8 +521,8 @@ fn update_schedule(store: &Store, id: &str, input: &ScheduleInput, remote: Optio
         || (input.kind == "once" && before.next_run_at != next_run_at);
     transaction
         .execute(
-            "UPDATE task_schedules SET session_id=?2,title=?3,prompt=?4,kind=?5,interval_minutes=?6,time_of_day=?7,days=?8,watch_session_id=?9,only_on_success=?10,next_run_at=?11,max_runs=?12,updated_at=MAX(updated_at+1,?13),workflow_id=?14,chain_from_id=?15,trigger_ok=CASE WHEN ?16 THEN NULL ELSE trigger_ok END,new_task=?17 WHERE id=?1",
-            params![id, input.session_id, input.title, input.prompt, input.kind, input.interval_minutes, input.time_of_day, json!(input.days).to_string(), input.watch_session_id, input.only_on_success, next_run_at, input.max_runs, now, input.workflow_id, input.chain_from_id, timing_changed, input.new_task],
+            "UPDATE task_schedules SET session_id=?2,title=?3,prompt=?4,kind=?5,interval_minutes=?6,time_of_day=?7,days=?8,watch_session_id=?9,only_on_success=?10,next_run_at=?11,max_runs=?12,updated_at=MAX(updated_at+1,?13),workflow_id=?14,chain_from_id=?15,trigger_ok=CASE WHEN ?16 THEN NULL ELSE trigger_ok END,new_task=?17,agent_provider=?18,agent_model=?19 WHERE id=?1",
+            params![id, input.session_id, input.title, input.prompt, input.kind, input.interval_minutes, input.time_of_day, json!(input.days).to_string(), input.watch_session_id, input.only_on_success, next_run_at, input.max_runs, now, input.workflow_id, input.chain_from_id, timing_changed, input.new_task, input.agent_provider, input.agent_model],
         )
         .map_err(|e| e.to_string())?;
     let schedule = get(store, id)?;

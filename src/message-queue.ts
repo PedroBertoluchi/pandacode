@@ -1,5 +1,6 @@
 /** The queue above the composer: follow-ups typed while an agent works, delivered in order. */
 import { escape, icon } from './dom';
+import { unattendedMarks } from './app-mentions';
 
 export interface QueuedMessage {
   id: string;
@@ -10,6 +11,8 @@ export interface QueuedMessage {
   attachments: QueuedAttachment[];
   createdAt: number;
   updatedAt: number;
+  /** Nobody at this Mac queued it (native sets it; a value sent back is ignored). */
+  unattended?: boolean;
 }
 export type QueuedAttachment = { kind: 'path'; path: string } | ({ kind: 'image' | 'document' | 'folder' | 'sketch' } & Record<string, unknown>);
 
@@ -55,14 +58,20 @@ function row(entry: QueuedMessage, index: number, view: QueueView): string {
     return `<li class="queue-row steering" data-queue-id="${escape(entry.id)}" aria-busy="true"><span class="queue-index" aria-hidden="true">${icon('spark')}</span>
     <span class="queue-text" title="${escape(entry.text)}">${escape(entry.text.split('\n')[0] || '(attachments only)')}</span><span class="queue-status" role="status">${SPINNER}Steering…</span></li>`;
   }
-  const steer = view.running && view.steerable && !view.busy && !entry.attachments.length ? `<button type="button" class="queue-now" data-action="queue-steer" title="Steer message" aria-label="Steer now: ${preview}">${icon('spark')}<span>Steer</span></button>` : '';
-  const sendNow = view.sendable && !view.busy ? `<button type="button" class="queue-now" data-action="queue-send-now" title="${!view.running ? 'Send this now' : view.steerable && !entry.attachments.length ? 'Send into the running turn' : 'Stop the run and send this next'}" aria-label="Send now: ${preview}">${icon('forward')}<span>Send now</span></button>` : '';
   const failure = view.notSteered?.get(entry.id);
+  // Pre-upgrade rows read as unattended (column DEFAULT 1): the mark means something only while computer use is on
+  // (the switch alone: computer tools are offered without Accessibility, and a steer into such a run is refused).
+  // ponytail: read at render time, so a flip shows on the composer's next render, not at once.
+  const marks = entry.unattended === true ? unattendedMarks()?.(entry.id, failure) : undefined;
+  const steer = !marks?.refused && view.running && view.steerable && !view.busy && !entry.attachments.length ? `<button type="button" class="queue-now" data-action="queue-steer" title="${marks?.steerTitle ?? 'Steer message'}" aria-label="Steer now: ${preview}">${icon('spark')}<span>Steer</span></button>` : '';
+  // Refused into this run: Send now could only repeat the refusal. The badge's help says how to send it as the user's.
+  const sendNow = view.sendable && !view.busy && !(marks?.refused && view.running) ? `<button type="button" class="queue-now" data-action="queue-send-now" title="${!view.running ? 'Send this now' : view.steerable && !entry.attachments.length ? 'Send into the running turn' : 'Stop the run and send this next'}" aria-label="Send now: ${preview}">${icon('forward')}<span>Send now</span></button>` : '';
   const movable = !view.busy && view.entries.length > 1;
   const reorder = movable ? 'Drag to reorder, or press Alt with an arrow key.' : '';
-  const description = failure === undefined ? reorder : `Not steered. ${failure} ${reorder}`.trim();
-  const feedback = failure === undefined ? '' : `<span class="queue-feedback"><span class="queue-badge warn" title="${escape(failure)}" tabindex="0" aria-description="${escape(failure)}">${icon('alert')}Not steered</span><span class="queue-reason">${escape(failure)}</span></span>`;
-  return `<li class="queue-row" data-queue-id="${escape(entry.id)}" draggable="${movable ? 'true' : 'false'}" tabindex="0" aria-label="Queued message ${index + 1}: ${preview}"${description ? ` aria-description="${escape(description)}"` : ''}${movable ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : ''}><span class="queue-index" aria-hidden="true">${icon('spark')}${movable ? icon('grip', 'queue-grip') : ''}</span>
+  // The "Not started here" badge already carries the refusal in its help text.
+  const description = failure === undefined || marks ? reorder : `Not steered. ${failure} ${reorder}`.trim();
+  const feedback = marks ? `<span class="queue-feedback">${marks.badge}</span>` : failure === undefined ? '' : `<span class="queue-feedback"><span class="queue-badge warn" title="${escape(failure)}" tabindex="0" aria-description="${escape(failure)}">${icon('alert')}Not steered</span><span class="queue-reason">${escape(failure)}</span></span>`;
+  return `<li class="queue-row" data-queue-id="${escape(entry.id)}" draggable="${movable ? 'true' : 'false'}" tabindex="0" aria-label="Queued message ${index + 1}${marks ? ', not started here' : ''}: ${preview}"${description ? ` aria-description="${escape(description)}"` : ''}${movable ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : ''}><span class="queue-index" aria-hidden="true">${icon('spark')}${movable ? icon('grip', 'queue-grip') : ''}</span>
     <span class="queue-content"><span class="queue-text" title="${escape(entry.text)}">${escape(entry.text.split('\n')[0] || '(attachments only)')}</span>${attachmentLabel(entry)}${feedback}</span>
     <span class="queue-actions">${steer}${sendNow}<button type="button" class="icon-button" data-action="queue-edit" aria-label="Edit queued message ${index + 1}" title="Edit message" ${view.busy ? 'disabled' : ''}>${icon('edit')}</button><button type="button" class="icon-button" data-action="queue-remove" aria-label="Remove queued message ${index + 1}" title="Delete message" data-held="${view.hold ? '1' : ''}" ${view.busy ? 'disabled' : ''}>${icon('trash')}</button></span></li>`;
 }

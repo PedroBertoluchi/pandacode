@@ -1,4 +1,5 @@
 import { expect, test as base, type Page } from '@playwright/test';
+import { computerUiArmed } from './computer-use-helpers';
 
 const test = base.extend<{ appearance: { theme: string; scale: number } | null }>({
   appearance: [null, { option: true }],
@@ -329,3 +330,69 @@ for (const [name, ime] of [['keyCode 229', { keyCode: 229 }], ['isComposing', { 
     await expect(find.locator('.thread-find-count')).toHaveText('2 of 2');
   });
 }
+
+test('an unattended queued entry is marked Not started here only while computer use is on', async ({ page }) => {
+  await startRun(page);
+  await prompt(page).fill('From a schedule');
+  await prompt(page).press('Enter');
+  await expect(rows(page).locator('.queue-text')).toHaveText(['From a schedule']);
+  // Pre-upgrade rows read as unattended: with computer use off (the preview default) that means nothing to the user.
+  const markUnattended = () => page.evaluate(() => {
+    const entries = JSON.parse(localStorage.getItem('pandacode.preview.queue') ?? '[]');
+    localStorage.setItem('pandacode.preview.queue', JSON.stringify(entries.map((e: any) => ({ ...e, unattended: true }))));
+    (window as any).__queueEmit('queue-changed', { sessionId: entries[0].sessionId });
+  });
+  await markUnattended();
+  await expect(rows(page).first()).toHaveAccessibleName('Queued message 1: From a schedule');
+  await expect(rows(page).first().getByText('Not started here')).toHaveCount(0);
+  await computerUiArmed(page);
+  await page.evaluate(() => (window as any).__previewComputerStatus({ enabled: true }));
+  // The composer hint follows the same state.
+  await expect(prompt(page)).toHaveAttribute('aria-description', /running app/);
+  await markUnattended();
+  await expect(rows(page).first().getByText('Not started here', { exact: true })).toBeVisible();
+  await expect(rows(page).first()).toHaveAccessibleName('Queued message 1, not started here: From a schedule');
+});
+
+test('an unattended queued entry is marked Not started here with computer use on but Accessibility missing', async ({ page }) => {
+  await startRun(page);
+  await prompt(page).fill('From a schedule');
+  await prompt(page).press('Enter');
+  await expect(rows(page).locator('.queue-text')).toHaveText(['From a schedule']);
+  await computerUiArmed(page);
+  // Computer tools need only the switch: a steer into such a run is refused, so the badge says so without Accessibility.
+  await page.evaluate(() => (window as any).__previewComputerStatus({ enabled: true, accessibility: false }));
+  await expect(async () => {
+    await page.evaluate(() => {
+      const entries = JSON.parse(localStorage.getItem('pandacode.preview.queue') ?? '[]');
+      localStorage.setItem('pandacode.preview.queue', JSON.stringify(entries.map((e: any) => ({ ...e, unattended: true }))));
+      (window as any).__queueEmit('queue-changed', { sessionId: entries[0].sessionId });
+    });
+    await expect(rows(page).first().getByText('Not started here', { exact: true })).toBeVisible({ timeout: 1000 });
+  }).toPass();
+  await expect(prompt(page)).not.toHaveAttribute('aria-description', /running app/);
+});
+
+test('after a refusal, an unattended entry offers no Send now and says how to send it as yours', async ({ page }) => {
+  await startRun(page);
+  await computerUiArmed(page);
+  await page.evaluate(() => (window as any).__previewComputerStatus({ enabled: true }));
+  await expect(prompt(page)).toHaveAttribute('aria-description', /running app/);
+  await prompt(page).fill('From a schedule');
+  await prompt(page).press('Enter');
+  await expect(rows(page).locator('.queue-text')).toHaveText(['From a schedule']);
+  await page.evaluate(() => {
+    const entries = JSON.parse(localStorage.getItem('pandacode.preview.queue') ?? '[]');
+    localStorage.setItem('pandacode.preview.queue', JSON.stringify(entries.map((e: any) => ({ ...e, unattended: true }))));
+    (window as any).__previewComputerRuns = [entries[0].sessionId];
+    (window as any).__queueEmit('queue-changed', { sessionId: entries[0].sessionId });
+  });
+  const row = rows(page).first();
+  await expect(row.getByText('Not started here', { exact: true })).toBeVisible();
+  await row.getByRole('button', { name: 'Send now: From a schedule' }).click();
+  await expect(page.locator('#toast')).toContainText('To send it now as yours, copy it into the composer.');
+  await expect(row.getByRole('button', { name: 'Send now: From a schedule' })).toHaveCount(0);
+  await expect(row.getByRole('button', { name: 'Steer now: From a schedule' })).toHaveCount(0);
+  await expect(row.locator('.queue-badge')).toHaveAccessibleDescription(/To send it now as yours, copy it into the composer\.$/);
+  await expect(rows(page).locator('.queue-text')).toHaveText(['From a schedule']);
+});

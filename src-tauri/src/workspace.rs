@@ -767,8 +767,15 @@ pub(crate) fn git_inspect(root: &Path, args: &[&str], limit: usize, timeout: Dur
 pub(crate) fn git_change(root: &Path, args: &[&str], limit: usize, timeout: Duration, network: bool, trust: Trust) -> Result<GitOutput, String> {
     match Gate::change(root, trust, "start a task")? {
         Gate::Open => {
-            let mut command = Command::new("git");
-            command.arg("-C").arg(git_path(root)).args(args);
+            // switch/merge/reset run the checkout's hooks (post-checkout, post-merge).
+            let mut argv: Vec<std::ffi::OsString> = vec!["-C".into(), git_path(root).as_os_str().to_owned()];
+            argv.extend(args.iter().map(Into::into));
+            // A phone's start is unattended: isolated while computer use is on, or refused. A
+            // desktop call keeps an outer unattended scope (a web tab's `remote_repo_check`).
+            let unattended = trust != Trust::Desktop || crate::disclaim::scoped_unattended();
+            let command = crate::disclaim::launching_as(unattended, || isolated_command("git".into(), argv, "Git hooks"))?;
+            #[cfg(test)]
+            let command = tests::recorded(command);
             run_process(command, "Git", limit, timeout)
         }
         Gate::Closed(prefix) => {
@@ -978,29 +985,31 @@ fn run_git_with(
     timeout: Duration,
 ) -> Result<GitOutput, String> {
     #[cfg(unix)]
-    let mut command = GIT_EXECUTIONS.with_borrow(|stack| {
-        let program = stack
+    let program: std::ffi::OsString = GIT_EXECUTIONS.with_borrow(|stack| {
+        stack
             .iter()
             .rev()
             .find(|execution| execution.root == root)
-            .map_or(std::ffi::OsStr::new("git"), |execution| {
-                execution.program.as_os_str()
-            });
-        Command::new(program)
+            .map_or_else(|| "git".into(), |execution| execution.program.clone().into_os_string())
     });
     #[cfg(not(unix))]
-    let mut command = Command::new("git");
+    let program: std::ffi::OsString = "git".into();
+    let mut argv: Vec<std::ffi::OsString> = git_global_args(commit).into_iter().map(Into::into).collect();
+    if untrusted == Untrusted::Local {
+        argv.extend(UNTRUSTED_ARGS.map(Into::into));
+    }
+    if untrusted != Untrusted::No {
+        argv.extend(MAINTENANCE_OFF.map(Into::into));
+    }
+    // Every call goes isolated while Isolate agents is on: besides hooks, a status, add, diff
+    // or checkout runs the checkout's `filter.*.clean`/`smudge` and textconv programs.
+    let mut command = isolated_command(program, argv, "Git")?;
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             command.env_remove(key);
         }
     }
-    command.args(git_global_args(commit));
-    if untrusted == Untrusted::Local {
-        command.args(UNTRUSTED_ARGS);
-    }
     if untrusted != Untrusted::No {
-        command.args(MAINTENANCE_OFF);
         command.envs(UNTRUSTED_ENV);
     }
     #[cfg(test)]
@@ -1054,6 +1063,23 @@ fn run_git_with(
         Ok::<_, String>(())
     })?;
     result
+}
+
+/// `program args` as a Command, unchanged.
+fn plain_command(program: std::ffi::OsString, args: Vec<std::ffi::OsString>) -> Command {
+    let mut command = Command::new(program);
+    command.args(args);
+    command
+}
+
+/// `program args` for a command that runs programs the checkout names (every Git call, whose
+/// hooks, filters and textconv come from the checkout's config, and a turn-end check), through the disclaim trampoline while
+/// Isolate agents is on, or for an unattended launch while computer use is on (`disclaim::wrap`).
+/// Refuses, naming `what` and why it is isolated, rather than run it unisolated.
+pub(crate) fn isolated_command(program: std::ffi::OsString, args: Vec<std::ffi::OsString>, what: &str) -> Result<Command, String> {
+    let (program, args) = crate::disclaim::wrap(program, args)
+        .map_err(|cause| format!("{}, but PandaCode couldn't run {what} isolated: {cause}.", crate::disclaim::reason()))?;
+    Ok(plain_command(program, args))
 }
 
 /// Run a prepared external command with a null stdin, byte-bounded pipes, and a
@@ -1559,6 +1585,56 @@ fn forget_repository(root: &Path) {
     }
 }
 
+/// Roots whose Git call was refused because it had to run isolated (the trampoline refused,
+/// or the isolated Git was denied the folder), with the refusal. Without it every refresh
+/// would spawn two refused trampolines again (`rev-parse`, then `status`).
+fn refused_repositories() -> &'static Mutex<HashMap<PathBuf, (Instant, String)>> {
+    static REFUSED: OnceLock<Mutex<HashMap<PathBuf, (Instant, String)>>> = OnceLock::new();
+    REFUSED.get_or_init(Default::default)
+}
+
+/// A refusal of `root`'s isolated Git from the last `REPOSITORY_TTL`, while Git still runs
+/// isolated here (turning computer use off, or an attended call, asks Git again).
+fn refused_lately(root: &Path) -> Option<String> {
+    if !crate::disclaim::active() {
+        return None;
+    }
+    let refused = refused_repositories().lock().ok()?;
+    refused.get(root).filter(|(at, _)| at.elapsed() < REPOSITORY_TTL).map(|(_, error)| error.clone())
+}
+
+/// Whether `error` is isolation refusing Git rather than the repository: the trampoline's or
+/// `isolated_command`'s own refusal, or EPERM for a checkout under a folder macOS privacy
+/// protects ([`tcc_protected`]), which the disclaimed Git is denied. EPERM elsewhere is a
+/// real permission error and is asked again.
+fn isolation_refusal(root: &Path, error: &str) -> bool {
+    crate::disclaim::active() && (error.contains(" isolated: ") || (error.contains("Operation not permitted") && tcc_protected(root, dirs::home_dir())))
+}
+
+/// Whether `root` is inside `~/Desktop`, `~/Documents` or `~/Downloads`, the folders macOS
+/// privacy (TCC) withholds from a disclaimed process that has no grant of its own.
+fn tcc_protected(root: &Path, home: Option<PathBuf>) -> bool {
+    home.is_some_and(|home| ["Desktop", "Documents", "Downloads"].iter().any(|folder| root.starts_with(home.join(folder))))
+}
+
+/// After a Git read of `root`: a refusal is remembered (the repository is not forgotten, as
+/// nothing about it changed); any other failure may mean it is gone, so it is verified again.
+fn settle_read<T>(root: &Path, result: &Result<T, String>) {
+    match result {
+        Ok(_) => {
+            if let Ok(mut refused) = refused_repositories().lock() {
+                refused.remove(root);
+            }
+        }
+        Err(error) if isolation_refusal(root, error) => {
+            if let Ok(mut refused) = refused_repositories().lock() {
+                refused.insert(root.to_path_buf(), (Instant::now(), error.clone()));
+            }
+        }
+        Err(_) => forget_repository(root),
+    }
+}
+
 const NOT_REPOSITORY_ROOT: &str = "Open the Git repository's root folder to use Git actions";
 
 fn require_repository(root: &Path) -> Result<(), String> {
@@ -1594,18 +1670,17 @@ fn is_repository(root: &Path) -> Result<bool, String> {
 /// (filters off, a config that could run a program refused), since a status refresh may run
 /// clean filters and recurse into submodules with their own config.
 pub fn git_status(root: &Path, trust: Trust) -> Result<GitStatus, String> {
-    if !is_repository(root)? {
-        return Ok(GitStatus {
-            branch: String::new(),
-            files: vec![],
-            is_repo: false,
-        });
+    if let Some(refusal) = refused_lately(root) {
+        return Err(refusal);
     }
-    let status = Gate::read(root, trust).and_then(|gate| status_with(root, gate.prefix()));
-    if status.is_err() {
-        // As in `git_diff`: a failure may mean the repository is gone.
-        forget_repository(root);
-    }
+    let status = is_repository(root).and_then(|repository| {
+        if !repository {
+            return Ok(GitStatus { branch: String::new(), files: vec![], is_repo: false });
+        }
+        Gate::read(root, trust).and_then(|gate| status_with(root, gate.prefix()))
+    });
+    // As in `git_diff`: a failure may mean the repository is gone, unless isolation refused it.
+    settle_read(root, &status);
     status
 }
 
@@ -1716,11 +1791,12 @@ pub fn git_diff(root: &Path, path: Option<String>, staged: bool, trust: Trust) -
 /// untracked, as `files.read` refuses one (docs/remote-access.md, Round 12); the desktop's is
 /// unchanged and leaves nothing out.
 pub fn git_diff_counted(root: &Path, path: Option<String>, staged: bool, trust: Trust) -> Result<(String, usize), String> {
-    let diff = diff_repository(root, path, staged, trust);
-    if diff.is_err() {
-        // A failure may mean the repository is gone; verify it again next time.
-        forget_repository(root);
+    if let Some(refusal) = refused_lately(root) {
+        return Err(refusal);
     }
+    let diff = diff_repository(root, path, staged, trust);
+    // A failure may mean the repository is gone; verify it again next time (not a refusal).
+    settle_read(root, &diff);
     diff
 }
 
@@ -3623,6 +3699,93 @@ pub fn read_document_bytes(root: &Path, path: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refused isolated read is answered from memory while Git still runs isolated, without
+    /// forgetting the repository; an attended call or any other failure asks Git again.
+    #[test]
+    fn a_refused_isolated_read_is_remembered_not_forgotten() {
+        let root = std::env::temp_dir().join(format!("refused-{}", uuid::Uuid::new_v4()));
+        let refusal = "pandacode: refused to start git isolated: denied".to_owned();
+        verified_repositories().lock().unwrap().insert(root.clone(), Instant::now());
+        crate::disclaim::set_computer_use(Some(true));
+        let isolated = crate::disclaim::launching_as(true, || {
+            settle_read::<()>(&root, &Err(refusal.clone()));
+            (refused_lately(&root), git_status(&root, Trust::Desktop).err())
+        });
+        let attended = crate::disclaim::launching_as(false, || refused_lately(&root));
+        if cfg!(target_os = "macos") {
+            assert_eq!(isolated, (Some(refusal.clone()), Some(refusal.clone())), "answered without spawning Git");
+            assert!(verified_repositories().lock().unwrap().contains_key(&root), "nothing about the repository changed");
+        } else {
+            assert_eq!(isolated.0, None, "nothing runs isolated off macOS");
+        }
+        assert_eq!(attended, None, "an attended call asks Git again");
+        // Any other failure may mean the repository is gone.
+        crate::disclaim::launching_as(true, || settle_read::<()>(&root, &Err("fatal: bad object".into())));
+        crate::disclaim::set_computer_use(None);
+        assert!(!verified_repositories().lock().unwrap().contains_key(&root));
+        refused_repositories().lock().unwrap().remove(&root);
+    }
+
+    /// A refusal older than `REPOSITORY_TTL` is not served; a fresh one answers
+    /// `git_diff_counted` without building a Git command.
+    #[test]
+    fn a_cached_refusal_expires_and_a_fresh_one_spawns_no_git() {
+        let root = std::env::temp_dir().join(format!("refused-{}", uuid::Uuid::new_v4()));
+        let refusal = "pandacode: refused to start git isolated: denied".to_owned();
+        crate::disclaim::set_computer_use(Some(true));
+        let stale = Instant::now().checked_sub(REPOSITORY_TTL + Duration::from_secs(1)).unwrap();
+        refused_repositories().lock().unwrap().insert(root.clone(), (stale, refusal.clone()));
+        let expired = crate::disclaim::launching_as(true, || refused_lately(&root));
+        assert_eq!(expired, None, "an entry older than REPOSITORY_TTL is not served");
+        refused_repositories().lock().unwrap().insert(root.clone(), (Instant::now(), refusal.clone()));
+        let sentinel = vec![std::ffi::OsString::from("untouched")];
+        LAST_GIT.with(|last| *last.borrow_mut() = sentinel.clone());
+        let diff = crate::disclaim::launching_as(true, || git_diff_counted(&root, None, false, Trust::Desktop));
+        crate::disclaim::set_computer_use(None);
+        refused_repositories().lock().unwrap().remove(&root);
+        if cfg!(target_os = "macos") {
+            assert_eq!(diff, Err(refusal));
+            assert_eq!(LAST_GIT.with(|last| last.borrow().clone()), sentinel, "no Git command was built");
+        }
+    }
+
+    /// Only isolation's own refusal, or EPERM under a privacy-protected folder, is cached:
+    /// EPERM elsewhere is a real permission error.
+    #[test]
+    fn only_refusals_isolation_caused_are_cached() {
+        let home = PathBuf::from("/Users/someone");
+        assert!(tcc_protected(&home.join("Documents/app"), Some(home.clone())));
+        assert!(tcc_protected(&home.join("Desktop"), Some(home.clone())));
+        assert!(tcc_protected(&home.join("Downloads/x/y"), Some(home.clone())));
+        assert!(!tcc_protected(&home.join("code/app"), Some(home.clone())));
+        assert!(!tcc_protected(&home.join("Documents-old/app"), Some(home.clone())));
+        assert!(!tcc_protected(&home.join("Documents/app"), None));
+
+        let elsewhere = std::env::temp_dir().join(format!("eperm-{}", uuid::Uuid::new_v4()));
+        let eperm = "fatal: cannot open '.git/index': Operation not permitted";
+        crate::disclaim::set_computer_use(Some(true));
+        let (plain, own) = crate::disclaim::launching_as(true, || {
+            settle_read::<()>(&elsewhere, &Err(eperm.into()));
+            let plain = refused_lately(&elsewhere);
+            (plain, isolation_refusal(&elsewhere, "pandacode: refused to start git isolated: denied"))
+        });
+        let off = isolation_refusal(&elsewhere, "pandacode: refused to start git isolated: denied");
+        crate::disclaim::set_computer_use(None);
+        assert_eq!(plain, None, "EPERM outside a protected folder is not cached");
+        assert_eq!(own, cfg!(target_os = "macos"), "isolation's own refusal is");
+        assert!(!off, "nothing is a refusal while isolation is off");
+        if let Some(home) = dirs::home_dir() {
+            let protected = home.join("Documents").join(format!("eperm-{}", uuid::Uuid::new_v4()));
+            let cached = crate::disclaim::launching_as(true, || {
+                crate::disclaim::set_computer_use(Some(true));
+                let cached = isolation_refusal(&protected, eperm);
+                crate::disclaim::set_computer_use(None);
+                cached
+            });
+            assert_eq!(cached, cfg!(target_os = "macos"), "EPERM under ~/Documents is isolation's");
+        }
+    }
     use std::{fs, process::Command};
 
     #[cfg(windows)]
@@ -6057,11 +6220,22 @@ mod tests {
     thread_local! {
         /// Extra environment for every Git call this test thread makes ([`with_test_env`]).
         static TEST_ENV: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// Program and leading arguments of the last Git command `run_git_with` built on this thread.
+        static LAST_GIT: std::cell::RefCell<Vec<std::ffi::OsString>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// `command`, recorded as [`LAST_GIT`] (`git_change`).
+    pub(super) fn recorded(mut command: Command) -> Command {
+        apply_test_env(&mut command);
+        command
     }
 
     /// Applies [`TEST_ENV`] to a Git command built on this thread (`run_git_with` strips
     /// inherited `GIT_*` variables, so a test cannot set them process-wide).
     pub(super) fn apply_test_env(command: &mut Command) {
+        LAST_GIT.with(|last| {
+            *last.borrow_mut() = std::iter::once(command.get_program()).chain(command.get_args()).map(ToOwned::to_owned).collect();
+        });
         TEST_ENV.with(|env| {
             for (key, value) in env.borrow().iter() {
                 command.env(key, value);
@@ -6312,6 +6486,227 @@ mod tests {
         assert!(!marker.exists(), "no hook for the phone's tool");
         git(&["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.fsmonitor=false", "commit", "-q", "--allow-empty", "-m", "desktop"], &[]);
         assert!(marker.exists(), "the setup really runs the hook without the overrides");
+    }
+
+    #[test]
+    fn hook_running_commands_go_through_disclaim_when_isolated() {
+        crate::disclaim::set_isolated(true);
+        let command = isolated_command("git".into(), vec!["commit".into()], "Git hooks").unwrap();
+        if cfg!(target_os = "macos") {
+            assert_eq!(command.get_program(), std::env::current_exe().unwrap().as_os_str());
+            assert_eq!(command.get_args().collect::<Vec<_>>(), [crate::disclaim::FLAG, "git", "commit"]);
+        }
+        crate::disclaim::set_isolated(false);
+        assert_eq!(isolated_command("git".into(), Vec::new(), "Git hooks").unwrap().get_program(), "git");
+        // Every hooks-running Git call and the turn-end check build through `isolated_command`:
+        // no other `Command` is made for Git, and the only plain one is the hooks-off branch.
+        let workspace = without_tests(include_str!("workspace.rs"));
+        // The one `Command::new("git")` only reads the sanitized PATH to pin Git; it is never spawned.
+        assert_eq!(workspace.matches("Command::new(\"git\")").count(), 1);
+        assert!(workspace.contains("let mut environment = Command::new(\"git\");\n    crate::child_env::sanitize(&mut environment);"));
+        assert_eq!(workspace.matches("Command::new(").count(), 3, "the PATH probe, plain_command and taskkill");
+        // No plain Git spawn is allowed: `plain_command` is only its definition and the body of
+        // `isolated_command` (which returns it unwrapped while isolation is off).
+        assert_eq!(workspace.matches("plain_command(").count(), 2, "its definition and isolated_command's body");
+        assert!(workspace.contains("let mut command = isolated_command(program, argv, \"Git\")?;"));
+        assert!(!workspace.contains("if commit { isolated_command"));
+        for helper in [include_str!("workspace/explorer.rs"), include_str!("workspace/file_search.rs"), include_str!("workspace/text_search.rs")] {
+            let helper = without_tests(helper);
+            assert!(!helper.contains("Command::new(") && !helper.contains("plain_command("), "workspace/ helpers spawn no Git of their own");
+        }
+        // A phone's task start (`git_change`) is unattended: isolated while computer use is on.
+        assert!(workspace.contains("let unattended = trust != Trust::Desktop || crate::disclaim::scoped_unattended();\n            let command = crate::disclaim::launching_as(unattended, || isolated_command(\"git\".into(), argv, \"Git hooks\"))?;"));
+        // jj reads signing and fsmonitor programs from the checkout's config: every call
+        // builds through `isolated_command` too.
+        let jj = without_tests(include_str!("jj.rs"));
+        assert!(!jj.contains("Command::new(") && jj.contains("crate::workspace::isolated_command(\"jj\".into(), argv, \"Jujutsu\")?"));
+        // The allowed plain Git spawns outside workspace.rs: `rev-parse` runs no program the
+        // checkout names (no hooks, filters or textconv).
+        let adapter = without_tests(include_str!("skills/adapter.rs"));
+        assert_eq!(adapter.matches("Command::new(").count(), 1);
+        assert!(adapter.contains("let mut command = Command::new(\"git\");\n    command.current_dir(root).args([\"rev-parse\", flag]);"));
+        let checks = without_tests(include_str!("checks.rs"));
+        assert!(!checks.contains("Command::new(") && checks.contains("isolated_command(program, args, &plan.name)?"));
+    }
+
+    /// A read-only call (status, add) goes through the trampoline while Isolate agents is on,
+    /// since Git runs the checkout's clean/smudge and textconv programs there, and runs plain
+    /// Git, unchanged, while it is off.
+    #[test]
+    fn non_commit_git_calls_are_isolated_only_while_active() {
+        let f = Fixture::new(true);
+        std::fs::write(f.root.join("a.txt"), "a").unwrap();
+        let last = || LAST_GIT.with(|last| last.borrow().clone());
+        for args in [&["status", "--porcelain"][..], &["add", "--", "a.txt"]] {
+            crate::disclaim::set_isolated(false);
+            run_git(&f.root, args, 1 << 16, false).unwrap();
+            assert_eq!(last()[0], "git", "{args:?} runs plain Git while isolation is off");
+            crate::disclaim::set_isolated(true);
+            // The test binary is no trampoline, so the call itself fails; only the command matters.
+            let _ = run_git(&f.root, args, 1 << 16, false);
+            crate::disclaim::set_isolated(false);
+            if cfg!(target_os = "macos") {
+                let command = last();
+                assert_eq!(command[0], std::env::current_exe().unwrap().into_os_string(), "{args:?}");
+                assert_eq!(command[1], crate::disclaim::FLAG, "{args:?}");
+            }
+        }
+    }
+
+    /// A web tab's read (`attended` forced false by `web_server::web_args`) builds every Git
+    /// call isolated while computer use is on, as `lib.rs`'s `blocking_as` scopes it; a Desktop
+    /// `git_change` (`remote_repo_check`) inside that scope stays isolated too.
+    #[test]
+    fn unattended_reads_and_desktop_changes_are_isolated() {
+        let f = Fixture::new(true);
+        std::fs::write(f.root.join("a.txt"), "a").unwrap();
+        let last = || LAST_GIT.with(|last| last.borrow().clone());
+        type Read = fn(&Path);
+        let reads: [(&str, Read); 5] = [
+            ("git_status", |root| drop(git_status(root, Trust::Desktop))),
+            ("git_diff", |root| drop(git_diff(root, None, false, Trust::Desktop))),
+            ("git_compare", |root| drop(git_compare(root, "main", None, Trust::Desktop))),
+            ("git_compare_diff", |root| drop(git_compare_diff(root, "main", None, "a.txt", Trust::Desktop))),
+            ("remote_repo_check", |root| drop(git_change(root, &["status"], 1 << 16, Duration::from_secs(30), false, Trust::Desktop))),
+        ];
+        crate::disclaim::set_computer_use(Some(true));
+        for (command, read) in &reads {
+            let args = crate::web_server::web_args(command, serde_json::json!({ "projectId": "p", "attended": true }));
+            let unattended = args["attended"].as_bool() != Some(true);
+            assert!(unattended, "{command}");
+            LAST_GIT.with(|last| last.borrow_mut().clear());
+            crate::disclaim::launching_as(unattended, || read(&f.root));
+            if cfg!(target_os = "macos") {
+                assert_eq!(last().get(1).map(|a| a.as_os_str()), Some(std::ffi::OsStr::new(crate::disclaim::FLAG)), "{command}");
+            }
+            // The window's own call (`attended: true`) stays plain Git.
+            crate::disclaim::launching_as(false, || read(&f.root));
+            assert_eq!(last()[0], "git", "{command}");
+        }
+        crate::disclaim::set_computer_use(None);
+    }
+
+    /// While computer use is on, an attended desktop read outside any scope stays a plain `git`
+    /// spawn; the same read inside a `disclaim::unattended` dispatch goes through the trampoline.
+    /// Current-thread runtime: computer use and `LAST_GIT` are thread-locals.
+    #[tokio::test]
+    async fn attended_desktop_reads_stay_plain_git_while_computer_use_is_on() {
+        let f = Fixture::new(true);
+        let last = || LAST_GIT.with(|last| last.borrow().clone());
+        crate::disclaim::set_computer_use(Some(true));
+        LAST_GIT.with(|last| last.borrow_mut().clear());
+        let _ = git_status(&f.root, Trust::Desktop);
+        let attended = last();
+        LAST_GIT.with(|last| last.borrow_mut().clear());
+        crate::disclaim::unattended(async { drop(git_status(&f.root, Trust::Desktop)) }).await;
+        let unattended = last();
+        crate::disclaim::set_computer_use(None);
+        assert_eq!(attended.first().map(|a| a.as_os_str()), Some(std::ffi::OsStr::new("git")), "attended read runs plain Git");
+        if cfg!(target_os = "macos") {
+            assert_eq!(unattended.first(), Some(&std::env::current_exe().unwrap().into_os_string()), "unattended read uses the trampoline");
+            assert_eq!(unattended.get(1).map(|a| a.as_os_str()), Some(std::ffi::OsStr::new(crate::disclaim::FLAG)));
+        }
+    }
+
+    /// Every plain `git`/`jj` spawn in the non-test code of `src-tauri/src`. Git and jj run
+    /// hooks, filters, fsmonitor and signing programs the checkout's config names, so a call
+    /// in a user checkout builds through `isolated_command`; a plain one must be listed here.
+    #[test]
+    fn plain_git_and_jj_spawns_are_only_the_allowed_ones() {
+        const ALLOWED: [(&str, &str, usize); 4] = [
+            // Only reads the sanitized PATH to pin Git; never spawned.
+            ("workspace.rs", "Command::new(\"git\")", 1),
+            // `rev-parse` runs no program the checkout names.
+            ("skills/adapter.rs", "Command::new(\"git\")", 1),
+            // `config --global --get` with no checkout: reads the user's global config only.
+            ("cloud_agents/credentials.rs", "Command::new(\"git\")", 1),
+            // `config`/`var` reads with `core.fsmonitor=false`; runs no hooks or filters.
+            ("local_models/tools/git.rs", "Command::new(\"git\")", 1),
+        ];
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk(&src, &mut files);
+        assert!(files.len() > 100, "the scan sees the whole tree");
+        let mut found = Vec::new();
+        for path in files {
+            let relative = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+            let source = std::fs::read_to_string(&path).unwrap();
+            if relative.split('/').any(|part| part == "tests" || part == "tests.rs" || part.ends_with("_tests.rs"))
+                || source.contains("\n#![cfg(test)]")
+                || source.starts_with("#![cfg(test)]")
+            {
+                continue;
+            }
+            let code = strip_test_modules(&source);
+            for pattern in ["Command::new(\"git\")", "Command::new(\"jj\")"] {
+                let count = code.matches(pattern).count();
+                if count > 0 {
+                    found.push((relative.clone(), pattern, count));
+                }
+            }
+        }
+        found.sort();
+        let mut allowed: Vec<_> = ALLOWED.iter().map(|(file, pattern, count)| ((*file).to_owned(), *pattern, *count)).collect();
+        allowed.sort();
+        assert_eq!(found, allowed, "a new plain git/jj spawn must use isolated_command or be allowlisted with a reason");
+    }
+
+    /// `source` without its inline `#[cfg(test)]`/`#[cfg(all(test, …))]` modules, by brace
+    /// matching that skips string and char literals.
+    fn strip_test_modules(source: &str) -> String {
+        let mut out = String::new();
+        let mut rest = source;
+        loop {
+            let next = ["#[cfg(test)]", "#[cfg(all(test"].iter().filter_map(|tag| rest.find(tag)).min();
+            let Some(at) = next else { break };
+            let after = &rest[at..];
+            let line_end = after.find('\n').map_or(after.len(), |end| end + 1);
+            let item = after[line_end..].trim_start();
+            if !(item.starts_with("mod ") && item.split_once('\n').is_some_and(|(line, _)| line.trim_end().ends_with('{'))) {
+                out.push_str(&rest[..at + line_end]);
+                rest = &rest[at + line_end..];
+                continue;
+            }
+            out.push_str(&rest[..at]);
+            let body = &rest[at + line_end..];
+            let open = body.find('{').unwrap();
+            let bytes = body.as_bytes();
+            let (mut depth, mut i, mut end) = (0usize, open, body.len());
+            while i < bytes.len() {
+                match bytes[i] {
+                    b'"' => {
+                        i += 1;
+                        while i < bytes.len() && bytes[i] != b'"' {
+                            i += if bytes[i] == b'\\' { 2 } else { 1 };
+                        }
+                    }
+                    b'\'' if bytes.get(i + 2) == Some(&b'\'') => i += 2,
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = i + 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            rest = &body[end..];
+        }
+        out.push_str(rest);
+        out
     }
 
     /// The non-test part of a source file.

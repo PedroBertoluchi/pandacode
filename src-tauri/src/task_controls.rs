@@ -58,12 +58,33 @@ async fn live_goal(
         .map_err(|_| "The agent stopped.".to_string())?
 }
 
+/// The running agent's input for a goal request, checked under the agents lock: a web tab's
+/// (`attended: false`) or an unflagged change never reaches a run with computer tools; only the
+/// window's (`attended: true`) does. Get always passes.
+fn running_goal_input(
+    state: &AppState,
+    session_id: &str,
+    request: &GoalRequest,
+    attended: Option<bool>,
+) -> Result<Option<UnboundedSender<RunInput>>> {
+    let agents = crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?;
+    let Some(agent) = agents.get(session_id) else { return Ok(None) };
+    if !matches!(request, GoalRequest::Get) {
+        crate::message_queue::refuse_unattended_into_computer_run(
+            session_id,
+            crate::turn_origin::goal_origin(attended),
+        )?;
+    }
+    Ok(Some(agent.input.clone()))
+}
+
 #[tauri::command]
 pub(super) async fn task_goal(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     request: GoalRequest,
+    attended: Option<bool>,
 ) -> Result<Option<GoalState>> {
     if !matches!(request, GoalRequest::Get) {
         let store = state.store.lock().map_err(|e| e.to_string())?;
@@ -88,13 +109,7 @@ pub(super) async fn task_goal(
             return Err("Enter a goal under 32 KiB and an optional positive token budget.".into());
         }
     }
-    let running = state
-        .agents
-        .lock()
-        .map_err(|e| e.to_string())?
-        .get(&session_id)
-        .map(|a| a.input.clone());
-    if let Some(input) = running {
+    if let Some(input) = running_goal_input(&state, &session_id, &request, attended)? {
         return live_goal(input, request).await;
     }
     if matches!(request, GoalRequest::Get) {
@@ -137,15 +152,15 @@ pub(super) async fn task_goal(
         GoalRequest::Set { objective, .. } => objective.clone(),
         _ => "Goal control".into(),
     };
+    let origin = crate::turn_origin::goal_request_origin(&session_id, &request, attended);
     let (tx, rx) = oneshot::channel();
     launch_operation(
         app,
         state,
         session_id,
-        Some(text),
-        None,
-        None,
-        Some(GoalLaunch { request, reply: tx }),
+        text,
+        GoalLaunch { request, reply: tx },
+        origin,
     )
     .await?;
     tokio::time::timeout(std::time::Duration::from_secs(45), rx)
@@ -162,14 +177,18 @@ pub(super) async fn codex_command(
     state: State<'_, AppState>,
     session_id: String,
     request: command_operations::Request,
+    attended: Option<bool>,
 ) -> Result<Value> {
-    let (_, cwd) = context(&state, &session_id)?;
-    if matches!(request, command_operations::Request::Logout)
-        && !crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?.is_empty()
-    {
-        return Err("Stop running tasks before signing out.".into());
-    }
-    command_operations::execute(&cwd, request).await
+    crate::tab_scoped(attended, async {
+        let (_, cwd) = context(&state, &session_id)?;
+        if matches!(request, command_operations::Request::Logout)
+            && !crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?.is_empty()
+        {
+            return Err("Stop running tasks before signing out.".into());
+        }
+        command_operations::execute(&cwd, request).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -485,8 +504,9 @@ pub(super) async fn fork_codex_task(
     state: State<'_, AppState>,
     session_id: String,
     remote_id: Option<String>,
+    attended: Option<bool>,
 ) -> Result<Session> {
-    fork_codex(&state, session_id, remote_id).await
+    crate::tab_scoped(attended, fork_codex(&state, session_id, remote_id)).await
 }
 
 /// `/fork`: the task lease refuses a team worker's session, and so does this explicitly, so a
@@ -600,18 +620,17 @@ fn existing_codex_task(store: &Store, remote_id: &str) -> Result<Option<String>>
 pub(super) async fn archive_codex_task(
     state: State<'_, AppState>,
     session_id: String,
+    attended: Option<bool>,
 ) -> Result<()> {
-    let _lease = TaskLease::acquire(&state, &session_id)?;
-    let (task, cwd) = context(&state, &session_id)?;
-    if let Some(remote) = task.resume_id {
-        command_operations::mutate_thread(
-            &cwd,
-            &remote,
-            command_operations::ThreadMutation::Archive,
-        )
-        .await?;
-    }
-    mark_archived(&state.store, &session_id)
+    crate::tab_scoped(attended, async {
+        let _lease = TaskLease::acquire(&state, &session_id)?;
+        let (task, cwd) = context(&state, &session_id)?;
+        if let Some(remote) = task.resume_id {
+            command_operations::mutate_thread(&cwd, &remote, command_operations::ThreadMutation::Archive).await?;
+        }
+        mark_archived(&state.store, &session_id)
+    })
+    .await
 }
 
 fn mark_archived(store: &Mutex<Store>, session_id: &str) -> Result<()> {
@@ -833,13 +852,15 @@ pub(super) async fn rename_task(state: &AppState, sid: &str, title: &str) -> Res
         .update(sid, Some(title.into()), None, None, None)
 }
 
-#[tauri::command]
-pub(super) async fn start_harness_terminal(
+/// A harness console for `origin`: one a web tab opened (unattended) starts isolated while
+/// computer use is on, or is refused (`disclaim::launching_as`).
+pub(super) async fn start_harness_terminal_as(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     cols: u16,
     rows: u16,
+    origin: crate::turn_origin::Origin,
 ) -> Result<String> {
     let (lease, task, cwd) = console_task(&state, &session_id)?;
     let store = state.store.clone();
@@ -873,17 +894,15 @@ pub(super) async fn start_harness_terminal(
             );
         }
         let pinned = crate::checkout::open_checkout_dir(&cwd)?;
-        let cmd = terminal::prepare_harness_command(
-            &terminal::HarnessContext {
-                session_id: &session_id,
-                provider: &task.provider,
-                resume_id: task.resume_id.as_deref(),
-                model: Some(&task.model),
-                reasoning_effort: task.reasoning_effort.as_deref(),
-                mode: &task.mode,
-            },
-            &cwd,
-        )?;
+        let context = terminal::HarnessContext {
+            session_id: &session_id,
+            provider: &task.provider,
+            resume_id: task.resume_id.as_deref(),
+            model: Some(&task.model),
+            reasoning_effort: task.reasoning_effort.as_deref(),
+            mode: &task.mode,
+        };
+        let cmd = crate::disclaim::launching_as(origin.is_unattended(), || terminal::prepare_harness_command(&context, &cwd))?;
         // Register the pending live harness under a brief `agents` -> `task_mode_gate::write`
         // -> `store` -> `terms` -> `LIVE_HARNESSES` critical section so Connect fail-closes
         // immediately with zero TOCTOU window, then drop every global lock before spawning
@@ -980,6 +999,30 @@ mod command_tests {
             shutdown: AtomicU8::new(0),
         }
     }
+    #[test]
+    fn a_web_tab_goal_change_never_reaches_a_live_computer_run() {
+        let state = state();
+        let task = uuid::Uuid::new_v4().to_string();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        state.agents.lock().unwrap().insert(task.clone(), RunningAgent::new(tx, Arc::new(AtomicBool::new(false))));
+        let _run = crate::turn_origin::computer_run(&task, true);
+        let set = GoalRequest::Set { objective: "Ship".into(), token_budget: None };
+        for request in [set.clone(), GoalRequest::Pause, GoalRequest::Resume, GoalRequest::Clear] {
+            let refused = running_goal_input(&state, &task, &request, Some(false)).err().unwrap();
+            assert!(refused.starts_with("Not delivered"), "{refused}");
+        }
+        assert!(rx.try_recv().is_err(), "nothing reached the agent");
+        assert!(running_goal_input(&state, &task, &set, None).unwrap_err().starts_with("Not delivered"), "a missing flag is unattended");
+        assert!(running_goal_input(&state, &task, &set, Some(true)).unwrap().is_some());
+        assert!(running_goal_input(&state, &task, &GoalRequest::Get, Some(false)).unwrap().is_some());
+        let input = running_goal_input(&state, &task, &set, Some(true)).unwrap().unwrap();
+        let (reply, _) = oneshot::channel();
+        input.send(RunInput::Goal { request: set, reply }).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(RunInput::Goal { request: GoalRequest::Set { .. }, .. })));
+        drop(_run);
+        crate::turn_origin::forget_session(&task);
+    }
+
     #[test]
     fn archive_waits_for_design_mutation_authorization() {
         let state = state();

@@ -8,8 +8,8 @@ export interface PreviewSchedulesHost {
   emit(name: string, payload: unknown): void;
   /** Delivers a fired schedule's message to its thread. */
   send(sessionId: string, text: string): Promise<void>;
-  /** Creates a task in the template's project with its harness and model; returns its id. */
-  createTask(templateId: string, title: string, description: string): Promise<string>;
+  /** Creates a task in the template's project; returns its id. */
+  createTask(templateId: string, title: string, description: string, agent: Pick<TaskSchedule, 'agentProvider' | 'agentModel'>): Promise<string>;
 }
 
 const MINUTE = 60_000;
@@ -23,10 +23,10 @@ function seed(host: PreviewSchedulesHost): TaskSchedule[] {
   const [first, second] = host.sessions();
   if (!first) return [];
   const now = Date.now();
-  const base = { projectId: first.projectId, projectName: '', sessionTitle: '', watchSessionTitle: null, days: [] as number[], intervalMinutes: null, timeOfDay: null, watchSessionId: null, onlyOnSuccess: false, lastRunAt: null, enabled: true, createdBySession: null, runCount: 0, maxRuns: null, workflowId: null, chainFromId: null, newTask: false, lastTaskId: null, createdAt: now - 3600_000, updatedAt: now - 3600_000 } as const;
+  const base = { projectId: first.projectId, projectName: '', sessionTitle: '', watchSessionTitle: null, days: [] as number[], intervalMinutes: null, timeOfDay: null, watchSessionId: null, onlyOnSuccess: false, lastRunAt: null, enabled: true, createdBySession: null, runCount: 0, maxRuns: null, workflowId: null, chainFromId: null, newTask: false, lastTaskId: null, agentProvider: null, agentModel: null, createdAt: now - 3600_000, updatedAt: now - 3600_000 } as const;
   const list: TaskSchedule[] = [
     { ...base, id: 'sched-1', sessionId: first.id, title: 'Check the CI run', prompt: 'Check whether CI passed on this branch and fix anything red.', kind: 'once', nextRunAt: now + 12 * MINUTE, createdBy: 'agent', createdBySession: first.id, maxRuns: 1 },
-    { ...base, id: 'sched-2', sessionId: first.id, title: 'Morning summary', prompt: 'Summarize what changed overnight.', kind: 'weekdays', timeOfDay: '09:00', nextRunAt: nextAt({ sessionId: first.id, title: '', prompt: '', kind: 'weekdays', timeOfDay: '09:00' }, now), createdBy: 'user', runCount: 4, lastRunAt: now - 8 * 60 * MINUTE },
+    { ...base, id: 'sched-2', sessionId: first.id, title: 'Morning summary', prompt: 'Summarize what changed overnight.', kind: 'weekdays', timeOfDay: '09:00', nextRunAt: nextAt({ sessionId: first.id, title: '', prompt: '', kind: 'weekdays', timeOfDay: '09:00' }, now), createdBy: 'user', runCount: 4, lastRunAt: now - 8 * 60 * MINUTE, agentProvider: 'codex', agentModel: 'gpt-5.2-codex' },
   ];
   if (second) list.push({ ...base, id: 'sched-3', sessionId: second.id, projectId: second.projectId, title: 'Review after build', prompt: 'Review the build output and report regressions.', kind: 'after', watchSessionId: first.id, onlyOnSuccess: true, nextRunAt: null, createdBy: 'user' });
   const started = second ?? first;
@@ -76,6 +76,7 @@ function validate(input: ScheduleInput, now: number): void {
   if (input.kind === 'once' && !(input.runAt && input.runAt > now - MINUTE)) throw new Error('Pick a time in the future.');
   if (input.newTask && input.kind === 'after') throw new Error('A new-task schedule needs a clock: once, interval, daily, weekdays or weekly.');
   if (input.kind === 'after' && (!input.watchSessionId || input.watchSessionId === input.sessionId)) throw new Error('Pick another task to follow.');
+  if (Boolean(input.agentProvider) !== Boolean(input.agentModel)) throw new Error('Pick both an agent and its model, or neither.');
 }
 
 /** The native trace (`schedules.rs`) for a Run now: header, then labelled lines. */
@@ -109,6 +110,7 @@ export async function invokeSchedules<T>(command: string, args: Record<string, a
         onlyOnSuccess: input.onlyOnSuccess ?? false, maxRuns: input.maxRuns ?? null, nextRunAt: nextAt(input, now), updatedAt: now,
         workflowId: input.workflowId ?? previous?.workflowId ?? null, chainFromId: input.chainFromId ?? previous?.chainFromId ?? null,
         newTask: input.newTask ?? false, lastTaskId: previous?.lastTaskId ?? null,
+        agentProvider: input.agentProvider ?? null, agentModel: input.agentProvider ? input.agentModel ?? null : null,
       } as TaskSchedule);
       if (previous) return replace(next);
       schedules = [...schedules, next]; host.emit('schedules-changed', { sessionId: next.sessionId });
@@ -120,7 +122,7 @@ export async function invokeSchedules<T>(command: string, args: Record<string, a
     case 'schedule_run_now': {
       const s = find(args.scheduleId);
       const d = new Date(now), pad = (n: number) => String(n).padStart(2, '0');
-      const target = s.newTask ? await host.createTask(s.sessionId, `${s.title} · ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`, s.prompt) : s.sessionId;
+      const target = s.newTask ? await host.createTask(s.sessionId, `${s.title} · ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`, s.prompt, s) : s.sessionId;
       const run: ScheduleRun = { id: `run-${crypto.randomUUID()}`, scheduleId: s.id, sessionId: target, title: s.title, at: now, outcome: 'started', detail: s.newTask ? 'Started a new task' : 'Woke the thread', sequence: s.runCount + 1, manual: true };
       runs = [run, ...runs];
       // Like the native advance: a once schedule is spent after it runs, and so is one at its run limit.

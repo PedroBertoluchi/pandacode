@@ -260,16 +260,16 @@ impl Run for CloneRepo {
             }
             let app = ctx.app.clone();
             let (job_repo, job_app) = (repo.clone(), app.clone());
-            tauri::async_runtime::spawn(async move {
+            tauri::async_runtime::spawn(crate::disclaim::carried(async move {
                 let worker_repo = job_repo.clone();
-                let outcome = tauri::async_runtime::spawn_blocking(move || clone_now(&job_app, &worker_repo, name.as_deref())).await.map_err(|e| e.to_string()).and_then(|r| r);
+                let outcome = tauri::async_runtime::spawn_blocking(crate::disclaim::carry(move || clone_now(&job_app, &worker_repo, name.as_deref()))).await.map_err(|e| e.to_string()).and_then(|r| r);
                 let home = crate::agent_usage_providers::home();
                 let state = outcome.unwrap_or_else(|error| CloneState::Failed(phone_clone_error(&error, home.as_deref())));
                 if matches!(state, CloneState::Done { existing: false, .. }) {
                     let _ = app.emit("sessions-changed", ());
                 }
                 let _ = with_clones(|clones| clones.finish(&job_repo, state, Instant::now()));
-            });
+            }));
             Ok(CloneState::Cloning.reply(&repo))
         })
     }
@@ -425,7 +425,7 @@ async fn start_chat(app: &tauri::AppHandle, from: &str, full_access: bool, start
     // The caller mirrors the chat from its first event.
     super::super::host::follow(app, from, &task.id);
     let _ = app.emit("sessions-changed", ());
-    if let Err(error) = crate::send_message(app.clone(), state, task.id.clone(), start.prompt, Some(start.image_ids), None).await {
+    if let Err(error) = crate::send_prompt(app.clone(), state, task.id.clone(), start.prompt, Some(start.image_ids), crate::turn_origin::Origin::Unattended).await {
         // The chat is made: answer with it, so the phone can open it (Round 11).
         let _ = app.emit("sessions-changed", ());
         let mut reply = super::super::start::made_but_not_sent(&task.id, error);
@@ -482,7 +482,7 @@ mod tests {
         let body = &body[..body.find("\n}\n").unwrap()];
         let claim = body.find("images::claim(app, from, &start.image_ids)").unwrap();
         let restore = body.find("images::restore(app, from, &start.image_ids)").expect("restored on failure");
-        assert!(claim < restore && restore < body.find("crate::send_message(").unwrap());
+        assert!(claim < restore && restore < body.find("crate::send_prompt(").unwrap());
     }
 
     /// Round 11: a chat made before its message failed is answered (and remembered) with its
@@ -493,7 +493,7 @@ mod tests {
         let body = &source[source.find("async fn start_chat").unwrap()..];
         let body = &body[..body.find("\n}\n").unwrap()];
         assert!(!body.contains("None).await?;"), "a send failure no longer drops the made chat");
-        assert!(body.find("crate::send_message(").unwrap() < body.find("made_but_not_sent(&task.id, error)").unwrap());
+        assert!(body.find("crate::send_prompt(").unwrap() < body.find("made_but_not_sent(&task.id, error)").unwrap());
         let recent = &source[source.find("impl Run for RecentRepos").unwrap()..];
         assert!(recent[..recent.find("\n}\n").unwrap()].contains("repo_projects(projects, &bots)"));
         let project = |id: &str, path: std::path::PathBuf| crate::storage::Project { id: id.into(), name: id.into(), display_name: None, path: path.to_string_lossy().into_owned(), added_order: 0 };

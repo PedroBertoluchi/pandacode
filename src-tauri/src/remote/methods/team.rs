@@ -167,9 +167,9 @@ async fn installed_harnesses(app: &tauri::AppHandle, discover: bool) -> Vec<Harn
         .collect();
     // One blocking read of every candidate's login; a probe that cannot tell answers `None` and
     // keeps that harness (an API-key harness may have no login file).
-    let logins: HashMap<String, Option<bool>> = tauri::async_runtime::spawn_blocking(move || {
+    let logins: HashMap<String, Option<bool>> = tauri::async_runtime::spawn_blocking(crate::disclaim::carry(move || {
         ids.into_iter().map(|id| { let state = crate::account_pool::default_signed_in(&id); (id, state) }).collect()
-    })
+    }))
     .await
     .unwrap_or_default();
     let mut harnesses = Vec::new();
@@ -310,7 +310,7 @@ async fn prepare_team(app: &tauri::AppHandle, from: &str, start: &start::Start, 
     };
     // The caller mirrors the task from its first event.
     super::super::host::follow(app, from, &task.id);
-    if let Err(error) = architect::architect_configure(app.clone(), app.state(), task.id.clone(), Some(config), lead, profile_id).await {
+    if let Err(error) = architect::architect_configure(app.clone(), app.state(), task.id.clone(), Some(config), lead, profile_id, Some(false)).await {
         // A task that never got its team would run as a single agent: it goes again.
         let _ = crate::task_deletion::delete_state(&app.state::<AppState>(), &task.id);
         let _ = app.emit("sessions-changed", ());
@@ -420,7 +420,9 @@ impl Run for SetCouncil {
             // state, and the lead it wakes may dispatch workers.
             allow_task_mode(&drivable_task(ctx.app, ctx.from, &session_id, ctx.full_access).await?.mode, None, ctx.full_access)?;
             super::allow_remote_team_for(&ctx.state(), &session_id, ctx.full_access).await?;
-            let team = architect::architect_set_council(ctx.app.clone(), ctx.state(), session_id, council).await?;
+            // Nobody at this Mac changed it: the lead turn it may start is unattended, as `team.resume`'s is.
+            crate::turn_origin::wake_unattended(&session_id);
+            let team = architect::architect_set_council(ctx.app.clone(), ctx.state(), session_id, council, Some(false)).await?;
             team.map_or_else(|| Err("This task has no team.".into()), |team| Ok(council_reply(team)))
         })
     }
@@ -442,7 +444,9 @@ impl Run for CouncilAccept {
             // Accepting wakes an idle lead once to finish, so it is gated exactly as Resume is.
             allow_task_mode(&drivable_task(ctx.app, ctx.from, &session_id, ctx.full_access).await?.mode, None, ctx.full_access)?;
             super::allow_remote_team_for(&ctx.state(), &session_id, ctx.full_access).await?;
-            Ok(council_reply(architect::architect_council_accept(ctx.app.clone(), ctx.state(), session_id).await?))
+            // Nobody at this Mac accepted: the lead's finishing turn is unattended, as `team.resume`'s is.
+            crate::turn_origin::wake_unattended(&session_id);
+            Ok(council_reply(architect::architect_council_accept(ctx.app.clone(), ctx.state(), session_id, Some(false)).await?))
         })
     }
 }

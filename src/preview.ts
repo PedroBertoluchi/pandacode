@@ -1,5 +1,7 @@
 import type { VoiceConfiguration, VoiceProfileInput, VoiceEvent, VoiceFailure, VoiceLocalCatalog, VoiceLocalModel, VoiceMicDevice, VoicePreferences } from './voice-types';
 import { VOICE_CANCELLED } from './voice-types';
+import { encodeRenderSegment, type RenderOp } from './render-segment';
+import type { LoomTelemetry } from './bridge';
 import realVoiceCatalog from '../src-tauri/src/voice/local/catalog.json';
 import { previewHub, previewRepos } from './preview-github-hub';
 import { createPreviewFileExplorer } from './preview-file-explorer';
@@ -20,6 +22,7 @@ import { createPreviewTurnChanges } from './preview-turn-changes';
 // Bundled with the preview, not lazily imported: a late module load during a paused test clock stalled startup.
 import { invokeBots, previewBotBusy } from './preview-bots';
 import { invokeRemote, previewRemoteStart } from './preview-remote';
+import { installPreviewComputer, invokeComputer } from './preview-computer';
 import { installPandaOsHooks, invokePandaOs, isPreviewInstallChat, requirePreviewInstallHarness } from './preview-pandaos';
 import { PANDAOS_INSTALL_MODE_LOCKED, PANDAOS_INSTALL_TEAM_LOCKED } from './pandaos-core';
 import { assertDesignWritable, createPreviewDesign } from './preview-design';
@@ -29,6 +32,7 @@ import { createPreviewSkills } from './preview-skills';
 import { createPreviewSkillManager } from './preview-skill-manager';
 import { previewCapabilities } from './preview-capabilities';
 import { recipesCommand } from './preview-recipes';
+import { hasChosenProjectIcon, invokeProjectIcons } from './preview-project-icons';
 import { openCodePreviewKey, openCodePreviewModels, previewOpenCodeChoices, previewOpenCodeSelection } from './preview-opencode';
 const turnChanges = createPreviewTurnChanges();
 const now = Date.now();
@@ -201,6 +205,7 @@ function previewRoute(text: string, pool: { provider: string; model: string; nam
 }
 let previewClaudeMode: 'inherit' | 'subscription' = 'inherit';
 let previewClaudeRefresh = true;
+let previewClaudeCodeMode = false;
 let previewTelemetryOff = false;
 /** A sample of `providers/privacy.rs` COVERAGE, one row per status. */
 const previewPrivacy = () => ({ off: previewTelemetryOff, harnesses: [
@@ -218,7 +223,7 @@ const previewEnvState = { global: [] as PreviewEnvEntry[], providers: {} as Reco
 const previewEnvEntries = (vars: PreviewEnvEntry[]) => vars.map(entry => entry.secret ? { name: entry.name, secret: true } : { name: entry.name, secret: false, value: entry.value ?? '' });
 function previewProviderConfiguration(): Record<string, unknown> {
   return {
-    executablePaths: {}, claudeConnectionMode: previewClaudeMode, claudeCliRefresh: previewClaudeRefresh,
+    executablePaths: {}, claudeConnectionMode: previewClaudeMode, claudeCliRefresh: previewClaudeRefresh, claudeCodeMode: previewClaudeCodeMode,
     globalEnvironment: previewEnvEntries(previewEnvState.global),
     environment: Object.fromEntries(Object.entries(previewEnvState.providers).map(([provider, vars]) => [provider, previewEnvEntries(vars)])),
     useGlobalEnvironment: previewEnvState.useGlobal,
@@ -357,10 +362,21 @@ function previewSignInDone(id: string): void {
 let previewBambooedConnected = new URLSearchParams(location.search).get('bambooed') === 'connected';
 let previewBambooedSignIn: number | undefined;
 const BAMBOOED_PREVIEW_DONE_MS = 1500;
+const PREVIEW_PANDADIVE_MODELS: ProviderModel[] = [
+  { id: 'pandadive', name: 'PandaDive (Bambooed)', description: 'Drives an @app by sight on your monthly PandaDive steps', reasoningEfforts: [], defaultReasoningEffort: null, contextWindow: null },
+  { id: 'pandadive-fast', name: 'PandaDive Super Fast (Bambooed)', description: 'Faster PandaDive on its own monthly allowance', reasoningEfforts: [], defaultReasoningEffort: null, contextWindow: null },
+];
+/** PandaDive's quota on the Bambooed card; `window.__pandadiveStep()` stands in for a step's live `pandadive-quota`. */
+let previewPandaDiveQuota = { plan: 'plus', metered: false, monthlyLimit: 1800, monthlyUsed: 312, monthlyRemaining: 1488, pricePerStepUsd: 0.015, creditsUsd: 4.5, gpuCapReached: false,
+  fast: { available: true, metered: false, monthlyLimit: 2500, monthlyUsed: 40, monthlyRemaining: 2460, maxStepsPerTask: 100, pricePerStepUsd: 0.008, gpuCapReached: false } };
+(window as unknown as { __pandadiveStep: () => void }).__pandadiveStep = () => {
+  previewPandaDiveQuota = { ...previewPandaDiveQuota, monthlyUsed: previewPandaDiveQuota.monthlyUsed + 1, monthlyRemaining: previewPandaDiveQuota.monthlyRemaining - 1 };
+  emit('pandadive-quota', previewPandaDiveQuota);
+};
 // An if chain, not a switch: specs patch the first command switch in this file to record calls.
 function previewBambooed(command: string): unknown {
   if (command === 'bambooed_status') return previewBambooedConnected
-    ? { connected: true, signingIn: false, usage: { plan: 'plus', month: '2026-12', requests: 42, flagshipWordsUsed: 12400, flagshipWordsMonthly: 150000, flagshipWordsRemaining: 137600, creditsUsd: 4.5 } }
+    ? { connected: true, signingIn: false, usage: { plan: 'plus', month: '2026-12', requests: 42, flagshipWordsUsed: 12400, flagshipWordsMonthly: 150000, flagshipWordsRemaining: 137600, creditsUsd: 4.5 }, pandadive: previewPandaDiveQuota }
     : { connected: false, signingIn: previewBambooedSignIn !== undefined };
   if (command === 'bambooed_sign_in_start') {
     if (previewBambooedSignIn !== undefined) throw new Error('A Bambooed sign-in is already running.');
@@ -414,7 +430,8 @@ function remoteCatalog(id: ProviderId): ProviderModel[] {
   return id === 'codex' ? ['gpt-5-codex', 'gpt-5'].map(model => fallbackModel('codex', model)) : [];
 }
 const catalogs: Record<ProviderId, ProviderModel[]> = {
-  get local() { return previewLocalProviderModels(); },
+  // PandaDive rides the Local harness while Bambooed is connected (src-tauri/src/pandadive/turn.rs).
+  get local() { return [...previewLocalProviderModels(), ...(previewBambooedConnected ? PREVIEW_PANDADIVE_MODELS : [])]; },
   // Recorded from `kilo acp` 7.3.41; efforts belong to its current model only.
   kilo: [
     { id: 'kilo/stealth/claude-sonnet-4.6', name: 'Kilo Gateway/Stealth: Claude Sonnet 4.6 (20% off)', description: '', reasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'].map(id => ({ id, name: id, description: '' })), defaultReasoningEffort: 'none' },
@@ -519,7 +536,8 @@ const catalogs: Record<ProviderId, ProviderModel[]> = {
   ],
   // Mirrors the session/create settings snapshot recorded from zcode app-server 3.16.3.
   zcode: [
-    { id: 'zcproxy/GLM-5.3', name: 'zcproxy/GLM-5.3', description: 'OmniRouter', reasoningEfforts: ['low', 'high', 'max'].map(effort => ({ id: effort, name: effort[0].toUpperCase() + effort.slice(1), description: '' })), defaultReasoningEffort: 'max', contextWindow: 200000 },
+    { id: 'zcproxy/GLM-5.3', name: 'zcproxy/GLM-5.3', description: 'OmniRouter', reasoningEfforts: ['low', 'high', 'max'].map(effort => ({ id: effort, name: effort[0].toUpperCase() + effort.slice(1), description: '' })), defaultReasoningEffort: 'max', contextWindow: 200000, maxOutputTokens: 131072 },
+    { id: 'zcproxy/GLM-5.3-Flash', name: 'zcproxy/GLM-5.3-Flash', description: 'OmniRouter', reasoningEfforts: ['low', 'high', 'max'].map(effort => ({ id: effort, name: effort[0].toUpperCase() + effort.slice(1), description: '' })), defaultReasoningEffort: 'max', contextWindow: 200000, imageInput: true },
   ],
 };
 // `?bench=diff` (or localStorage `pandacode.bench` = `diff`) adds synthetic, deterministic
@@ -855,6 +873,25 @@ function studioDesignChanged(args: Record<string, any>, kind: 'board' | 'system'
 previewProgress.onChange = sessionId => emit('progress-changed', { sessionId });
 // Tests: deliver a native event, e.g. a background refresh of the open channel.
 (window as any).__previewEmit = emit;
+/** Like native `computer_status().approvals/handoffs`: the payloads of the prompts and handoffs still open, kept in step
+ *  with their events. `window.__previewComputerPendingSeed` (set before load, e.g. `addInitScript`) stands for native still
+ *  holding them across a reload: `[{ kind: 'approval' | 'handoff', ...payload }]`, emitted at install before any listener. */
+const computerOpen = new Map<string, { kind: 'approvals' | 'handoffs'; payload: unknown }>();
+installPreviewComputer((name, payload) => {
+  const id = (payload as { id?: unknown } | null)?.id;
+  if (typeof id === 'string') {
+    if (name === 'computer-approval') computerOpen.set(id, { kind: 'approvals', payload });
+    else if (name === 'computer-handoff') computerOpen.set(id, { kind: 'handoffs', payload });
+    else if (name === 'computer-approval-done' || name === 'computer-handoff-done') computerOpen.delete(id);
+  }
+  emit(name, payload);
+});
+for (const { kind, ...request } of (window as any).__previewComputerPendingSeed ?? []) {
+  (window as any)[kind === 'handoff' ? '__previewComputerHandoff' : '__previewComputerApproval'](request);
+}
+function computerPending(kind: 'approvals' | 'handoffs'): unknown[] {
+  return [...computerOpen.values()].filter(open => open.kind === kind).map(open => open.payload);
+}
 /** What the app told the native side about pre-warming and the visible thread (tests read `window.__previewHints`). */
 const previewHints: {
   prewarm?: string[];
@@ -1115,7 +1152,13 @@ const previewQueueHolds = new Map<string, string>();
 let previewHoldSeq = 0;
 
 /** Preview queues persist in localStorage so a reload behaves like a restart. */
-type PreviewQueued = { id: string; sessionId: string; position: number; text: string; attachments: unknown[]; createdAt: number; updatedAt: number };
+/** As turn_origin: each task's last run origin (unattended or not), and the entries `queue_take` handed out by origin.
+ *  A send is unattended unless `attended: true`, an entry taken attended or a `followUp` of an attended run says otherwise. */
+const previewRunOrigins = new Map<string, boolean>();
+const previewTakenUnattended = new Set<string>(), previewTakenAttended = new Set<string>();
+const previewFollowUp = (sessionId: string, followUp: unknown) => followUp === true && (previewRunOrigins.get(sessionId) ?? true);
+const previewSendUnattended = (sessionId: string, args: Record<string, unknown>) => (args.queueEntryId ? !previewTakenAttended.has(String(args.queueEntryId)) : args.followUp !== true && args.attended !== true) || previewFollowUp(sessionId, args.followUp);
+type PreviewQueued = { id: string; sessionId: string; position: number; text: string; attachments: unknown[]; createdAt: number; updatedAt: number; unattended: boolean };
 function previewQueue(): PreviewQueued[] {
   try { return (JSON.parse(localStorage.getItem('pandacode.preview.queue') ?? '[]') as PreviewQueued[]).filter(e => sessions.some(task => task.id === e.sessionId)).sort((a, b) => a.sessionId.localeCompare(b.sessionId) || a.position - b.position); } catch { return []; }
 }
@@ -1840,6 +1883,22 @@ async function previewVoice(command: string, args: Record<string, any>): Promise
 const botProjectIds = new Set<string>();
 const OPEN_PAGE_LIMIT = 50, PAGE_LIMIT = 100, OPEN_PAGE_MAX_BYTES = 512 * 1024, PAGE_MAX_BYTES = 2 * 1024 * 1024, MIN_PAGE_MAX_BYTES = 160 * 1024;
 const previewEncoder = new TextEncoder();
+const loomStats: LoomTelemetry = { observedSessions: 0, foldedText: 0, foldedTools: 0, writePaths: 0, compiledSegments: 0 };
+const coldSummaries = new Map<string, string>();
+// Literal phrase with a last-token prefix, without a SQLite dependency.
+const coldTokens = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(' ') ?? '';
+// Exercise the binary transport with a small Markdown subset. Unrecognized
+// syntax (including HTML) stays inert text, just as on the native wire.
+function previewLoomSegment(markdown: string): Uint8Array {
+  const strings: string[] = [], ops: RenderOp[] = [];
+  for (const block of markdown.trim().split(/\r?\n\s*\r?\n/)) {
+    if (!block) continue;
+    const heading = /^(#{1,4}) (.+)$/.exec(block);
+    ops.push({ op: 'OpenAllowedTag', tagId: heading ? 8 + heading[1].length : 0 },
+      { op: 'Text', strIdx: strings.push(heading?.[2] ?? block) - 1 }, { op: 'Close' });
+  }
+  return encodeRenderSegment({ strings, ops });
+}
 function isBotProject(projectList: Project[], projectId: string): boolean {
   return botProjectIds.has(projectId) || Boolean(projectList.find(project => project.id === projectId)?.path.startsWith('/Users/you/PandaCode Bots/'));
 }
@@ -1854,15 +1913,26 @@ function previewWorkspaceImage(path: unknown): string {
 export async function invoke<T>(command: string, args: Record<string, any>): Promise<T> {
   if (command.startsWith('local_models_') || command.startsWith('local_monitor_')) return invokeLocalModels<T>(command, args, emit);
   if (command.startsWith('voice_')) return await previewVoice(command, args) as T;
+  if (command === 'computer_apps') {
+    // Running GUI apps for `@` mentions (app-mentions.ts); recorded like the other computer calls.
+    ((window as any).__computerCalls ??= []).push({ command, args });
+    return [{ name: 'Notes', bundleId: 'com.apple.Notes' }, { name: 'Safari', bundleId: 'com.apple.Safari' }, { name: 'Visual Studio Code', bundleId: 'com.microsoft.VSCode' }] as T;
+  }
+  if (command === 'computer_status') {
+    // Read when the command runs, like the rest of the mock's status.
+    const open = { approvals: computerPending('approvals'), handoffs: computerPending('handoffs') };
+    return { ...(await invokeComputer<Record<string, unknown>>(command, args)), ...open } as T;
+  }
+  if (command.startsWith('computer_')) return invokeComputer<T>(command, args);
   if (/^schedules?_|^scheduler_/.test(command)) return (await import('./preview-schedules')).invokeSchedules<T>(command, args, {
     sessions: () => sessions.map(s => ({ id: s.id, title: s.title, projectId: s.projectId })),
     projects: () => projects,
     emit,
     send: async (sessionId, text) => { await invoke('send_message', { sessionId, text }); },
-    createTask: async (templateId, title, description) => {
+    createTask: async (templateId, title, description, agent) => {
       const template = sessions.find(s => s.id === templateId);
       if (!template) throw new Error('The template thread no longer exists.');
-      return (await invoke<Session>('create_board_task', { projectId: template.projectId, provider: template.provider, model: template.model, mode: template.mode, title, description })).id;
+      return (await invoke<Session>('create_board_task', { projectId: template.projectId, provider: agent.agentProvider ?? template.provider, model: agent.agentModel ?? template.model, mode: template.mode, title, description })).id;
     },
   });
   if (command.startsWith('tray_')) return trayCommand(command, args) as T;
@@ -1876,6 +1946,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
   if (command.startsWith('notifications_')) return previewNotifications<T>(command, args);
   if (command.startsWith('jj_')) return (await import('./preview-jj')).invokeJj<T>(command, args);
   if (command.includes('moodboard')) return (await import('./preview-moodboards')).invokeMoodboards<T>(command, args);
+  if (command === 'set_project_icon' || command === 'project_icon_choice' || (command === 'project_icon' && hasChosenProjectIcon(args.projectId))) return invokeProjectIcons<T>(command, args, projects);
   if (command === 'bots_list' || command.startsWith('bot_')) return invokeBots<T>(command, args, {
     invoke, emit,
     addProject: name => { const p = { id: crypto.randomUUID(), name, path: `/Users/you/PandaCode Bots/${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` }; projects.push(p); botProjectIds.add(p.id); return p; },
@@ -2004,6 +2075,44 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
   if (command.startsWith('recipes_')) { const r = recipesCommand(command, args); if (r.handled) return r.result as T; }
   let result: unknown;
   switch (command) {
+    case 'get_tool_output': {
+      const row = messages[String(args.sessionId)]?.find(m => m.id === args.messageId && m.role === 'tool');
+      result = null;
+      if (row) {
+        try {
+          const output = JSON.parse(row.content)?.output;
+          if (typeof output === 'string') result = output;
+        } catch { /* Legacy tool rows may contain plain text. */ }
+      }
+      break;
+    }
+    case 'loom_set_observed_sessions': {
+      const observed = new Set<string>(args.visible.filter(Boolean));
+      if (args.inspector) observed.add(args.inspector);
+      loomStats.observedSessions = observed.size;
+      break;
+    }
+    case 'loom_compile_segment': {
+      const segment = previewLoomSegment(args.markdown);
+      loomStats.compiledSegments++;
+      return segment as T;
+    }
+    case 'loom_interference_report': result = []; break; // Sample workspaces have no overlapping writes.
+    case 'loom_seal_session_cold': {
+      const { id, draft, status } = session(args.sessionId);
+      if (draft || status === 'running' || status === 'waiting') throw new Error('Only a settled task can be sealed.');
+      if (coldSummaries.has(id)) throw new Error('Task already sealed.');
+      const rows = (messages[id] ?? []).filter(m => ['user', 'assistant', 'worker', 'coordination'].includes(m.role));
+      coldSummaries.set(id, coldTokens(rows.map(m => m.content).join('\n')));
+      break;
+    }
+    case 'loom_search_cold': {
+      const phrase = coldTokens(args.query);
+      result = phrase ? [...coldSummaries].filter(([, text]) => (' ' + text).includes(' ' + phrase))
+        .map(([id]) => id).slice(0, Math.min(args.limit ?? 20, 2000)) : [];
+      break;
+    }
+    case 'loom_telemetry': result = loomStats; break;
     case 'check_agent_updates': result = providers.filter(provider => provider.installed && !['glm', 'mimo', 'alibaba'].includes(provider.id)).map(provider => {
       const version = provider.version?.match(/\d+\.\d+\.\d+/)?.[0] ?? null;
       return { provider: provider.id, name: provider.name, providers: provider.id === 'claude' ? ['claude', 'glm', 'mimo', 'alibaba'] : [provider.id], installedVersion: version, latestVersion: version, status: 'current', method: null, canUpdate: false, message: 'Browser preview · installed agents are checked in the desktop app.', checkedAt: Date.now(), docsUrl: null };
@@ -2012,7 +2121,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
     case 'jev_configuration': result = { enabled: false, decisionsEnabled: false, decisionProvider: 'typesafe', decisionModel: '', decisionBaseUrl: 'http://127.0.0.1:8000', openrouterKeySaved: false, pythonPath: '', chromePath: '', textModel: 'inception/mercury-2.5', textBaseUrl: 'https://openrouter.ai/api/v1', typesafeKeySaved: false, textKeySaved: false }; break;
     case 'jev_doctor': result = { ready: false, pythonVersion: '', jevVersion: '', chromePath: '', issues: ['Jev runs in the desktop app. This browser preview does not launch browsers or contact model APIs.'] }; break;
     case 'jev_status': result = { browserTests: 'off', decisions: 'off', runtimeInstalled: false, issues: ['Jev runs in the desktop app. This browser preview does not launch browsers.'] }; break;
-    case 'jev_decision_models': result = args?.provider === 'openrouter' ? [{ id: 'openai/gpt-4o-mini', name: 'OpenAI: GPT-4o mini' }, { id: 'anthropic/claude-haiku-4.5', name: 'Anthropic: Claude Haiku 4.5' }] : args?.provider === 'laya' ? [{ id: 'laya-system-one', name: 'laya-system-one' }] : [{ id: 'jev-1.13.0', name: 'jev-1.13.0' }]; break;
+    case 'jev_decision_models': result = args?.provider === 'openrouter' ? [{ id: 'typesafe/jev-1.14', name: 'TypeSafe: Jev 1.14' }, { id: 'cloudflare/clef-flash', name: 'Cloudflare: Clef Flash' }] : args?.provider === 'laya' ? [{ id: 'laya-system-one', name: 'laya-system-one' }] : [{ id: 'jev-1.13.0', name: 'jev-1.13.0' }]; break;
     case 'jev_list_runs': case 'jev_assist_list': result = []; break;
     case 'jev_watch_run': break; // Preview never starts Chrome or contacts model providers.
     case 'jev_assist_prepare': {
@@ -2032,6 +2141,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
       previewTelemetryOff = args.off; result = previewPrivacy(); break;
     }
     case 'provider_set_claude_cli_refresh': previewClaudeRefresh = Boolean(args.enabled); return invoke<T>('provider_configuration', {});
+    case 'provider_set_claude_code_mode': previewClaudeCodeMode = Boolean(args.enabled); return invoke<T>('provider_configuration', {});
     case 'provider_set_claude_connection_mode': {
       if (!['inherit', 'subscription'].includes(args.mode)) throw new Error('Choose a Claude connection mode.');
       previewClaudeMode = args.mode; return invoke<T>('provider_configuration', {});
@@ -2230,7 +2340,8 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
     case 'architect_set_lead_guidance': result = architect.setLeadGuidance(args.guidance); break;
     case 'architect_save_profile': result = architect.saveProfile(args.id, args.name, args.setup); break;
     case 'architect_delete_profile': result = architect.deleteProfile(args.id); break;
-    case 'architect_start': architect.start(args.sessionId, args.text, args.imageIds); break;
+    // As architect_start: a board Start (`fromTask`) is unattended; otherwise as send_origin.
+    case 'architect_start': previewRunOrigins.set(String(args.sessionId), args.fromTask === true || previewSendUnattended(String(args.sessionId), args)); architect.start(args.sessionId, args.text, args.imageIds); break;
     case 'architect_control': result = architect.control(args.sessionId, args.action); break;
     case 'architect_worker_messages': result = architect.workerMessages(args.sessionId, args.workerId, args.beforeId); break;
     case 'architect_team_messages': result = architect.teamMessages(args.sessionId, args.afterId, args.limit); break;
@@ -2249,6 +2360,8 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
         task.goalState = { threadId: task.resumeId, objective: request.objective.trim(), tokenBudget: request.tokenBudget ?? null, status: 'active', tokensUsed: task.goalState?.tokensUsed ?? 0, timeUsedSeconds: task.goalState?.timeUsedSeconds ?? 0, createdAt: task.goalState?.createdAt ?? time, updatedAt: time } satisfies GoalState;
         if (starting) task.lastPromptAt = Date.now();
         if (starting) (messages[task.id] ??= []).push({ id: ++id, sessionId: task.id, role: 'user', content: request.objective.trim(), createdAt: Date.now() });
+        // As turn_origin::goal_origin: only the window's `attended: true` Set is attended.
+        previewRunOrigins.set(task.id, args.attended !== true);
         emitGoal(task); runPreviewGoal(task);
       } else if (request.action === 'resume') {
         task.goalState!.status = 'active'; task.goalState!.updatedAt = time; emitGoal(task); runPreviewGoal(task);
@@ -2414,7 +2527,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
       const text = String(args.text ?? ''), list = Array.isArray(args.attachments) ? args.attachments : [];
       if (!text.trim() && !list.length) throw new Error('Write a message or add an attachment to queue.');
       const queue = previewQueue(), at = Date.now();
-      const entry = { id: crypto.randomUUID(), sessionId: args.sessionId, position: Math.max(-1, ...queue.filter(e => e.sessionId === args.sessionId).map(e => e.position)) + 1, text, attachments: list, createdAt: at, updatedAt: at };
+      const entry = { id: crypto.randomUUID(), sessionId: args.sessionId, position: Math.max(-1, ...queue.filter(e => e.sessionId === args.sessionId).map(e => e.position)) + 1, text, attachments: list, createdAt: at, updatedAt: at, unattended: previewSendUnattended(String(args.sessionId), { followUp: args.followUp, attended: args.attended }) };
       savePreviewQueue([...queue, entry]);
       emit('queue-changed', { sessionId: entry.sessionId });
       result = entry; break;
@@ -2444,6 +2557,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
     case 'queue_take': {
       const queue = previewQueue(), entry = queue.find(e => e.id === args.id);
       if (!entry) throw new Error('This queued message was already sent or removed.');
+      (entry.unattended ? previewTakenUnattended : previewTakenAttended).add(entry.id);
       savePreviewQueue(queue.filter(e => e.id !== args.id));
       emit('queue-changed', { sessionId: entry.sessionId });
       result = entry; break;
@@ -2452,7 +2566,9 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
       const queue = previewQueue(), entry = args.entry as PreviewQueued;
       if (queue.some(e => e.id === entry.id)) throw new Error('This message is already queued.');
       const position = Math.min(1, ...queue.filter(e => e.sessionId === entry.sessionId).map(e => e.position)) - 1;
-      const restored = { ...entry, position, updatedAt: Date.now() };
+      // Native ignores the webview's origin flag: only an entry taken attended goes back attended.
+      previewTakenUnattended.delete(entry.id);
+      const restored = { ...entry, position, updatedAt: Date.now(), unattended: !previewTakenAttended.delete(entry.id) };
       savePreviewQueue([...queue, restored]);
       emit('queue-changed', { sessionId: restored.sessionId });
       result = restored; break;
@@ -2461,6 +2577,13 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
       const s = session(args.sessionId), w = window as any;
       if (!timers.has(s.id) && s.status !== 'running' && !previewBotBusy(s.id)) throw new Error('The agent is not running; the message stays queued.');
       if (w.__remoteRefuse && s.remoteDevice) throw new Error(w.__remoteRefuse);
+      // As message_queue::steer_task: unattended text (a queued entry's recorded origin, else no `attended: true`) is
+      // refused into a run with computer tools (test hook `__previewComputerRuns`: the task ids whose run has them).
+      const entry = args.queueEntryId ? previewQueue().find(e => e.id === args.queueEntryId) : undefined;
+      if (args.queueEntryId && !entry) throw new Error('This queued message was already sent or removed.');
+      if (entry ? entry.unattended : args.attended !== true) {
+        if ((w.__previewComputerRuns ?? []).includes(s.id)) throw new Error("Not delivered: this task can use computer tools, so unattended text can't be steered into it; use queue_message instead.");
+      }
       if (w.__remoteSteerHold && s.remoteDevice) await new Promise<void>(resolve => { w.__remoteSteerRelease = () => { w.__remoteSteerHold = false; resolve(); }; });
       // Claude-family, Codex, Pi, Muse and Devin take it live; others hold it for the next turn of the same run.
       const text = String(args.text).trim(), steerId = `steer-${++id}`;
@@ -2469,6 +2592,19 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
       window.setTimeout(() => report('pending'));
       window.setTimeout(() => {
         // Test hook: a steer whose text mentions this fails, as when the process exits before taking it.
+        // `__previewSteerSettle` ('requeued' | 'lost') settles it as native does an unattended steer: queued
+        // again unattended (with queue-changed), or lost when the queue refused it.
+        const settle = w.__previewSteerSettle as 'requeued' | 'lost' | undefined;
+        if (text.includes('[steer-fails]') && settle) {
+          if (settle === 'requeued') {
+            const queue = previewQueue(), at = Date.now();
+            savePreviewQueue([...queue, { id: crypto.randomUUID(), sessionId: s.id, position: Math.max(-1, ...queue.filter(e => e.sessionId === s.id).map(e => e.position)) + 1, text, attachments: [], createdAt: at, updatedAt: at, unattended: true }]);
+          }
+          // Native order: the queue changes first, then the settled steer event.
+          if (settle === 'requeued') emit('queue-changed', { sessionId: s.id });
+          agent({ sessionId: s.id, kind: 'steer' as AgentEvent['kind'], text, data: { id: steerId, status: 'failed', mode, [settle]: true } });
+          return;
+        }
         if (text.includes('[steer-fails]')) return report('failed');
         (messages[s.id] ??= []).push({ id: ++id, sessionId: s.id, role: 'user', content: text, createdAt: Date.now() });
         report('delivered');
@@ -2619,7 +2755,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
       turnChanges.remove(deletedSessionIds);
       sessions = sessions.filter(task => !deletedSessionIds.includes(task.id));
       saveThreadOrder(sessions.map(threadOrder));
-      for (const id of deletedSessionIds) { delete messages[id]; previewQueueHolds.delete(id); }
+      for (const id of deletedSessionIds) { delete messages[id]; previewQueueHolds.delete(id); coldSummaries.delete(id); }
       featureRequestItems = featureRequestItems.filter(item => !deletedSessionIds.includes(item.sessionId));
       emit('sessions-deleted', { sessionIds: deletedSessionIds }); emit('sessions-changed', undefined);
       result = { deletedSessionIds }; break;
@@ -2798,6 +2934,8 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
       const text = typeof args.text === 'string' ? args.text.trim() + moodboardContext : '';
       if (!text) throw new Error('Write a message first.');
       if (new TextEncoder().encode(text).length > MESSAGE_LIMIT) throw new Error('Message and attached context must be under 16 MiB.');
+      // As message_queue::send_origin, recorded at launch for this run's own follow-ups.
+      previewRunOrigins.set(s.id, previewSendUnattended(s.id, args));
       s.status = 'running'; s.taskStage = 'in_progress'; s.completedAt = null; s.updatedAt = Date.now(); s.lastPromptAt = s.updatedAt; s.limitedAt = null; s.limitedUntil = null; s.resumeAtReset = false; if (s.title === 'New conversation') s.title = text.slice(0, 48); messages[s.id] ??= []; messages[s.id].push({ id: ++id, sessionId: s.id, role: 'user', content: text, createdAt: Date.now() });
       if (s.id === BRIEF_ID) { replayBrief(s); break; }
       agent({ sessionId: s.id, kind: 'status', text: 'Previewing response' });
@@ -3027,7 +3165,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
       result = 'Pixel_9_API_35'; break;
     }
     case 'cloud_connections': result = previewCloud.connections(); break;
-    case 'cloud_connect': result = previewCloud.connect(args.provider, args.key, args.options ?? {}); emit('vm-changed', {}); break;
+    case 'cloud_connect': ((window as any).__cloudConnects ??= []).push({ provider: args.provider, options: args.options ?? {} }); result = previewCloud.connect(args.provider, args.key, args.options ?? {}); emit('vm-changed', {}); break;
     case 'cloud_disconnect': result = previewCloud.disconnect(args.provider); emit('vm-changed', {}); break;
     case 'cloud_set_inherit_environment': result = previewCloud.setInheritEnvironment(args.provider, args.inherit); break;
     case 'cloud_setup_sandboxes': result = previewCloud.setupSandboxes(); emit('vm-changed', {}); break;
@@ -3116,6 +3254,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
     case 'design_audit': result = previewDesignFor(args).audit(args.name, args.exact); break;
     case 'skills_list': case 'skills_import_folder': case 'skills_import_github': case 'skills_activate':
     case 'skills_deactivate': case 'skills_deactivate_all': case 'skills_matrix': case 'skills_scan': case 'skills_remove':
+    case 'skills_found':
       result = previewSkills.call(command, args); break;
     case 'skill_manager_list': result = previewSkillManager.list(args); break;
     case 'skill_manager_set': result = previewSkillManager.set(args as { name: string; enabled: boolean; projectId?: string }); break;
@@ -3186,7 +3325,15 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
     case 'read_clipboard_image': result = null; break;
     // Desktop-only text fallback for Linux webviews that refuse navigator.clipboard (#713).
     case 'read_clipboard_text': result = null; break;
-    case 'reveal_path': if (!String(args.path ?? '').startsWith('/')) throw new Error('This attachment is no longer on this computer.'); break;
+    case 'reveal_path': {
+      // Tests read `__revealCalls` and set `__revealFail = 'message'` to make the next reveal throw it.
+      const w = window as any;
+      (w.__revealCalls ??= []).push(String(args.path ?? ''));
+      const fail = w.__revealFail;
+      if (fail) { w.__revealFail = undefined; throw new Error(String(fail)); }
+      if (!String(args.path ?? '').startsWith('/')) throw new Error('This attachment is no longer on this computer.');
+      break;
+    }
     case 'dragged_file_paths': result = []; break;
     case 'read_document': {
       const path = String(args.path ?? ''), name = path.split('/').pop() || 'Document';
@@ -3341,7 +3488,9 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
     case 'start_run_script_terminal':
     case 'start_harness_terminal': case 'start_terminal': {
       const terminalId = 'preview-terminal-' + crypto.randomUUID(); result = terminalId;
-      window.setTimeout(() => emit('terminal-event', { terminalId, data: '\x1b[38;5;108mPandaCode browser preview\x1b[0m\r\nA real PTY is available in the desktop app.\r\n\r\n$ ' }), 100); break;
+      // A Muse login runs `muse login` directly in the PTY, not typed into a shell after it opens.
+      if (args.loginProvider) ((window as any).__terminalWrites ??= []).push('muse login\r');
+      window.setTimeout(() => emit('terminal-event', { terminalId, data: args.loginProvider ? '\x1b[38;5;108mPandaCode browser preview\x1b[0m\r\n$ muse login\r\n' : '\x1b[38;5;108mPandaCode browser preview\x1b[0m\r\nA real PTY is available in the desktop app.\r\n\r\n$ ' }), 100); break;
     }
     // Tests: `window.__terminalWrites` records what went into a terminal (a Sign in command, say).
     case 'write_terminal': { ((window as any).__terminalWrites ??= []).push(String(args.data)); emit('terminal-event', { terminalId: args.terminalId, data: args.data === '\r' ? '\r\nPreview mode — no commands executed.\r\n$ ' : args.data }); break; }

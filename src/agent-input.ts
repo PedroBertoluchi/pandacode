@@ -122,7 +122,7 @@ export function createAgentInput(sessionId: string, requestId: string, data: unk
     element.querySelectorAll<HTMLButtonElement>('.agent-input-head button,.agent-input-actions button').forEach(button => { button.disabled = true; });
     error.hidden = true; submit.textContent = 'Sending…'; submit.setAttribute('aria-busy', 'true');
     try {
-      await call('respond_user_input', { sessionId, requestId, response: value });
+      await call('respond_user_input', { sessionId, requestId, response: value, attended: true });
       if (!disposed) resolved();
     } catch (cause) {
       if (!disposed) fail(cause instanceof Error ? cause.message : String(cause));

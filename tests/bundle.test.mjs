@@ -358,6 +358,15 @@ test('production entry does not eagerly initialize a terminal or a local HTTP se
   assert.doesNotMatch(config.app.security.csp, /(^|\s)'unsafe-eval'/);
 });
 
+test('computer use test seams stay out of production chunks', async () => {
+  // main.ts sets them only under `import.meta.env.DEV && preview` (tests/computer-use-helpers.ts).
+  const assets = new URL('assets/', distDir);
+  const files = (await readdir(assets)).filter(file => file.endsWith('.js'));
+  const leaked = [];
+  for (const file of files) if (/__loadComputerUi|__computerUiArmed/.test(await readFile(new URL(file, assets), 'utf8'))) leaked.push(file);
+  assert.deepEqual(leaked, []);
+});
+
 test('file icon chunk is not loaded or preloaded by the entry', async () => {
   const html = await readFile(new URL('index.html', distDir), 'utf8');
   const entry = html.match(/<script[^>]+src="([^"]+)"/)[1];
@@ -467,7 +476,7 @@ test('workspace startup leaves optional composer controls to post-paint work', a
   }
 });
 
-test('the immediate workspace JavaScript stays under 431 KiB gzip and leaves heavy chunks lazy', async t => {
+test('the immediate workspace JavaScript stays under 433 KiB gzip and leaves heavy chunks lazy', async t => {
   const html = await readFile(new URL('index.html', distDir), 'utf8');
   const entry = html.match(/<script[^>]+src="([^"]+)"/)?.[1];
   assert.ok(entry, 'built entry script exists');
@@ -493,9 +502,9 @@ test('the immediate workspace JavaScript stays under 431 KiB gzip and leaves hea
   const sceneFiles = (await readdir(new URL('assets/', distDir))).filter(file => sceneChunk.test(file));
   assert.deepEqual(sceneFiles.map(file => file.match(sceneChunk)[1]).sort(), sceneNames, 'every shader has its own emitted chunk');
   assert.deepEqual(sceneFiles.filter(file => seen.has(new URL(`assets/${file}`, distDir).href)), [], 'workspace startup graph must leave scene shaders lazy');
-  // Feature modules main.ts loads on demand: each is its own chunk
+  // Feature modules main.ts loads on demand (computer-ui: only once computer use is on or an event asks; app-mention-search and tool-trace-computer: on first use): each is its own chunk
   // (a static import from main.ts would fold it back into the workspace chunk) and none is in the startup graph.
-  const features = ['btw-panel', 'command-center', 'council-panel', 'crash-recovery', 'github', 'github-pull', 'machine-orchestration', 'schedules-thread', 'search-panel', 'sky-window', 'terminal-panel', 'token-saver-panel', 'voice-dictation', 'worktrees'];
+  const features = ['app-mention-search', 'btw-panel', 'command-center', 'computer-ui', 'council-panel', 'crash-recovery', 'github', 'github-pull', 'machine-orchestration', 'schedules-thread', 'search-panel', 'sky-window', 'terminal-panel', 'token-saver-panel', 'tool-trace-computer', 'voice-dictation', 'worktrees'];
   const featureChunk = new RegExp(`^(${features.join('|')})-[\\w-]{8}\\.js$`);
   const featureFiles = (await readdir(new URL('assets/', distDir))).filter(file => featureChunk.test(file));
   assert.deepEqual([...new Set(featureFiles.map(file => file.match(featureChunk)[1]))].sort(), features, 'every lazy feature module has its own emitted chunk');
@@ -503,6 +512,7 @@ test('the immediate workspace JavaScript stays under 431 KiB gzip and leaves hea
   t.diagnostic(`${seen.size} workspace JavaScript chunks, ${bytes} bytes gzip`);
   assert.ok(seen.size <= 21, `workspace JavaScript uses ${seen.size} chunks (limit 21)`);
   // 431 KiB: the composer-docked agent questions and approvals added ~0.55 KiB eager (upstream had 8 B of headroom at 430).
-  const limit = 431 * 1024;
+  // +2 KiB: native computer use added the queue/steer origin and outcome tallies, which must load eagerly.
+  const limit = 433 * 1024;
   assert.ok(bytes < limit, `workspace JavaScript totals ${bytes} bytes gzip (limit ${limit})`);
 });
