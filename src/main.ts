@@ -165,7 +165,7 @@ const sharedChannelActionsHtml = (channel: SharedChannelDetail, bots: typeof sid
   sharedChannelsModule?.sharedChannelActionsHtml(channel, bots) ?? '';
 const sharedChannelComposerHtml = (channel: SharedChannelDetail): string =>
   sharedChannelsModule?.sharedChannelComposerHtml(channel) ?? '';
-import { connectAgentUiActions, type AgentUiAction } from './agent-ui-actions';
+import { connectAgentUiActions, TASK_NOT_VISIBLE, type AgentUiAction } from './agent-ui-actions';
 import type { AgentInput } from './agent-input';
 import type { SlashCommand } from './slash-commands';
 /** Matches skill-manager-model.ts `SKILLS_CHANGED_EVENT` without pulling that module into startup. */
@@ -9669,7 +9669,8 @@ function syncBrowserPanel(): void {
 async function performAgentUiAction(request: AgentUiAction): Promise<unknown> {
   const active = async () => {
     const pending = await call<boolean>('agent_ui_request_active', { requestId: request.requestId });
-    if (!pending || !transcriptVisible() || state.sessionId !== request.sessionId) throw new Error('App action is no longer active for the visible task.');
+    if (!pending) throw new Error('App action is no longer active for the visible task.');
+    if (!transcriptVisible() || state.sessionId !== request.sessionId) throw new Error(TASK_NOT_VISIBLE);
   };
   const opening = overlayOpenRequest;
   await active();
