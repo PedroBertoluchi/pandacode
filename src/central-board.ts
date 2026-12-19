@@ -3,6 +3,7 @@
 import type { Project, Session } from './types.ts';
 import { progressText, type LeadTree } from './lead-tree.ts';
 import { projectTitle } from './project-title.ts';
+export { isCentralProject } from './project-title.ts';
 
 export type CentralKind = 'needs' | 'limited' | 'failed' | 'running' | 'finished';
 export interface CentralEvent { taskId: string; projectId: string; projectName: string; title: string; kind: CentralKind; at: number }
@@ -33,10 +34,6 @@ export interface CentralInput {
 export const CENTRAL_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const EVENTS_PER_CARD = 3;
 const ATTENTION_SHOWN = 6;
-
-/** The Central's own folder: its project and task stay out of the sidebar and out of the board. */
-const CENTRAL_FOLDER = /[\\/]PandaCode Central[\\/]central$/;
-export const isCentralProject = (project: Pick<Project, 'path'> | undefined): boolean => Boolean(project && CENTRAL_FOLDER.test(project.path));
 
 /** What happened to a task, or null when it is idle and quiet. A question in a worker counts for its leader. */
 export function centralKind(task: Session, input: Pick<CentralInput, 'signal' | 'tree' | 'now'>): CentralEvent['kind'] | null {

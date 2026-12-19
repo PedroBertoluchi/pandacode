@@ -16,3 +16,7 @@ export function normalizeProjectDisplayName(raw: string): string | null {
   if ([...name].length > MAX_PROJECT_DISPLAY_NAME) throw new Error(`A project name can be at most ${MAX_PROJECT_DISPLAY_NAME} characters.`);
   return name;
 }
+
+/** The Central's own folder: its project and task stay out of the sidebar and out of the board. */
+const CENTRAL_FOLDER = /[\\/]PandaCode Central[\\/]central$/;
+export const isCentralProject = (project: Pick<Project, 'path'> | undefined): boolean => Boolean(project && CENTRAL_FOLDER.test(project.path));

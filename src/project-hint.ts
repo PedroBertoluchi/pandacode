@@ -6,7 +6,7 @@
 const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 export const MIN_WORD = 4;
-const KEY = 'pandacode.projectHint';
+export { enabled, setEnabled } from './project-hint-preference.ts';
 const PROMPT_CHARS = 2000;
 
 export interface HintProject { id: string; name: string; path: string }
@@ -22,13 +22,6 @@ const GENERIC = new Set([
   'game', 'games', 'archive', 'old', 'copy', 'base', 'repo', 'repos', 'tmp', 'node', 'dist', 'target', 'release', 'releases',
   'server', 'admin', 'core', 'shared', 'utils', 'config', 'demo', 'notes', 'home', 'scripts', 'app', 'web', 'api',
 ]);
-
-export function enabled(): boolean {
-  try { return localStorage.getItem(KEY) !== 'off'; } catch { return true; }
-}
-export function setEnabled(on: boolean): void {
-  try { if (on) localStorage.removeItem(KEY); else localStorage.setItem(KEY, 'off'); } catch { /* Kept for this window only. */ }
-}
 
 const fold = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 

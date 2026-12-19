@@ -81,6 +81,7 @@ export function mountSchedulesHover(trigger: HTMLElement): () => void {
   trigger.addEventListener('focus', arm);
   trigger.addEventListener('pointerleave', close);
   trigger.addEventListener('blur', close);
+  if (trigger.matches(':hover') || document.activeElement === trigger) arm();
   trigger.addEventListener('click', close);
   trigger.addEventListener('keydown', onKey);
   return () => {

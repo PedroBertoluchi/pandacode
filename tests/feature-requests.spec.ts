@@ -241,6 +241,7 @@ test('feature request clicks and Ctrl+Enter repeated at once open one draft and 
 
 test('feature request double Send request and double Do it myself act once', async ({ page }) => {
   await open(page);
+  await expect(card(page).getByRole('button', { name: 'Send request', exact: true })).toBeEnabled();
   await page.evaluate(() => { const button = document.querySelector<HTMLButtonElement>('#feature-requests [data-fr="send"]')!; button.click(); button.click(); });
   await expect(card(page)).toHaveCount(0);
   expect(await opened(page)).toHaveLength(1);

@@ -50,7 +50,8 @@ import { createPendingDrafts, type PendingDraft } from './pending-draft';
 import { createBootSnapshot } from './boot-snapshot';
 import { createBootReplay, createBootWork, focusPromptOnBoot } from './boot-replay';
 import { TRACE_HEADER } from './schedules-trace';
-import { enabled as projectHintEnabled, findProject, projectHintHtml, setEnabled as projectHintSetEnabled, type HintFolder, type ProjectHint } from './project-hint';
+import { enabled as projectHintEnabled, setEnabled as projectHintSetEnabled } from './project-hint-preference';
+import type { HintFolder, ProjectHint } from './project-hint';
 import { afterRun as turnChecksAfterRun, enabled as turnChecksEnabled, noteManualSend, setEnabled as turnChecksSetEnabled } from './turn-checks';
 import { limitActive, limitBanner, resetLabel } from './usage-limit';
 import { cancelRequest, cancelSession, notifyEvent } from './notifications';
@@ -133,7 +134,7 @@ import { setPageStreamCount, watchPageState } from './scenes/page-state';
 import { CROWD_STREAMS } from './sky-still';
 import { ProjectRunner } from './run-project';
 import { canNestedScrollerConsume, captureTranscriptAnchor, createSmoothScroller, decideScrollTransition, followTranscriptBottom, onAnchorRestore, shouldWheelRestick } from './transcript-scroll';
-import { mountThreadScrollIndicator, type ThreadScrollIndicator, type ThreadScrollSnapshot } from './thread-scroll-indicator';
+import type { ThreadScrollIndicator, ThreadScrollSnapshot } from './thread-scroll-indicator';
 import type { ScrollTurnSummary } from './thread-scroll-model';
 // subagents.ts loads lazily via createLazySubagents.
 import { JevActivity } from './jev-activity';
@@ -141,7 +142,7 @@ import { initializeSidebarResizing } from './sidebar-resize';
 import { changeUiScale, initializeUiSizing, setUiScale } from './ui-size';
 // Applies the saved reading width before Settings (a lazy import) ever renders it.
 import './reading-width';
-import { mountFeatureRequests } from './feature-requests';
+import type { FeatureRequestsView } from './feature-requests';
 import { approvalBarHtml, focusApprovalDetails, hasReviewedApproval, recordVisibleApprovalRows, updateApprovalBar, type ApprovalReview } from './approval-bar';
 import { createThreadFind } from './thread-find';
 import { captureAccountSwitches, captureTools, fillMatchingToolBodies, hydrateToolBody, dispatchHeld, findCounter, lastHandoff, markupShared, mergeTaskDetails, restoreAccountSwitches, restoreToolViews, rowViews, takeAccountSwitch, turnMessages, type AccountSwitchView, type HeldQueueHost, type ToolView } from './transcript-host';
@@ -183,7 +184,6 @@ import { githubEnabled, referenceNumbers } from './github-links';
 // The board heading draws GitHub's Import button, so its sheet stays in the shell.
 import './github.css';
 import { autoSettleEnabled, autoSettleRemoveEnabled, mergedTransition, shouldAutoSettle, shouldRemoveWorktree } from './auto-settle';
-import { mountUpdatePill, startAppUpdates } from './app-updates';
 import { startIpcHeartbeat } from './ipc-heartbeat';
 import { startLoopAnimations } from './loop-animations';
 import { addToastClose, labelToastShortcut, wireToastKeys } from './toast-keys';
@@ -193,7 +193,7 @@ import { NEW_TASK_DRAFT, PersistedDrafts, browserDraftTimer, flushDraftsOnLeave,
 import { mountTextUndo } from './text-undo';
 import { forgetProjectIcon, projectIconHtml } from './project-icons';
 import './token-saver.css';
-import { projectTitle } from './project-title';
+import { isCentralProject, projectTitle } from './project-title';
 import { createContextControl } from './context-control';
 import { councilNotice } from './council';
 // design-mode-panel.ts and design-mode.ts load lazily via createLazyDesignMode.
@@ -211,13 +211,12 @@ import './lead-tree.css';
 import { LEAD_RETRY, teamActive, teamHeldUntil, workerActive, type DesignDocPayload, type DesignModeConfig, type TeamSnapshot, type TeamEvent, type TeamLibrary, type TeamProfile, type TeamConfig, type WorkerProfile } from './architect-types';
 import type { ArchitectView } from './architect';
 import { syncOverlayContext } from './overlay-client';
-import { initializeAgentUpdates } from './agent-updates';
+import type { AgentUpdatesController } from './agent-updates';
 import { installReportButtons } from './reply-labels';
 import { isChatProject, NO_PROJECT } from './chats';
-import { buildCentral, centralBadge, isCentralProject, type CentralInput } from './central-board';
-import { CENTRAL_SHELL, centralBodyHtml, centralSub } from './central-view';
+import type { CentralInput } from './central-board';
+import './central.css';
 import { CONTEXT_LIMIT, mainContext, parseBtw, readLinks, sideTitle, writeLink, type BtwLink } from './btw';
-import { mountAgentsDock } from './agents-dock';
 // local-monitor-hud.ts mounts in afterBootPaint so local-models-catalog stays out of startup.
 import type { LocalMonitorPreferences } from './local-models-types';
 import type { ChangesView } from './changes-view';
@@ -981,15 +980,7 @@ $app.innerHTML = `<div class="workspace${state.inspector ? '' : ' inspector-clos
   <section id="settings-page" aria-label="Settings" hidden></section>
   <aside id="inspector" class="inspector" aria-label="Project inspector"${state.inspector ? '' : ' hidden'}><div class="inspector-strip"><nav class="inspector-tabs" role="tablist" aria-label="Panel views">${INSPECTOR_AVAILABLE.map(view => `<div class="inspector-tab" data-view="${view}" hidden><button class="inspector-tab-button" role="tab" aria-selected="false" tabindex="-1" data-action="${INSPECTOR_ACTIONS[view]}" aria-label="${INSPECTOR_TITLES[view]}" title="${escape(INSPECTOR_TIPS[view] ?? INSPECTOR_TITLES[view])}">${icon(INSPECTOR_ICONS[view])}<span class="inspector-tab-label">${INSPECTOR_TITLES[view]}</span>${view === 'changes' ? '<span id="changes-count" class="inspector-tab-count"></span>' : view === 'design' ? '<span id="design-count" class="inspector-tab-count"></span>' : ''}</button>${button('close-inspector-tab', `Close ${INSPECTOR_TITLES[view]}`, 'close', 'inspector-tab-close', `data-view="${view}" tabindex="-1"`)}</div>`).join('')}${button('inspector-add-tab', 'Open a view', 'plus', 'inspector-tab-add', 'aria-haspopup="dialog"')}</nav><h2 id="inspector-title" class="sr-only">${INSPECTOR_TITLES[inspectorTabs.selected]}</h2><div class="inspector-strip-actions">${button('refresh-inspector', 'Refresh project', 'refresh', '', 'id="inspector-refresh"')}${button('toggle-thread-pane', 'Show thread', 'thread', 'thread-pane-show', `id="thread-pane-show" aria-controls="main-pane" aria-expanded="true" aria-keyshortcuts="${THREAD_PANE_SHORTCUT}" hidden`, threadPaneTip('Show thread'))}${button('toggle-inspector', 'Hide inspector', 'panel', 'inspector-hide')}</div></div><div id="inspector-content" class="inspector-content"></div><section id="browser-panel" class="browser-panel" aria-label="Browser" hidden></section><section id="simulator-panel" class="simulator-panel" aria-label="Simulators" hidden></section><section id="vm-panel" class="vm-panel" aria-label="Virtual machines" hidden></section><section id="design-panel" class="design-panel" aria-label="Design" hidden></section><section id="file-panel" class="file-panel" aria-label="Open files" hidden><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files" hidden></div><section id="file-view" class="file-view" role="tabpanel" aria-label="Open file" hidden></section></section></aside>
 </div><div id="toast" class="toast" hidden><span class="toast-text" role="status" aria-atomic="false"></span></div><dialog id="dialog"></dialog>`;
-{
-  const central = document.querySelector<HTMLElement>('#central-board')!;
-  central.innerHTML = CENTRAL_SHELL;
-  const ask = () => { const field = central.querySelector<HTMLTextAreaElement>('#central-prompt')!, text = field.value.trim(); if (!text) return; field.value = ''; run(openCentralChat(text)); };
-  central.addEventListener('submit', event => { event.preventDefault(); ask(); });
-  central.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !isImeKey(event) && (event.target as HTMLElement).id === 'central-prompt') { event.preventDefault(); ask(); } });
-}
 mountDesktopBrand($('.brand-name'));
-void import('./schedules-panel').then(({ mountSchedulesHover }) => mountSchedulesHover($('.schedules-trigger')));
 /* Launch typing (src/boot-prompt.ts): the static #boot-prompt field from index.html waits in the composer area while boot
  * reads. The first composer adopts it unless a creation press during boot has reserved it for its own draft. */
 let bootPrompt: BootPrompt | undefined;
@@ -1009,7 +1000,6 @@ function mountBootPrompt(): void {
 }
 // Design-system gallery (src/redesign/gallery.ts): browser preview only, with `?ds`.
 if (preview && new URLSearchParams(location.search).has('ds')) void import('./redesign/gallery').then(gallery => gallery.mountGallery());
-mountAgentsDock(document.querySelector<HTMLElement>('#agents-dock-host')!, { openTask: id => run((async () => { await reloadSessions(); await selectSession(id, true); })()) });
 // Local monitor HUD mounts in afterBootPaint so local-models-catalog stays out of the startup graph.
 publishSpringEasings();
 syncPulses();
@@ -3783,15 +3773,18 @@ function syncIndicatorLive(): void {
   indicatorLiveKey = key;
   scrollIndicator?.sync();
 }
-// Mounted after everything its callbacks read is declared.
-scrollIndicator = mountThreadScrollIndicator({
-  pane: $('.conversation-pane'), scroller: transcriptScroller, composer: $('#composer-area'), workspace: $('.workspace'),
-  getSnapshot: () => scrollSnapshot(),
-  following: () => stickToBottom,
-  jumpToTurn: (targetId, { viaKeyboard }) => jumpToTurn(targetId, viaKeyboard),
-  jumpToLatest: ({ viaKeyboard }) => jumpToLatest(viaKeyboard),
-  loadEarlier: () => { void loadEarlierTurns(); },
-});
+async function mountScrollIndicator(): Promise<void> {
+  const { mountThreadScrollIndicator } = await import('./thread-scroll-indicator');
+  scrollIndicator = mountThreadScrollIndicator({
+    pane: $('.conversation-pane'), scroller: transcriptScroller, composer: $('#composer-area'), workspace: $('.workspace'),
+    getSnapshot: scrollSnapshot,
+    following: () => stickToBottom,
+    jumpToTurn: (targetId, { viaKeyboard }) => jumpToTurn(targetId, viaKeyboard),
+    jumpToLatest: ({ viaKeyboard }) => jumpToLatest(viaKeyboard),
+    loadEarlier: () => { void loadEarlierTurns(); },
+  });
+  scrollIndicator.sync();
+}
 let rowsSeed: { sessionId: string; first: string | null } | undefined;
 /** The last threads left, kept to reattach (transcript-view.ts). Bot threads are not kept: their decorations span rows. */
 const leftRows = leftRowsCache<RowViews>();
@@ -5364,15 +5357,20 @@ async function createFeatureRequestTask(title: string, description: string): Pro
   return { id: saved.id, project: owner.name };
 }
 /** Agent-suggested feature requests: cards above the composer (src/feature-requests.ts). */
-const featureRequests = mountFeatureRequests({
-  call, listen: callback => subscribe('feature-requests-changed', callback),
-  sessionId: () => state.sessionId, canCreateTask: () => Boolean(featureRequestProject()), createTask: createFeatureRequestTask,
-  openTask: id => run(selectSession(id, true)), openUrl: url => openExternalUrl(url), openSettings: () => run(showSettings('agents')),
-  notify: (text, actions) => notify(text, actions), copy: text => navigator.clipboard.writeText(text),
-  focusComposer: () => document.querySelector<HTMLTextAreaElement>('#prompt')?.focus({ preventScroll: true }),
-  settle: element => settleIn(element, 6, { response: 0.1 }, 0),
-  dialog: { open: (title, body) => modal(title, body), close: closeModal },
-});
+let featureRequests: FeatureRequestsView | undefined;
+const loadFeatureRequests = lazyModule(() => import('./feature-requests').then(({ mountFeatureRequests }) => {
+  featureRequests = mountFeatureRequests({
+    call, listen: callback => subscribe('feature-requests-changed', callback),
+    sessionId: () => state.sessionId, canCreateTask: () => Boolean(featureRequestProject()), createTask: createFeatureRequestTask,
+    openTask: id => run(selectSession(id, true)), openUrl: url => openExternalUrl(url), openSettings: () => run(showSettings('agents')),
+    notify: (text, actions) => notify(text, actions), copy: text => navigator.clipboard.writeText(text),
+    focusComposer: () => document.querySelector<HTMLTextAreaElement>('#prompt')?.focus({ preventScroll: true }),
+    settle: element => settleIn(element, 6, { response: 0.1 }, 0),
+    dialog: { open: (title, body) => modal(title, body), close: closeModal },
+  });
+  if (document.querySelector('#composer')) { $('#composer-area').prepend(featureRequests.element); featureRequests.sync(); }
+  return featureRequests;
+}));
 /** A task's pending approvals as the panel docked in its composer. */
 function taskApprovalsHtml(sessionId: string): string {
   const pending = state.streams.get(sessionId)?.approvals;
@@ -5768,9 +5766,9 @@ function renderComposer(): void {
   rememberComposerTools(toolbarHtml.tools);
   $('#composer-area').insertAdjacentHTML('afterbegin', '<div id="bot-failover-bar"></div>');
   if (approvalSlot) $('#approval-bar').replaceWith(approvalSlot);
-  $('#composer').insertAdjacentHTML('beforebegin', '<div id="machine-orchestration"></div>' + cloudStrip(s) + remoteStartStrip(s.id) + remoteMissingNote(s) + (composerNotes.has(s.id) ? `<div class="composer-inline-note">${escape(composerNotes.get(s.id))}</div>` : '') + projectHintHtml(projectHints.get(s.id)?.hint) + (running && !teamHeld(s.id) ? '' : limitBanner(s, Date.now(), limitAlternatives(s), teamHeld(s.id))));
+  $('#composer').insertAdjacentHTML('beforebegin', '<div id="machine-orchestration"></div>' + cloudStrip(s) + remoteStartStrip(s.id) + remoteMissingNote(s) + (composerNotes.has(s.id) ? `<div class="composer-inline-note">${escape(composerNotes.get(s.id))}</div>` : '') + (projectHints.get(s.id)?.markup ?? '') + (running && !teamHeld(s.id) ? '' : limitBanner(s, Date.now(), limitAlternatives(s), teamHeld(s.id))));
   if (orchestrationSlot) $('#machine-orchestration').replaceWith(orchestrationSlot);
-  $('#composer-area').prepend(featureRequests.element); featureRequests.sync();
+  if (featureRequests) { $('#composer-area').prepend(featureRequests.element); featureRequests.sync(); }
   renderApprovalBar(); renderBotFailover(); syncOrchestration();
   mountComposerInputs(); approvalFocus?.(); questionFocus?.();
   trayStateChanged();
@@ -5937,6 +5935,21 @@ function browserContextText(items: BrowserAttachment[]): string {
 }
 /** The Central: a board of every project, off the conversation. Built from what the window holds, no model call. */
 let centralOpen = false, centralBodyCache = '';
+let centralBoard: typeof import('./central-board') | undefined, centralView: typeof import('./central-view') | undefined;
+const loadCentral = lazyModule(async () => {
+  const [board, view] = await Promise.all([import('./central-board'), import('./central-view')]);
+  centralBoard = board;
+  centralView = view;
+  mountCentral(view.CENTRAL_SHELL);
+  renderCentral();
+});
+function mountCentral(CENTRAL_SHELL: string): void {
+  const central = document.querySelector<HTMLElement>('#central-board')!;
+  central.innerHTML = CENTRAL_SHELL;
+  const ask = () => { const field = central.querySelector<HTMLTextAreaElement>('#central-prompt')!, text = field.value.trim(); if (!text) return; field.value = ''; run(openCentralChat(text)); };
+  central.addEventListener('submit', event => { event.preventDefault(); ask(); });
+  central.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !isImeKey(event) && (event.target as HTMLElement).id === 'central-prompt') { event.preventDefault(); ask(); } });
+}
 const centralEnabled = (): boolean => localStorage.getItem('pandacode.central') === 'true';
 const centralOn = (): boolean => centralOpen && centralEnabled();
 const centralTask = (task: Session): boolean => isCentralProject(state.projects.find(p => p.id === task.projectId));
@@ -5945,16 +5958,17 @@ function renderCentral(): void {
   const row = document.querySelector<HTMLElement>('.sidebar-central')!;
   row.hidden = !centralEnabled();
   if (row.hidden) return;
+  if (!centralBoard || !centralView) { run(loadCentral()); return; }
   // Closed, only the badge is counted; the cards are built when the board is open.
-  const now = Date.now(), input = centralInput(now), open = centralOn(), model = open ? buildCentral(input) : null, count = model ? model.badge : centralBadge(input);
+  const now = Date.now(), input = centralInput(now), open = centralOn(), model = open ? centralBoard.buildCentral(input) : null, count = model ? model.badge : centralBoard.centralBadge(input);
   const badge = row.querySelector<HTMLElement>('.central-badge')!, entry = row.querySelector<HTMLElement>('.central-entry')!;
   badge.hidden = count === 0; badge.textContent = String(count);
   entry.setAttribute('aria-label', count ? `Central, ${count} need a look` : 'Central');
   entry.setAttribute('aria-pressed', String(open));
   if (!model) return;
-  const html = centralBodyHtml(model, Date.now());
+  const html = centralView.centralBodyHtml(model, Date.now());
   if (html !== centralBodyCache) { centralBodyCache = html; document.querySelector('#central-board .central-body')!.innerHTML = html; }
-  document.querySelector('#central-board .central-sub')!.textContent = centralSub(model);
+  document.querySelector('#central-board .central-sub')!.textContent = centralView.centralSub(model);
 }
 /** Opens the Central's own conversation (made on first use) and, with text, sends it there: the only time a model runs for the Central. */
 async function openCentralChat(text = ''): Promise<void> {
@@ -7889,14 +7903,14 @@ function showComposerNote(s: Session, text: string): void {
   syncComposerNote(s); announce(text);
 }
 /** "Open there" (project-hint.ts): the first message of a New task that names another project is held, with this chip above the composer. */
-const projectHints = new Map<string, { text: string; hint: ProjectHint }>();
+const projectHints = new Map<string, { text: string; hint: ProjectHint; markup: string }>();
 /** Tasks whose chip was answered: it never comes back for them. */
 const projectHintDecided = new Set<string>();
 /** Tasks whose folder lookup is running: a second send meanwhile is swallowed, not sent twice. */
 const projectHintLooking = new Set<string>();
 function syncProjectHint(s: Session): void {
   if (s.id !== state.sessionId) return;
-  const old = document.querySelector<HTMLElement>('#project-hint'), markup = projectHintHtml(projectHints.get(s.id)?.hint);
+  const old = document.querySelector<HTMLElement>('#project-hint'), markup = projectHints.get(s.id)?.markup ?? '';
   if (old) { if (markup) old.outerHTML = markup; else old.remove(); }
   else if (markup) document.querySelector('#composer')?.insertAdjacentHTML('beforebegin', markup);
 }
@@ -7910,17 +7924,18 @@ async function holdForProjectHint(s: Session, text: string, generation: number):
     || s.remoteDevice || s.cloud || s.worktreePath || remoteChoice !== LOCAL || sidebarBots.some(item => item.desktopSession === s.id)) return false;
   if (projectHintLooking.has(s.id)) return true;
   projectHintLooking.add(s.id);
-  let found: { wide: boolean; folders: HintFolder[] };
-  try { found = await call<{ wide: boolean; folders: HintFolder[] }>('project_hint_folders', { projectId: current.id }); }
-  catch (error) { console.warn('Could not look for a better project:', error); return false; }
+  try {
+    const found = await call<{ wide: boolean; folders: HintFolder[] }>('project_hint_folders', { projectId: current.id });
+    if (!found.wide) return false;
+    const { findProject, projectHintHtml } = await import('./project-hint');
+    if (state.sessionId !== s.id || state.generation !== generation) return true;
+    const hint = findProject(text, current, userProjects(), found.folders);
+    if (!hint) return false;
+    projectHints.set(s.id, { text, hint, markup: projectHintHtml(hint) }); syncProjectHint(s);
+    announce(`Looks like ${hint.name}. Open there, or keep here.`);
+    return true;
+  } catch (error) { console.warn('Could not look for a better project:', error); return false; }
   finally { projectHintLooking.delete(s.id); }
-  if (!found.wide) return false;
-  const hint = findProject(text, current, userProjects(), found.folders);
-  if (state.sessionId !== s.id || state.generation !== generation) return true;
-  if (!hint) return false;
-  projectHints.set(s.id, { text, hint }); syncProjectHint(s);
-  announce(`Looks like ${hint.name}. Open there, or keep here.`);
-  return true;
 }
 async function openProjectHint(): Promise<void> {
   const s = session(), shown = s && projectHints.get(s.id);
@@ -10791,7 +10806,7 @@ async function showSettings(section?: import('./settings').SettingsSection, inte
   // Settings covers the workspace before its module has loaded: hold focus on the page meanwhile, so a key pressed in
   // that window (Escape) reaches the app's handler instead of a hidden Full View Studio underneath.
   if (!host.contains(document.activeElement)) { host.tabIndex = -1; host.focus({ preventScroll: true }); }
-  settingsOpening = import('./settings').then(({ mountSettings }) => {
+  settingsOpening = Promise.all([import('./settings'), loadAppUpdates().catch(report)]).then(([{ mountSettings }]) => {
     if (host.hidden) return;
     settingsView = mountSettings(host, {
       providers: state.providers, defaultProvider: state.defaultProvider, defaultModel: defaultModelLabel(), activityExpanded: activityExpanded(), central: centralEnabled(),
@@ -11982,7 +11997,7 @@ async function action(name: string, element: HTMLElement): Promise<void> {
   if (name.startsWith('limit-')) { await limitAction(name, element); return; }
   switch (name) {
     case 'support': await openSupport(); break;
-    case 'feedback': featureRequests.feedback(); break;
+    case 'feedback': (await loadFeatureRequests()).feedback(); break;
     case 'new-task': if (state.view === 'board') showBoardTaskForm(); else await createTask(); break;
     case 'new-chat': if (state.view !== 'conversation') setWorkspaceView('conversation'); await newChat(); break;
     case 'board-view': setWorkspaceView('board'); break;
@@ -12118,7 +12133,7 @@ async function action(name: string, element: HTMLElement): Promise<void> {
     case 'cloud-menu': await showCloudMenu(element); break;
     case 'toggle-bots-view': setSidebarView(sidebarView === 'bots' ? 'tasks' : 'bots'); break;
     case 'import-conversations': await showConversationImport(); break;
-    case 'agent-updates': await agentUpdates.show(); break;
+    case 'agent-updates': await (await loadAgentUpdates()).show(); break;
     case 'goal': case 'jobs': case 'usage': { const s = session(); if (s && !isPendingDraft(s.id)) await performSlashAction(name, '', s); break; }
     case 'harness-console': { const s = session(); if (s && !isPendingDraft(s.id)) await openHarnessConsole(s); break; }
     case 'task-menu': await showTaskMenu(element); break;
@@ -12545,6 +12560,13 @@ afterBootPaint(() => loadDesignHost().then(host => { host.queueOpenBoardSync(); 
 afterBootPaint(() => import('./local-monitor-hud').then(({ mountLocalMonitorHud }) => mountLocalMonitorHud(document.querySelector<HTMLElement>('#local-monitor-hud-host')!, { openSettings: () => showSettings('local-models') })).catch(featureUnavailable('Local monitor', undefined)), true);
 afterBootPaint(() => Promise.allSettled([loadSlashCommands(), loadFileMentions(), loadSubagents()]), true);
 afterBootPaint(() => sky.ready().catch(skyFailed));
+afterBootPaint(mountScrollIndicator);
+afterBootPaint(() => import('./agents-dock').then(({ mountAgentsDock }) => {
+  mountAgentsDock($('#agents-dock-host'), { openTask: id => run((async () => { await reloadSessions(); await selectSession(id, true); })()) });
+}));
+afterBootPaint(loadFeatureRequests);
+afterBootPaint(() => loadAppUpdates());
+afterBootPaint(() => import('./schedules-panel').then(({ mountSchedulesHover }) => mountSchedulesHover($('.schedules-trigger'))));
 if (nativeDesktop && /Mac/i.test(navigator.platform)) afterBootPaint(() => import('./native-composer').then(module =>
   module.default(submitPrompt, createTask, caretPark.schedule, state, voiceDictation, deletedSessions, report,
     paths => { void attachments.attachPaths(paths, 'unknown', false).catch(report); })));
@@ -12960,7 +12982,7 @@ function providersLanded(found: Provider[], generation: number, force = false): 
   refreshModelLabels(); refreshAuthorNames(); refreshDefaultAgent(); renderHeader(); refreshTeamProgress();
   if (sidebarNamesChanged) navigationAfterPaint();
   settingsView?.providersChanged(state.providers);
-  agentUpdates.providersChanged();
+  agentUpdates?.providersChanged();
   if (s) architectView?.setTask(s.id, teams.get(s.id) ?? null, state.providers);
   // Restored queues name the agent they wait for; patch in place so open composer menus stay open.
   refreshQueueAgentNames();
@@ -13046,17 +13068,23 @@ function showMissingHarness(s: Session): void {
   showComposerNote(s, 'This agent is not installed. Open Settings to check your installed agents.');
 }
 // PandaCode's own updates: checked on GitHub Releases, installed when no agent is working.
-const updates = startAppUpdates({ busy: () => state.sessions.some(task => isRunning(task.id)), notify, notifyError });
+const loadAppUpdates = lazyModule(async () => {
+  const { mountUpdatePill, startAppUpdates } = await import('./app-updates');
+  const updates = startAppUpdates({ busy: () => state.sessions.some(task => isRunning(task.id)), notify, notifyError });
+  mountUpdatePill($('#update-status') as HTMLButtonElement, updates);
+});
 startIpcHeartbeat();
 startLoopAnimations();
-mountUpdatePill($('#update-status') as HTMLButtonElement, updates);
-const agentUpdates = initializeAgentUpdates({
+let agentUpdates: AgentUpdatesController | undefined;
+const agentUpdateDelay = 8000, agentUpdateAt = Date.now() + agentUpdateDelay;
+const loadAgentUpdates = lazyModule(() => import('./agent-updates').then(({ initializeAgentUpdates }) => agentUpdates = initializeAgentUpdates({
   modal, closeModal, report, providers: () => state.providers, busy: () => state.sessions.some(task => isRunning(task.id)),
   versions: entries => { for (const entry of entries) for (const id of [entry.provider, ...entry.providers]) entry.installedVersion ? agentVersions.set(id, entry.installedVersion) : agentVersions.delete(id); refreshModelLabels(); },
   updated: (name, version) => notify(`${name} updated${version ? ` to ${version}` : ''}. New turns use it.`),
   providersChanged: async () => { await discoverSettingsProviders(); refreshModelLabels(); slashPicker?.refresh(true); },
-});
-window.addEventListener('pagehide', () => agentUpdates.dispose(), { once: true });
+}, agentUpdateAt)));
+const agentUpdateTimer = window.setTimeout(() => run(loadAgentUpdates()), agentUpdateDelay);
+window.addEventListener('pagehide', () => { clearTimeout(agentUpdateTimer); agentUpdates?.dispose(); }, { once: true });
 installReportButtons(path => call('open_report', { path }), report);
 // A New task's text is kept per project, since its draft session does not outlive the launch.
 state.drafts.newTaskKey = id => { const task = taskOf(id); return task?.draft ? NEW_TASK_DRAFT + task.projectId : undefined; };

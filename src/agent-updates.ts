@@ -39,12 +39,11 @@ const DISMISS_KEY = 'pandacode.agent-updates.dismissed';
 const errorText = (error: unknown): string => error instanceof Error ? error.message : typeof error === 'string' ? error : 'Could not complete the request. Try again.';
 
 /** Checks run hourly; an available update installs by itself while no agent is running (each turn starts a new CLI process, so the next turn uses it). */
-export function initializeAgentUpdates(host: AgentUpdatesHost): AgentUpdatesController {
+export function initializeAgentUpdates(host: AgentUpdatesHost, initialCheckAt: number): AgentUpdatesController {
   let disposed = false, lastCheck = 0, checking: Promise<void> | undefined, checkError = '';
   let updates: AgentUpdate[] = [], popup: HTMLElement | undefined, dialogBody: HTMLElement | undefined;
   let allowPopup = false, manualRevision = 0, popupFocus: HTMLElement | undefined;
   let timer = 0, unlisten: (() => void) | undefined;
-  const initialCheckAt = Date.now() + 8000;
   const pending = new Map<ProviderId, AgentUpdateProgress>();
   const failures = new Map<ProviderId, string>();
   const popupIds = new Set<ProviderId>();
