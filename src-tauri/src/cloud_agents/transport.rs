@@ -407,7 +407,8 @@ mod tests {
             offset += line.len();
             let trimmed = line.trim_start();
             // A guard taken inside a closure (`|state| …store.lock()…`) ends with the closure.
-            let bound = trimmed.find("let ").zip(trimmed.find("store.lock()")).is_some_and(|(at, lock)| at < lock && !trimmed[at..lock].contains('|'));
+            let lock = trimmed.find("store.lock()").or_else(|| trimmed.find("lock_store("));
+            let bound = trimmed.find("let ").zip(lock).is_some_and(|(at, lock)| at < lock && !trimmed[at..lock].contains('|'));
             if !bound {
                 return false;
             }
@@ -426,6 +427,7 @@ mod tests {
     #[test]
     fn the_guard_scan_sees_held_and_released_store_locks() {
         assert!(store_guard_open("fn a() {\n    let store = state.store.lock()?;\n    x(\n"));
+        assert!(store_guard_open("fn a() {\n    let store = crate::run_requests::lock_store(&state.store)?;\n    x(\n"));
         assert!(store_guard_open("fn a() {\n    if let Ok(store) = state.store.lock() {\n        x(\n"));
         assert!(!store_guard_open("fn a() {\n    let s = {\n        let store = state.store.lock()?;\n        y\n    };\n    x(\n"));
         assert!(!store_guard_open("fn a() {\n    if let Ok(store) = state.store.lock() {\n        y\n    }\n    x(\n"));
@@ -453,6 +455,7 @@ mod tests {
             sync_callers: &[
                 ("providers/mcp_host.rs", "stdio_servers", "called only from run_launched_process (async), through crate::blocking"),
                 ("providers/warm.rs", "may_adopt", "called only from take_for_run, called only from run_inner_with (async)"),
+                ("providers/parked.rs", "eligible", "called only from adopt_parked and run_launched_process (async), without a store guard"),
             ],
         },
         Locker { file: "cloud_agents/transport.rs", name: "cloud_provider", paths: &["transport::cloud_provider"], sync_callers: &[] },

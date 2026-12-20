@@ -5778,14 +5778,8 @@ function renderComposer(): void {
     const action = document.querySelector<HTMLButtonElement>('#composer-area .steer-button');
     if (action) { const label = entersSteer ? 'Queue' : 'Steer'; action.setAttribute('aria-label', `${label} while ${activeBot.name} is working`); action.title = `${label} while ${activeBot.name} is working`; action.querySelector('span')!.textContent = label; }
   }
-  // The prompt stays open during a run: messages typed then are queued or steered.
-  // A finished run whose history failed to load waits for Retry before anything else is sent.
   // Writing an unchanged value would still clear the reused field's undo history in some engines.
-  if (prompt) {
-    if (prompt.value !== previous) prompt.value = previous;
-    const disabled = state.messagesLoading || Boolean(composerRetryReason());
-    if (prompt.disabled !== disabled) prompt.disabled = disabled;
-  }
+  if (prompt && prompt.value !== previous) prompt.value = previous;
   // Fitted to the draft it now holds: a fresh box for an empty draft takes the empty fit without a layout (resizePrompt).
   resizePrompt();
   if (barControl) {
@@ -5855,7 +5849,7 @@ function syncSteerAvailability(): void {
   if (!steer || !prompt) { steerPromptState = null; return; }
   const hasText = Boolean(prompt.value.trim());
   steerPromptState = hasText;
-  const disabled = String(!hasText && !queuesWithAttachment(session()));
+  const disabled = String(state.messagesLoading || Boolean(composerRetryReason()) || !hasText && !queuesWithAttachment(session()));
   if (steer.getAttribute('aria-disabled') !== disabled) steer.setAttribute('aria-disabled', disabled);
 }
 document.addEventListener('input', event => {
@@ -7611,7 +7605,7 @@ function enqueueFromComposer(): Promise<void> { return submitRunningDraft('queue
  *  app. Sending `/status` to the agent would spend a turn and never show the usage the user asked for. */
 function queueOrRunLocalCommand(): Promise<void> { return submitRunningDraft('command'); }
 async function submitRunningDraft(mode: 'command' | 'queue' | 'steer'): Promise<void> {
-  if (!voiceDictation.prepareSubmit()) return;
+  if (state.messagesLoading || composerRetryReason() || !voiceDictation.prepareSubmit()) return;
   const s = session(); if (!s) return;
   const generation = state.generation, intent = sendIntent(s.id, true);
   const previous = draftWaitingSends.get(s.id);
@@ -7622,7 +7616,7 @@ async function submitRunningDraft(mode: 'command' | 'queue' | 'steer'): Promise<
     if (imports?.ok === false || draftWaitingSends.get(s.id) !== waiting || state.generation !== generation) return;
     const promptItems = imports ? [...imports.expected] : intent.promptItems;
     const held = takeDraftFallbacks(waiting, { ...intent, promptItems }), text = held.draft.trim();
-    const unchanged = () => draftWaitingSends.get(s.id) === waiting && state.generation === generation && intentHolds(held, true);
+    const unchanged = () => !state.messagesLoading && !composerRetryReason() && draftWaitingSends.get(s.id) === waiting && state.generation === generation && intentHolds(held, true);
     if (!unchanged() || btwFromComposer(promptItems)) return;
     if (mode === 'command' && isSlashDraft(text)) {
       const resolved = await call<{ action: string | null; arguments: string }>('resolve_slash_command', { attended: true, sessionId: s.id, text }).catch(() => null);
@@ -10617,7 +10611,7 @@ function visibleSidebarRows(): HTMLElement[] {
 /** The prompt's Enter: runs local commands or queues a message while a turn runs (`steer`, ⌘/Ctrl Enter, steers it). */
 function submitPrompt(steer: boolean): void {
   wakeIdleShed();
-  if (composerRetryReason()) return;
+  if (state.messagesLoading || composerRetryReason()) return;
   if (isRunning()) run(steer ? steerFromComposer() : queueOrRunLocalCommand());
   else if (finishingStreams.has(state.sessionId)) run(enqueueFromComposer()); else run(send());
 }

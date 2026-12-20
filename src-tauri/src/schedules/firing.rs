@@ -286,7 +286,8 @@ async fn deliver_inner(app: &tauri::AppHandle, schedule: &TaskSchedule, manual: 
         }
         // A schedule pinned to an agent cannot switch a thread a team, another computer or a
         // cloud machine runs: those own their harness, so say why instead of sending anyway.
-        let plan = agent_plan(schedule, crate::send_target(&store, &schedule.session_id)?, crate::cloud_agents::transport::is_cloud(&schedule.session_id));
+        let cloud = crate::cloud_agents::load(&store, &schedule.session_id)?.is_some();
+        let plan = agent_plan(schedule, crate::send_target(&store, &schedule.session_id)?, cloud);
         if let AgentPlan::Skip(reason) = plan {
             let run = record_run(&store, schedule, now, "skipped", reason, manual)?;
             drop(store);

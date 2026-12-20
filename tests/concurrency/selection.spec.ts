@@ -61,6 +61,35 @@ test('concurrency ignores a rejected old selection request after the completed r
   await expect(page.getByRole('button', { name: 'Stop task', exact: true })).toBeHidden();
 });
 
+test('a draft stays editable while history is loading and after Retry is needed', async ({ page }) => {
+  await installConcurrency(page, 3, 3);
+  await page.evaluate(() => { (window as any).__concurrent.holdSnapshot['session-3'] = true; });
+  await selectTask(page, 3, 'conversation');
+  await expect.poll(() => page.evaluate(() => typeof (window as any).__concurrent.rejectSnapshot['session-3'])).toBe('function');
+  const field = prompt(page), send = page.getByRole('button', { name: 'Send message', exact: true });
+  const sent = () => page.evaluate(() => (window as any).__concurrent.calls.filter((call: any) => call.command === 'send_message' && call.sessionId === 'session-3').map((call: any) => call.text));
+  await expect(field).toBeEnabled();
+  await expect(send).toBeDisabled();
+  await field.fill('Keep my draft');
+  await field.press('Enter');
+  expect(await sent()).toEqual([]);
+  await page.evaluate(() => {
+    const fixture = (window as any).__concurrent;
+    fixture.holdSnapshot['session-3'] = false;
+    fixture.rejectSnapshot['session-3']();
+  });
+  await expect(transcript(page)).toContainText('Unable to load this task');
+  await expect(field).toBeEnabled();
+  await field.fill('Keep my edited draft');
+  await field.press('Enter');
+  expect(await sent()).toEqual([]);
+  await transcript(page).getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(send).toBeEnabled();
+  await expect(field).toHaveValue('Keep my edited draft');
+  await field.press('Enter');
+  await expect.poll(sent).toEqual(['Keep my edited draft']);
+});
+
 for (const command of ['get_messages', 'get_task', 'architect_get']) {
   test(`concurrency loads the current inspector after ${command} rejects and discards the previous task result`, async ({ page }) => {
     await installConcurrency(page, 3);
