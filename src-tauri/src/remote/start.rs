@@ -585,10 +585,13 @@ fn reserve_in_place(project_id: &str, busy: impl FnOnce() -> Result<bool>) -> Re
 }
 
 fn reserve_folder_start(state: &AppState, project: &Project) -> Result<Reservation> {
-    let agents = crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?;
+    let (agents, _mode_gate) = crate::lock_agents_with_mode_gate(&state.agents)?;
     let store = state.store.lock().map_err(|e| e.to_string())?;
     if store.project(&project.id)?.path != project.path {
         return Err("The project folder changed before the task started. Try again.".into());
+    }
+    if crate::terminal::project_has_live_harness(&store, &project.id)? {
+        return Err("Close this project's harness consoles before starting it from the phone.".into());
     }
     let mut pending = FOLDER_STARTS.lock().map_err(|e| e.to_string())?;
     if pending.iter().any(|(id, _)| id == &project.id) || busy_in_place_locked(&agents, &store, &project.id)? {
@@ -1166,6 +1169,12 @@ mod tests {
                 "provider": "codex", "model": "default", "mode": "ask",
             })).unwrap();
             let cancel = Cancel::default();
+            if expected_branch.is_none() {
+                let console_task = state.store.lock().unwrap().create_session(&project.id, "codex", "default", "ask").unwrap();
+                let _console = crate::terminal::register_test_harness(&console_task.id, "ask", folder);
+                let error = reserve_folder_start(&state, &project).err().unwrap();
+                assert!(error.contains("Close this project's harness consoles"), "{error}");
+            }
             let (branch, worktree, note, reservation) =
                 prepare(&state, &project, &start.target, false, start.worktree, start.branch.as_deref(), &cancel, trust).unwrap();
             assert_eq!(branch.as_deref(), expected_branch);
@@ -1192,6 +1201,10 @@ mod tests {
                 assert!(error.contains("starting from the phone"), "{error}");
             }
             reservation.permit(&session.id).unwrap();
+            if expected_branch.is_none() {
+                let error = crate::task_controls::TaskLease::acquire_console(&state, &session.id).err().unwrap();
+                assert!(error.contains("starting from the phone"), "{error}");
+            }
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
             let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
             assert!(matches!(crate::prepare_send_in(&state, &session.id, &start.prompt, false, tx, stopped), Ok(crate::PreparedSend::Local(_))));

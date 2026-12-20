@@ -8,6 +8,11 @@ import { isSettledTask } from '../src/store/inbox.ts';
 
 const header = readFileSync(new URL('../src/ui/TaskHeader.tsx', import.meta.url), 'utf8');
 
+test('the task tools open Recipes with the current project and session', () => {
+  assert.match(header, /const withProject = \{ device: deviceId, session: sessionId,/);
+  assert.match(header, /label: 'Recipes'.*gate\('recipes\.list'\), project: true,.*pathname: '\/recipes', params: withProject/);
+});
+
 test('a settled or archived task counts as settled', () => {
   assert.equal(isSettledTask({ stage: 'completed', archived: false }), true);
   assert.equal(isSettledTask({ archived: true }), true);

@@ -20,11 +20,11 @@ import { taskKey, useConnect } from '../store/index.ts';
 import { workerActive } from '../store/team.ts';
 import { removeOutbox, retryOutbox, snooze, unsnooze } from '../store/local.ts';
 import { useColors } from './theme.ts';
-import { BranchChip, CHROME_FONT_SCALE, Chip, CrossFadeText, haptic, PressScale, springs, StatusDot, type, type Tone } from './ds/index.ts';
+import { BranchChip, CHROME_FONT_SCALE, Chip, CrossFadeText, geometry, haptic, PressScale, springs, StatusDot, type, type Tone } from './ds/index.ts';
 import { HarnessLogo } from './harness.tsx';
 import { Icon } from './Icon.tsx';
 import { ROW_PRESS_DELAY_MS } from './InboxCard.tsx';
-import { showActions, type MenuItem } from './Menu.tsx';
+import { Menu, showActions, type MenuItem } from './Menu.tsx';
 import { BLOCKED_TITLE, gatedPress, menuGate } from './menu-gate.ts';
 import { ProjectTile } from './ProjectTile.tsx';
 import { archiveAction, deleteAction, openRename, unarchiveAction } from './TaskHeader.tsx';
@@ -416,33 +416,45 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sid
     else if (name === 'Show agents') showAgents(row);
     else menu.find(item => item.label === name)?.onPress();
   };
-  return (
-    // One element above the swipe and Link's native context-menu view, the wrappers bot rows don't have
-    // and task rows dropped out of the accessibility tree under. Its actions give VoiceOver the swipe actions.
-    <View accessible accessibilityRole="button" accessibilityHint="Opens the task" accessibilityState={{ selected: !!selected }}
+  const android = Platform.OS === 'android';
+  const link = how ? body : Platform.OS === 'ios' ? (
+    <Link href={href} asChild>
+      <Link.Trigger>{body}</Link.Trigger>
+      <Link.Menu>
+        {menu.map(item => <Link.MenuAction key={item.label} icon={item.ios} destructive={item.destructive} disabled={!!item.note} subtitle={item.note} onPress={item.onPress}>{item.label}</Link.MenuAction>)}
+      </Link.Menu>
+    </Link>
+  ) : <Link href={href} asChild>{body}</Link>;
+  const taskRow = (
+    <View style={android && styles.grow} accessible accessibilityRole="button" accessibilityHint="Opens the task" accessibilityState={{ selected: !!selected }}
       accessibilityLabel={[title, project, spokenStatus(row), task.branch, row.computer].filter(Boolean).join(', ')}
       accessibilityActions={[{ name: 'activate' }, ...menu.map(item => ({ name: item.label, label: item.label })), ...(agents ? [{ name: 'Show agents', label: 'Show agents' }] : [])]}
       onAccessibilityAction={act} onAccessibilityTap={open}>
-      <Swipeable ref={swipeRef} renderRightActions={(progress, translation, swipe) => <SwipeActions row={row} snoozed={snoozed} sidebar={sidebar} menu={menu} progress={progress} translation={translation} swipe={swipe} onArm={arm} />}
-        overshootRight={!sidebar && !!fullSwipe} friction={1} animationOptions={SPRING} onSwipeableWillOpen={commit} childrenContainerStyle={{ backgroundColor: colors.cardInner }}>
-        {/* Link's context menu works only for a push, so a sidebar row (which may replace or go back to the
-            root first) presses itself and long-presses into the action sheet. */}
-        {how ? body : Platform.OS === 'ios' ? (
-          <Link href={href} asChild>
-            <Link.Trigger>{body}</Link.Trigger>
-            <Link.Menu>
-              {menu.map(item => <Link.MenuAction key={item.label} icon={item.ios} destructive={item.destructive} disabled={!!item.note} subtitle={item.note} onPress={item.onPress}>{item.label}</Link.MenuAction>)}
-            </Link.Menu>
-          </Link>
-        ) : <Link href={href} asChild>{body}</Link>}
-      </Swipeable>
+      {android ? link : (
+        <Swipeable ref={swipeRef} renderRightActions={(progress, translation, swipe) => <SwipeActions row={row} snoozed={snoozed} sidebar={sidebar} menu={menu} progress={progress} translation={translation} swipe={swipe} onArm={arm} />}
+          overshootRight={!sidebar && !!fullSwipe} friction={1} animationOptions={SPRING} onSwipeableWillOpen={commit} childrenContainerStyle={{ backgroundColor: colors.cardInner }}>
+          {link}
+        </Swipeable>
+      )}
     </View>
   );
+  return android ? (
+    <View style={styles.androidRow}>
+      {taskRow}
+      {!!menu.length && (
+        <Menu ios="ellipsis" android="more_vert" color={colors.muted} label={`Actions for ${title}`} items={menu}>
+          {icon => <View style={styles.actionsButton}>{icon}</View>}
+        </Menu>
+      )}
+    </View>
+  ) : taskRow;
 }, (a, b) => a.row.task === b.row.task && a.row.badge === b.row.badge && sameRun(a.row.run, b.row.run) && a.row.pinned === b.row.pinned && a.row.at === b.row.at
   && a.row.computer === b.row.computer && a.row.outboxId === b.row.outboxId && a.row.text === b.row.text && a.snoozed === b.snoozed && a.showComputer === b.showComputer && a.minute === b.minute
   && a.sidebar === b.sidebar && a.selected === b.selected && a.how === b.how);
 
 const styles = StyleSheet.create({
+  androidRow: { flexDirection: 'row', alignItems: 'center' },
+  actionsButton: { width: geometry.rowHeight, height: geometry.rowHeight, alignItems: 'center', justifyContent: 'center' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 9 },
   rowLarge: { alignItems: 'flex-start' },
   selected: { borderRadius: 12, borderCurve: 'continuous' },
