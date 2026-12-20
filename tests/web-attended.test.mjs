@@ -5,7 +5,7 @@
 // listed local wrapper whose own invoke passes it.
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import test from 'node:test';
 
 /** `file:function` → a wrapper taking the command name as an argument; its body must pass `attended: true`. */
@@ -82,7 +82,7 @@ export function problems(sources, names, wrappers = WRAPPERS) {
 test('every window invoke of a web checkout, read, terminal or reply command sends `attended: true`', () => {
   const names = commands(readFileSync('src-tauri/src/web_server/gate.rs', 'utf8'));
   assert.ok(names.includes('jj_log') && names.includes('git_status'), 'both lists are read');
-  const sources = Object.fromEntries(files('src').map(path => [path, readFileSync(path, 'utf8')]));
+  const sources = Object.fromEntries(files('src').map(path => [path.split(sep).join('/'), readFileSync(path, 'utf8')]));
   assert.deepEqual(problems(sources, names), []);
   const used = Object.values(sources).join('\n');
   for (const name of FAIL_CLOSED_TURN_COMMANDS) assert.ok(names.includes(name), `${name} is a web turn command`);

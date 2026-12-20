@@ -3657,6 +3657,11 @@ impl Protocol {
                     self.codex_bootstrap(&mut step)?;
                 }
                 2 => {
+                    if VERIFY_RESERVE_MODEL.try_with(|required| *required).unwrap_or(false)
+                        && value["result"]["model"].as_str() != Some(self.config.model.as_str())
+                    {
+                        return Err("Codex did not confirm the configured reserve model. The turn was not sent.".into());
+                    }
                     self.remote_id = string(&value["result"]["thread"], "id");
                     if self.remote_id.is_empty() {
                         return Err("Codex did not return a thread ID".into());
@@ -5182,7 +5187,7 @@ pub async fn run_with_tools(
     host: Option<ToolHost>,
     harness: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), String> {
-    run_with_tools_reporting(config, sink, input, host, harness, Default::default(), None).await
+    run_with_tools_reporting(config, sink, input, host, harness, Default::default(), None, false).await
 }
 
 pub(crate) struct LocalRun {
@@ -5191,7 +5196,12 @@ pub(crate) struct LocalRun {
     pub turn_message_id: i64,
 }
 
+tokio::task_local! {
+    static VERIFY_RESERVE_MODEL: bool;
+}
+
 /// `run_with_tools`, also setting `taken` once the run's loop takes a stop (`stop_taken`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_with_tools_reporting(
     config: RunConfig,
     sink: Sink,
@@ -5200,6 +5210,7 @@ pub(crate) async fn run_with_tools_reporting(
     harness: Arc<std::sync::atomic::AtomicBool>,
     taken: Arc<std::sync::atomic::AtomicBool>,
     local: Option<LocalRun>,
+    reserve: bool,
 ) -> Result<(), String> {
     let session_id = config.session_id.clone();
     let announce = {
@@ -5222,7 +5233,7 @@ pub(crate) async fn run_with_tools_reporting(
         })
     };
     // A goal operation is acknowledged by its own turn, so it is never continued elsewhere.
-    let pooled = config.goal.is_none() && crate::account_pool::enabled(&config.provider) && !crate::cloud_agents::transport::is_cloud(&config.session_id);
+    let pooled = !reserve && config.goal.is_none() && crate::account_pool::enabled(&config.provider) && !crate::cloud_agents::transport::is_cloud(&config.session_id);
     // What the run has put out so far: harness output means a retry could duplicate side
     // effects, and a usage limit is the limit path's to run, never a hiccup to retry.
     let identity = Protocol::new(config.clone());
@@ -5231,7 +5242,7 @@ pub(crate) async fn run_with_tools_reporting(
     let provider = config.provider.clone();
     let result = {
         let _turn_metadata = TurnMetadataGuard(session_id.clone());
-        STOP_TAKEN.scope(taken, HARNESS.scope(harness, async {
+        STOP_TAKEN.scope(taken, HARNESS.scope(harness, VERIFY_RESERVE_MODEL.scope(reserve, async {
             if pooled {
                 announce();
                 Box::pin(pool::run(config, sink.clone(), input, host)).await
@@ -5244,7 +5255,7 @@ pub(crate) async fn run_with_tools_reporting(
             } else {
                 Box::pin(run_inner_with(config, sink.clone(), input, host, Some(announce.as_ref()), local)).await
             }
-        }))
+        })))
         .await
     };
     if let Err(error) = &result {
@@ -7465,6 +7476,20 @@ echo --include-hook-events
         assert!(validate_reasoning_effort("vibe", None).is_ok());
         assert!(validate_reasoning_effort("vibe", Some("high")).is_ok());
         assert!(validate_reasoning_effort("vibe", Some("bad\nflag")).is_err());
+    }
+
+    #[test]
+    fn codex_reserve_refuses_a_different_or_unreported_model_before_the_turn() {
+        VERIFY_RESERVE_MODEL.sync_scope(true, || {
+            for model in [json!("different"), Value::Null] {
+                let mut run = config("codex");
+                run.model = "reserve-model".into();
+                let mut protocol = Protocol::new(run);
+                let reply = json!({"id": 2, "result": {"thread": {"id": "t1"}, "model": model}});
+                assert!(protocol.receive(reply).is_err());
+                assert!(protocol.remote_id.is_empty());
+            }
+        });
     }
 
     pub(super) fn config(provider: &str) -> RunConfig {

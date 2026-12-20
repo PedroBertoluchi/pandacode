@@ -203,6 +203,7 @@ async fn local_provider_restores_history_and_streams_an_approved_tool() {
             store: Arc::new(Mutex::new(store)),
             turn_message_id,
         }),
+        false,
     );
     let (result, ()) =
         tokio::time::timeout(Duration::from_secs(6), async { tokio::join!(run, server) })

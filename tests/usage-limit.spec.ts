@@ -50,12 +50,13 @@ test('a usage limit holds the queue, marks the task, and Continue now recovers b
   await expect(page.locator('.task-item[data-id="session-1"] .task-indicator.limited')).toHaveAttribute('aria-label', /^Usage limit · Resets/);
   await banner(page).getByRole('checkbox', { name: 'Resume at reset' }).check();
   await expect.poll(async () => (await calls(page, 'set_resume_at_reset')).at(-1)?.args).toEqual({ sessionId: 'session-1', enabled: true });
-  await banner(page).getByRole('button', { name: 'Continue now' }).click();
-  await expect.poll(() => sent(page)).toEqual(['Build the feature', 'Continue where you left off.']);
+  await banner(page).getByRole('button', { name: 'Continue with context' }).click();
+  const continuation = 'Continue from the existing conversation. Review earlier tool results and approvals before acting. Do not repeat completed actions. If an action may already have run, verify its outcome before trying it again.';
+  await expect.poll(() => sent(page)).toEqual(['Build the feature', continuation]);
   await expect(banner(page)).toHaveCount(0);
   // The recovery turn ends cleanly, then the queued follow-up goes out.
   await page.evaluate(() => { (window as any).__limitSession('session-1').status = 'idle'; (window as any).__limitEmit('agent-event', { sessionId: 'session-1', kind: 'done', text: '' }); });
-  await expect.poll(() => sent(page)).toEqual(['Build the feature', 'Continue where you left off.', 'After the limit']);
+  await expect.poll(() => sent(page)).toEqual(['Build the feature', continuation, 'After the limit']);
 });
 
 test('Resume at reset continues the task when the limit resets', async ({ page }) => {

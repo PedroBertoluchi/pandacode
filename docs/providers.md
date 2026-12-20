@@ -2032,3 +2032,24 @@ and [Anthropic-compatible API reference](https://www.alibabacloud.com/help/en/mo
 Existing tasks and teams keep their saved `qwen4-max-preview` ID. Alibaba retires it after
 November 25, 2026 (UTC+8). Select `qwen4-max` to continue using Qwen4-Max after retirement.
 Cloud machines do not run Alibaba Token Plan yet.
+
+
+## Reserve model for Claude usage limits
+
+In Settings → Providers → Claude Code, choose a specific Codex model and save it.
+The reserve is off until you select a model. It uses the existing Codex account
+and receives recent messages through the same conversation handoff as a manual
+harness switch. The original conversation, project and worktree stay in place.
+
+The desktop switches the task to the reserve once when Claude reports a quota
+or rate limit and the turn can be safely replayed. Automatic replay applies to
+Plan and Full access, where the permission behavior maps directly to Codex. It
+does not carry temporary approvals or desktop computer access. The reserve
+uses the configured Codex setup without rotating accounts. The normal Claude
+account pool still runs first when configured. Queued follow-ups wait for the user to resume them.
+
+If Claude has produced output, used a tool, asked for approval, or the prompt
+has attachments, the conversation stops at the limit with the history intact.
+Use Continue with context to resume manually. Authentication and network errors
+take their existing paths. If the selected reserve fails, the error stays in
+the conversation and there is no automatic second switch.
