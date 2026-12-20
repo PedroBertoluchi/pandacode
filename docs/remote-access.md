@@ -1782,15 +1782,15 @@ arrived) sends `task.start` again under the same id, at most twice
    `github_project_repos`, case insensitive). With none, it clones it with `gh` (as
    `github_clone_repo`, at most 6 minutes) into `~/PandaCode/<name>`, or `<name>-2`, `-3`… when
    taken, and adds the project.
-3. Fetches `origin` (at most 90 s), then uses the viewer's branch if origin has it, otherwise
+3. A registered folder outside Git starts in place while idle. Opening a worktree or selecting a
+   branch in that folder returns an error.
+4. For Git checkouts, fetches `origin` (at most 90 s), then uses the viewer's branch if origin has it, otherwise
    origin's default branch. With a worktree it creates `pandacode/remote-<id>` from
    `origin/<branch>` the normal way. Without one, a fresh clone is checked out on that branch;
    an existing checkout is never switched: it runs in place only when it is clean, has no local
    agent running in it and is already on that branch (then it is fast-forwarded to origin when
-   it can be). Otherwise the start is refused, for example `<host> has uncommitted changes in
-   <project>. Start it in a Worktree instead.` (or `… has an agent working in …`, `… has
-   <project> on <branch>, not <branch>.`).
-4. Creates the task with the provider, model, mode and effort, adds it to the caller's
+   it can be). Otherwise it starts in a worktree and reports why the main checkout couldn't be used.
+5. Creates the task with the provider, model, mode and effort, adds it to the caller's
    subscription, and sends the prompt.
 
 The host's worst case is about 9.5 minutes (clone, fetch and local git steps, each capped); the
