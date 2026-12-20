@@ -4634,7 +4634,7 @@ function retryTargetId(sessionId: string): number | undefined {
   const task = state.sessions.find(item => item.id === sessionId);
   // A team snapshot (loaded or null) marks a thread as a lead's: its retries belong to the architect,
   // the way send_target refuses them natively. Undefined just means it has not been looked up yet.
-  if (!task || task.remoteDevice || teams.get(sessionId) || isRunning(sessionId) || finishingStreams.has(sessionId)) return undefined;
+  if (!task || task.status === 'idle' || task.remoteDevice || teams.get(sessionId) || isRunning(sessionId) || finishingStreams.has(sessionId)) return undefined;
   let newest: number | undefined;
   const bump = (id: number | string): void => { if (typeof id === 'number' && id > 0 && (newest === undefined || id > newest)) newest = id; };
   for (const message of threadMessages(sessionId) ?? []) if (message.role === 'error') { bump(message.id); for (const saved of (message as CountedMessage).savedIds ?? []) bump(saved); }
@@ -7840,7 +7840,9 @@ async function clearLimit(task: Session): Promise<void> {
 }
 async function limitAction(action: string, element: HTMLElement): Promise<void> {
   const s = session(); if (!s) return;
-  if (action === 'limit-continue') return continueAfterLimit(s, undefined, { attended: true });
+  if (action === 'limit-continue') return continueAfterLimit(s, s.provider === 'claude'
+    ? 'Continue from the existing conversation. Review earlier tool results and approvals before acting. Do not repeat completed actions. If an action may already have run, verify its outcome before trying it again.'
+    : undefined, { attended: true });
   if (action === 'limit-switch') return continueOnConnection(s, element.dataset.connection ?? '');
   if (action === 'limit-dismiss') return clearLimit(s);
   if (action === 'limit-resume-at-reset') {

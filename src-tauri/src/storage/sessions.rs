@@ -685,55 +685,56 @@ impl Store {
         ).map_err(|e| e.to_string())?);
         // New-task creation can already have a transaction. Without history,
         // configuration is still one atomic UPDATE, even if team defaults chose another harness.
-        let transaction = needs_handoff.then(|| self.db.unchecked_transaction()).transpose().map_err(|e| e.to_string())?;
-        if needs_handoff { crate::context_recovery::queue(self, sid)?; }
-        let changed = self
-            .db
-            .execute(
-                "UPDATE sessions SET provider=?2,model=?3,project_id=COALESCE(?5,project_id),
-               resume_id=CASE WHEN provider<>?2 THEN NULL ELSE resume_id END,
-               goal_state=CASE WHEN provider<>?2 THEN NULL ELSE goal_state END,
-               codex_settings=CASE WHEN provider<>?2 THEN NULL ELSE codex_settings END,
-               reasoning_effort=CASE WHEN ?6 IS NOT NULL THEN ?6 WHEN provider<>?2 OR model<>?3 THEN NULL ELSE reasoning_effort END,
-               context_used_tokens=CASE WHEN provider<>?2 OR model<>?3 THEN NULL ELSE context_used_tokens END,
-               context_window=CASE WHEN provider<>?2 OR model<>?3 THEN NULL ELSE context_window END,
-               updated_at=?4
-             WHERE id=?1 AND status NOT IN ('running','waiting')
-               AND (worktree_path IS NULL OR project_id=COALESCE(?5,project_id))
-               AND (project_id=COALESCE(?5,project_id) OR (resume_id IS NULL AND NOT EXISTS
-               (SELECT 1 FROM messages WHERE session_id=?1)))",
-                params![sid, provider, model, now(), project_id, effort],
-            )
-            .map_err(|e| e.to_string())?;
-        let session = self.session(sid)?;
-        if changed == 0 {
-            if ["running", "waiting"].contains(&session.status.as_str()) {
+        let configure = || {
+            if needs_handoff { crate::context_recovery::queue(self, sid)?; }
+            let changed = self
+                .db
+                .execute(
+                    "UPDATE sessions SET provider=?2,model=?3,project_id=COALESCE(?5,project_id),
+                   resume_id=CASE WHEN provider<>?2 THEN NULL ELSE resume_id END,
+                   goal_state=CASE WHEN provider<>?2 THEN NULL ELSE goal_state END,
+                   codex_settings=CASE WHEN provider<>?2 THEN NULL ELSE codex_settings END,
+                   reasoning_effort=CASE WHEN ?6 IS NOT NULL THEN ?6 WHEN provider<>?2 OR model<>?3 THEN NULL ELSE reasoning_effort END,
+                   context_used_tokens=CASE WHEN provider<>?2 OR model<>?3 THEN NULL ELSE context_used_tokens END,
+                   context_window=CASE WHEN provider<>?2 OR model<>?3 THEN NULL ELSE context_window END,
+                   updated_at=?4
+                 WHERE id=?1 AND status NOT IN ('running','waiting')
+                   AND (worktree_path IS NULL OR project_id=COALESCE(?5,project_id))
+                   AND (project_id=COALESCE(?5,project_id) OR (resume_id IS NULL AND NOT EXISTS
+                   (SELECT 1 FROM messages WHERE session_id=?1)))",
+                    params![sid, provider, model, now(), project_id, effort],
+                )
+                .map_err(|e| e.to_string())?;
+            let session = self.session(sid)?;
+            if changed == 0 {
+                if ["running", "waiting"].contains(&session.status.as_str()) {
+                    return Err(
+                        "Stop the agent before changing its project, provider, or model.".into(),
+                    );
+                }
+                if session.worktree_path.is_some()
+                    && project_id.is_some_and(|id| id != session.project_id)
+                {
+                    return Err("A worktree task stays in its original project. Create a new task to use another project.".into());
+                }
+                if project_id.is_some_and(|id| id != session.project_id) {
+                    return Err("Create a new task to use a different project after a conversation has started.".into());
+                }
                 return Err(
-                    "Stop the agent before changing its project, provider, or model.".into(),
+                    "Create a new task to use a different provider after a conversation has started."
+                        .into(),
                 );
             }
-            if session.worktree_path.is_some()
-                && project_id.is_some_and(|id| id != session.project_id)
-            {
-                return Err("A worktree task stays in its original project. Create a new task to use another project.".into());
+            if needs_handoff {
+                let notice = serde_json::json!({
+                    "fromProvider": current.provider, "toProvider": provider,
+                    "summary": "Switched harness. The next message includes up to 200 recent conversation entries (64 KiB). Files and project stay in place. Older text may be shortened; private reasoning, native tool state, and image contents are not transferred. Reattach images if needed."
+                });
+                self.message(sid, "handoff", &notice.to_string())?;
             }
-            if project_id.is_some_and(|id| id != session.project_id) {
-                return Err("Create a new task to use a different project after a conversation has started.".into());
-            }
-            return Err(
-                "Create a new task to use a different provider after a conversation has started."
-                    .into(),
-            );
-        }
-        if needs_handoff {
-            let notice = serde_json::json!({
-                "fromProvider": current.provider, "toProvider": provider,
-                "summary": "Switched harness. The next message includes up to 200 recent conversation entries (64 KiB). Files and project stay in place. Older text may be shortened; private reasoning, native tool state, and image contents are not transferred. Reattach images if needed."
-            });
-            self.message(sid, "handoff", &notice.to_string())?;
-        }
-        if let Some(transaction) = transaction { transaction.commit().map_err(|e| e.to_string())?; }
-        Ok(session)
+            Ok(session)
+        };
+        if needs_handoff { self.in_transaction(configure) } else { configure() }
     }
     pub fn set_reasoning_effort(&self, sid: &str, effort: Option<&str>) -> Result<Session> {
         crate::architect::check_manual(self, sid)?;

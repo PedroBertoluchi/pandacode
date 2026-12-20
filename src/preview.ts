@@ -206,6 +206,7 @@ function previewRoute(text: string, pool: { provider: string; model: string; nam
 let previewClaudeMode: 'inherit' | 'subscription' = 'inherit';
 let previewClaudeRefresh = true;
 let previewClaudeCodeMode = false;
+let previewClaudeReserveModel: string | null = null;
 let previewTelemetryOff = false;
 /** A sample of `providers/privacy.rs` COVERAGE, one row per status. */
 const previewPrivacy = () => ({ off: previewTelemetryOff, harnesses: [
@@ -223,7 +224,7 @@ const previewEnvState = { global: [] as PreviewEnvEntry[], providers: {} as Reco
 const previewEnvEntries = (vars: PreviewEnvEntry[]) => vars.map(entry => entry.secret ? { name: entry.name, secret: true } : { name: entry.name, secret: false, value: entry.value ?? '' });
 function previewProviderConfiguration(): Record<string, unknown> {
   return {
-    executablePaths: {}, claudeConnectionMode: previewClaudeMode, claudeCliRefresh: previewClaudeRefresh, claudeCodeMode: previewClaudeCodeMode,
+    executablePaths: {}, claudeConnectionMode: previewClaudeMode, claudeCliRefresh: previewClaudeRefresh, claudeCodeMode: previewClaudeCodeMode, claudeReserveModel: previewClaudeReserveModel,
     globalEnvironment: previewEnvEntries(previewEnvState.global),
     environment: Object.fromEntries(Object.entries(previewEnvState.providers).map(([provider, vars]) => [provider, previewEnvEntries(vars)])),
     useGlobalEnvironment: previewEnvState.useGlobal,
@@ -2145,6 +2146,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
       previewTelemetryOff = args.off; result = previewPrivacy(); break;
     }
     case 'provider_set_claude_cli_refresh': previewClaudeRefresh = Boolean(args.enabled); return invoke<T>('provider_configuration', {});
+    case 'provider_set_claude_reserve_model': previewClaudeReserveModel = typeof args.model === 'string' ? args.model : null; return invoke<T>('provider_configuration', {});
     case 'provider_set_claude_code_mode': previewClaudeCodeMode = Boolean(args.enabled); return invoke<T>('provider_configuration', {});
     case 'provider_set_claude_connection_mode': {
       if (!['inherit', 'subscription'].includes(args.mode)) throw new Error('Choose a Claude connection mode.');

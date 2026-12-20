@@ -280,6 +280,27 @@ test('the Claude Code card lets PandaCode run Claude Code to refresh an expired 
   expect(calls).toEqual([{ enabled: false }, { enabled: true }]);
 });
 
+test('the Claude reserve starts off and saves only the explicitly selected Codex model', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settings = page.getByRole('region', { name: 'Settings', exact: true });
+  await settings.getByRole('tab', { name: 'Agents', exact: true }).click();
+  await settings.getByRole('tab', { name: 'Providers', exact: true }).click();
+  const claude = page.locator('#claude-connection');
+  await claude.locator('summary').first().click();
+  const reserve = claude.getByLabel('Reserve model for Claude usage limits');
+  await expect(reserve).toHaveValue('');
+  const model = await reserve.locator('option').nth(1).getAttribute('value');
+  expect(model).toBeTruthy();
+  await reserve.selectOption(model!);
+  await claude.getByRole('button', { name: 'Save reserve', exact: true }).click();
+  await expect(settings.getByText('Reserve model saved.', { exact: true })).toBeVisible();
+  await settings.getByRole('tab', { name: 'Agents', exact: true }).click();
+  await settings.getByRole('tab', { name: 'Providers', exact: true }).click();
+  if (!(await claude.evaluate(card => (card as HTMLDetailsElement).open))) await claude.locator('summary').first().click();
+  await expect(reserve).toHaveValue(model!);
+});
+
 test('provider connections opt in to Claude Code Mode at startup', async ({ page }) => {
   const calls: unknown[] = [];
   await page.exposeFunction('__codeModeCall', (args: unknown) => { calls.push(args); });

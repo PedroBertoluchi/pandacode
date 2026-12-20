@@ -54,6 +54,8 @@ struct Settings {
     /// Whether to opt in to experimental Code Mode for Claude Code task launches.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     claude_code_mode: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claude_reserve_model: Option<String>,
     /// Switches earlier builds stored, when PandaCode renewed logins itself.
     /// Read so those files still load; ignored and never written again.
     #[serde(default, skip_serializing)]
@@ -656,6 +658,7 @@ pub struct Configuration {
     claude_connection_mode: crate::providers::claude_auth::Mode,
     claude_cli_refresh: bool,
     claude_code_mode: bool,
+    claude_reserve_model: Option<String>,
     secure_storage_available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     credential_storage_error: Option<String>,
@@ -771,6 +774,7 @@ fn configuration() -> Result<Configuration> {
         claude_connection_mode,
         claude_cli_refresh,
         claude_code_mode,
+        claude_reserve_model: settings.claude_reserve_model.filter(|model| valid_reserve_model(model)),
         secure_storage_available: cfg!(any(
             target_os = "macos",
             target_os = "linux",
@@ -1471,6 +1475,32 @@ pub async fn provider_set_claude_code_mode(enabled: bool) -> Result<Configuratio
     }).await
 }
 
+fn valid_reserve_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 200
+        && model != "default"
+        && model.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+pub(crate) fn claude_reserve_model() -> Option<String> {
+    CONFIG.get()?.lock().ok()?.settings.claude_reserve_model.clone().filter(|model| valid_reserve_model(model))
+}
+
+#[tauri::command]
+pub async fn provider_set_claude_reserve_model(model: Option<String>) -> Result<Configuration> {
+    if model.as_ref().is_some_and(|model| !valid_reserve_model(model)) {
+        return Err("Choose an explicit Codex model for the Claude reserve.".into());
+    }
+    crate::blocking(move || {
+        let mut runtime = CONFIG.get().ok_or("Provider settings are not initialized.")?
+            .lock().map_err(|e| e.to_string())?;
+        let next = Settings { claude_reserve_model: model, ..runtime.settings.clone() };
+        persist(&mut runtime, next)?;
+        drop(runtime);
+        configuration()
+    }).await
+}
+
 pub(crate) fn telemetry_off() -> bool {
     CONFIG
         .get()
@@ -1632,6 +1662,7 @@ mod tests {
             claude_connection_mode: Default::default(),
             claude_cli_refresh: true,
             claude_code_mode: false,
+            claude_reserve_model: None,
             secure_storage_available: true,
             credential_storage_error,
         };
@@ -1666,6 +1697,7 @@ mod tests {
             claude_connection_mode: Default::default(),
             claude_cli_refresh: true,
             claude_code_mode: false,
+            claude_reserve_model: None,
             secure_storage_available: true,
             credential_storage_error,
         };
@@ -1815,6 +1847,15 @@ mod tests {
             "old switches never written"
         );
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn claude_reserve_requires_an_explicit_model() {
+        assert!(Settings::default().claude_reserve_model.is_none());
+        for model in ["", "default", "a/b", "--model other", "gpt\nmodel"] {
+            assert!(!valid_reserve_model(model), "{model:?}");
+        }
+        assert!(valid_reserve_model("gpt-6.2-sol"));
     }
 
     #[test]
@@ -2170,6 +2211,7 @@ mod tests {
             claude_connection_mode: Default::default(),
             claude_cli_refresh: true,
             claude_code_mode: false,
+            claude_reserve_model: None,
             secure_storage_available: true,
             credential_storage_error: None,
         };

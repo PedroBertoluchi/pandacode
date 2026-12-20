@@ -5,7 +5,7 @@ import { escape, icon, isImeKey } from './dom';
 import { providerLogo } from './provider-logos';
 import { infoMark } from './tooltip';
 import type { ConnectionSnapshot } from './connections';
-import type { ProviderId } from './types';
+import type { ProviderId, ProviderModel } from './types';
 import { errorText } from './error-text';
 
 type ClaudeMode = 'inherit' | 'subscription';
@@ -48,6 +48,7 @@ interface Configuration {
   claudeCliRefresh?: boolean;
   /** Claude Code Mode is enabled for new Claude turns (off by default). */
   claudeCodeMode?: boolean;
+  claudeReserveModel?: string | null;
 }
 
 /** Key-based connections share one form/status/remove pattern; the native side owns the secret. */
@@ -111,6 +112,11 @@ export function mountProviderSettings(host: HTMLElement, saved: () => Promise<un
       <div class="connection-select"><select id="claude-connection-mode" aria-describedby="claude-connection-help"><option value="inherit">Use current environment</option><option value="subscription">Prefer saved Claude login</option></select>${infoMark(claudeHelp, 'About Claude connection')}</div>
       <div class="ds-row connection-renew-row"><span class="ds-row-main"><label class="ds-row-title" for="claude-cli-refresh">Let PandaCode ask Claude Code for usage when it can’t read it</label><span class="sr-only" id="claude-cli-refresh-help">${escape(refreshHelp)}</span></span><span class="ds-row-trail">${infoMark(refreshHelp, 'About asking Claude Code for usage')}<input type="checkbox" role="switch" class="ds-toggle" id="claude-cli-refresh" aria-describedby="claude-cli-refresh-help" checked></span></div>
       <div class="ds-row connection-renew-row"><span class="ds-row-main"><label class="ds-row-title" for="claude-code-mode">Enable Claude Code Mode</label><span class="sr-only" id="claude-code-mode-help">${escape(codeModeHelp)}</span></span><span class="ds-row-trail">${infoMark(codeModeHelp, 'About Claude Code Mode')}<input type="checkbox" role="switch" class="ds-toggle" id="claude-code-mode" aria-describedby="claude-code-mode-help"></span></div>
+      <form data-claude-reserve>
+        <label for="claude-reserve-model">Reserve model for Claude usage limits</label>
+        <div class="connection-input-row"><select class="settings-select" id="claude-reserve-model" aria-describedby="claude-reserve-help" disabled><option value="">Off</option></select><button type="submit" class="secondary-button" disabled>Save reserve</button></div>
+        <p id="claude-reserve-help">Uses your configured Codex account and sends recent chat context to it. Runs once when a Plan or Full access turn reaches a usage limit before any work starts. Review and continue manually in other cases.</p>
+      </form>
       <div class="connection-key-status"><span class="claude-auth-source" role="status">Checking Claude login…</span><button type="button" class="secondary-button" data-check-claude>Check login</button><span class="claude-auth-details"></span></div>
       <p class="claude-auth-endpoint" hidden></p><p class="claude-auth-conflict" hidden>Environment credentials can override your saved Claude login.</p><p class="claude-auth-login" hidden></p>
       <a href="https://code.claude.com/docs/en/authentication" target="_blank" rel="noopener noreferrer">Claude sign-in help ${icon('forward')}</a>
@@ -271,7 +277,10 @@ export function mountProviderSettings(host: HTMLElement, saved: () => Promise<un
     for (const toggle of host.querySelectorAll<HTMLInputElement>('[data-use-global]')) {
       toggle.checked = config.useGlobalEnvironment?.[toggle.dataset.useGlobal!] ?? true;
     }
+    if (latest?.claudeReserveModel !== config.claudeReserveModel || !latest) showReserve(config.claudeReserveModel ?? '');
     latest = config;
+    reserveSelect.disabled = pending;
+    reserveSave.disabled = pending;
     for (const provider of Object.keys(keyed) as KeyedProvider[]) {
       const spec = keyed[provider];
       const status = host.querySelector(`#${provider}-key-status`)!;
@@ -301,6 +310,7 @@ export function mountProviderSettings(host: HTMLElement, saved: () => Promise<un
     const submittedValue = submittedInput?.value;
     pending = true; host.setAttribute('aria-busy', 'true');
     claudeMode.disabled = true; claudeRefresh.disabled = true; claudeCodeMode.disabled = true;
+    reserveSelect.disabled = true;
     host.querySelectorAll<HTMLButtonElement>('button').forEach(button => button.disabled = true);
     host.querySelectorAll<HTMLInputElement>('[data-use-global]').forEach(toggle => toggle.disabled = true);
     try {
@@ -318,11 +328,32 @@ export function mountProviderSettings(host: HTMLElement, saved: () => Promise<un
     finally {
       pending = false;
       if (!disposed) { claudeMode.disabled = false; claudeRefresh.disabled = false; claudeCodeMode.disabled = false; host.removeAttribute('aria-busy'); host.querySelectorAll<HTMLButtonElement>('button').forEach(button => button.disabled = false); host.querySelectorAll<HTMLInputElement>('[data-use-global]').forEach(toggle => toggle.disabled = false); for (const input of keyInputs) host.querySelector<HTMLButtonElement>(`#${input.id}-form button`)!.disabled = input.disabled; }
+      if (!disposed) reserveSave.disabled = reserveSelect.disabled = !latest;
     }
+  }
+  const reserveSelect = host.querySelector<HTMLSelectElement>('#claude-reserve-model')!;
+  const reserveSave = host.querySelector<HTMLButtonElement>('[data-claude-reserve] button')!;
+  let loadingReserveModels = false;
+  let reserveModels: ProviderModel[] = [];
+  function showReserve(model: string) {
+    const options = reserveModels.filter(option => option.id !== 'default' && !option.disabledReason);
+    if (model && !options.some(option => option.id === model)) {
+      reserveSelect.replaceChildren(new Option('Off', ''), new Option(model, model));
+    } else {
+      reserveSelect.replaceChildren(new Option('Off', ''));
+    }
+    reserveSelect.append(...options.map(option => new Option(option.name, option.id)));
+    reserveSelect.value = model;
   }
   const submit = (event: Event) => {
     const form = (event.target as HTMLElement).closest<HTMLFormElement>('form'); if (!form || !host.contains(form)) return;
     event.preventDefault(); event.stopPropagation();
+    if (form.hasAttribute('data-claude-reserve')) {
+      if (!latest) return;
+      const model = reserveSelect.value || null;
+      void perform(() => call<Configuration>('provider_set_claude_reserve_model', { model }), model ? 'Reserve model saved.' : 'Reserve turned off.');
+      return;
+    }
     const envKey = form.dataset.envProvider;
     if (envKey !== undefined) {
       const name = form.querySelector<HTMLInputElement>('.connection-env-name')!;
@@ -521,6 +552,23 @@ export function mountProviderSettings(host: HTMLElement, saved: () => Promise<un
     void perform(() => call('provider_set_mimo_endpoint', { endpoint: chosen }), 'MiMo endpoint saved.').finally(() => { endpointEdited = false; });
   };
   host.addEventListener('submit', submit); host.addEventListener('click', click); host.addEventListener('input', input); host.addEventListener('keydown', keydown); host.addEventListener('change', change);
+  if (nativeDesktop || preview) {
+    const claudeCard = host.querySelector<HTMLDetailsElement>('#claude-connection')!;
+    claudeCard.addEventListener('toggle', () => {
+      if (!claudeCard.open || loadingReserveModels) return;
+      loadingReserveModels = true;
+      void call<ProviderModel[]>('list_provider_models', { provider: 'codex', attended: true }).then(models => {
+        if (disposed) return;
+        reserveModels = models;
+        showReserve(latest ? reserveSelect.value : '');
+        if (!reserveModels.length) reserveSelect.options[0].text = 'Off (Codex models unavailable)';
+      }).catch(() => {
+        if (!disposed) reserveSelect.options[0].text = 'Off (Codex models unavailable)';
+      }).finally(() => { loadingReserveModels = false; });
+    });
+  } else {
+    reserveSelect.closest('form')!.hidden = true;
+  }
   void call<Configuration>('provider_configuration').then(config => { if (!disposed && configurationRevision === 0) render(config); }).catch(error => { if (!disposed && configurationRevision === 0) message(errorText(error), true); });
   void checkClaude();
   if (named) void import('./connections').then(({ mountConnections }) => { if (!disposed) unmountNamed = mountConnections(host.querySelector<HTMLElement>('#named-connections')!, named.harnesses, named.saved); });
