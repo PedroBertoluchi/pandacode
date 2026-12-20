@@ -194,6 +194,7 @@ import { mountTextUndo } from './text-undo';
 import { forgetProjectIcon, projectIconHtml } from './project-icons';
 import './token-saver.css';
 import { isCentralProject, projectTitle } from './project-title';
+import { modelEffort, saveModelEffort } from './model-effort';
 import { createContextControl } from './context-control';
 import { councilNotice } from './council';
 // design-mode-panel.ts and design-mode.ts load lazily via createLazyDesignMode.
@@ -2861,15 +2862,6 @@ function beginMenuOpen(anchor: HTMLElement): { epoch: number; signal: AbortSigna
   pendingMenuOpen = { anchor, release };
   pending.signal.addEventListener('abort', onCancel, { once: true });
   return { epoch, signal: pending.signal, release };
-}
-/** The reasoning effort last picked for a harness in the model picker: new tasks on it start with it (create_session). */
-const EFFORT_KEY = 'pandacode.effort.';
-const EFFORT_ID = /^[A-Za-z0-9._-]{1,40}$/;
-function rememberedEffort(id: ProviderId): string | null {
-  try { const effort = localStorage.getItem(EFFORT_KEY + id); return effort && EFFORT_ID.test(effort) ? effort : null; } catch { return null; }
-}
-function rememberEffort(id: ProviderId, effort: string | null): void {
-  try { if (effort && EFFORT_ID.test(effort)) localStorage.setItem(EFFORT_KEY + id, effort); else localStorage.removeItem(EFFORT_KEY + id); } catch { /* A per-device preference only. */ }
 }
 function rememberedModel(id: ProviderId): string {
   const model = localStorage.getItem('pandacode.defaultModel.' + id) || localStorage.getItem('pandacode.model.' + id) || state.sessions.find(s => s.provider === id && s.model)?.model || 'default';
@@ -9816,7 +9808,9 @@ async function configureComposerModel(
       const saved = await configureTaskTeam(selected.id, await autoTeamConfig(auto));
       onArchitect(saved ?? { sessionId: selected.id, removed: true });
     }
-    const updated = await call<Session>('configure_session', { sessionId: selected.id, provider: providerId, model });
+    const switched = previousProvider !== providerId || savedSelection().model !== model;
+    const effort = switched && !device ? modelEffort(localStorage, providerId, model) : null;
+    const updated = await call<Session>('configure_session', { sessionId: selected.id, provider: providerId, model, effort });
     if (selected.id === state.sessionId) resetPrewarm();
     provisionalTasks.delete(selected.id);
     const index = state.sessions.findIndex(s => s.id === selected.id); if (index >= 0) state.sessions[index] = updated;
@@ -9909,7 +9903,7 @@ async function showModel(anchor: HTMLElement, target = session()): Promise<void>
       try {
         const updated = await call<Session>('set_reasoning_effort', { sessionId: selected.id, reasoningEffort });
         if (selected.id === state.sessionId) resetPrewarm();
-        rememberEffort(updated.provider, reasoningEffort ?? null);
+        if (!device) saveModelEffort(localStorage, updated.provider, updated.model, reasoningEffort ?? null);
         const index = state.sessions.findIndex(s => s.id === selected.id); if (index >= 0) state.sessions[index] = updated;
         if (inPanel) btwPanel.refresh();
         else if (selected.id === state.sessionId) {
@@ -10077,7 +10071,7 @@ async function startTask(projectId: string): Promise<boolean> {
     const existing = !retry && state.sessions.find(task => task.draft && task.id !== current && task.projectId === active.id && !deletedSessions.has(task.id) && taskStage(task) !== 'completed');
     if (existing) { bootPrompt?.bind(existing.id); state.query = ''; closeModal(); await selectSession(existing.id, true); return true; }
     const provisional = !providersKnown;
-    const model = rememberedModel(harness.id), effort = rememberedEffort(harness.id);
+    const model = rememberedModel(harness.id), effort = modelEffort(localStorage, harness.id, model, true);
     // The empty draft draws and takes the keyboard on this frame; the created one takes its place when it answers.
     state.query = ''; if (dialogEl().open) closeModal();
     pending = pendingDrafts.openPendingDraft(active.id, harness.id, model, effort, retry);
@@ -10281,9 +10275,10 @@ async function createChat(from?: Session): Promise<void> {
     }
     if (!from) leaveDraft('');
     const provisional = from ? provisionalTasks.has(from.id) : !providersKnown;
-    created = await call<Session>('chat_create', from ? { provider: from.provider, model: from.model, mode: from.mode } : { provider: harness.id, model: rememberedModel(harness.id), mode: 'full' });
+    const provider = from?.provider ?? harness.id, model = from?.model ?? rememberedModel(provider);
+    const effort = from ? from.reasoningEffort : modelEffort(localStorage, provider, model);
+    created = await call<Session>('chat_create', { provider, model, mode: from?.mode ?? 'full', effort, explicitEffort: Boolean(from) });
     noteProvisional(created, provisional);
-    if (from?.reasoningEffort) created = await call<Session>('set_reasoning_effort', { sessionId: created.id, reasoningEffort: from.reasoningEffort });
     // Fresh pooled conversations choose their own account when the native run starts.
     const pooled = from && (from.provider === 'claude' || from.provider === 'codex') && namedConnections.pools?.includes(from.provider);
     const connection = from && !pooled && taskConnection(from)?.id;
@@ -13023,7 +13018,8 @@ function correctProvisionalTask(task: Session): Promise<'ok' | 'missing' | 'stal
       const harness = pickHarness(state.providers);
       if (!harness?.installed) return 'missing';
       try {
-        saved = await call<Session>('configure_session', { sessionId: task.id, provider: harness.id, model: rememberedModel(harness.id) });
+        const model = rememberedModel(harness.id), effort = modelEffort(localStorage, harness.id, model);
+        saved = await call<Session>('configure_session', { sessionId: task.id, provider: harness.id, model, effort });
       } catch (error) {
         if (deletedSessions.has(task.id)) { provisionalTasks.delete(task.id); return 'stale'; }
         throw error;

@@ -28,6 +28,19 @@ test('a new chat lists under Finished, not a project folder, without project aff
   await expect(page.locator('#deploy-button')).toBeVisible();
 });
 
+test('new tasks and chats on GPT-6.2 Sol open at high despite a legacy low effort', async ({ page }) => {
+  await page.evaluate(() => {
+    localStorage.setItem('pandacode.defaultProvider', 'codex');
+    localStorage.setItem('pandacode.defaultModel.codex', 'gpt-6.2-sol');
+    localStorage.setItem('pandacode.effort.codex', 'low');
+  });
+  await page.reload();
+  await page.getByRole('button', { name: /^New task/ }).click();
+  await expect(page.locator('#model-picker-trigger .model-effort')).toHaveText(/high/i);
+  await newChat(page);
+  await expect(page.locator('#model-picker-trigger .model-effort')).toHaveText(/high/i);
+});
+
 test('deleting a chat removes it and its hidden project', async ({ page }) => {
   await newChat(page);
   const id = await chats(page).locator('.task-item.selected').getAttribute('data-id');

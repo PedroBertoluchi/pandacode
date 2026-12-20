@@ -527,6 +527,7 @@ const catalogs: Record<ProviderId, ProviderModel[]> = {
   codex: [
     { id: 'gpt-6-astra', name: 'GPT-6-Astra', description: 'Sample Codex model metadata.', reasoningEfforts: ['low', 'medium', 'high', 'xhigh'].map(id => ({ id, name: id === 'xhigh' ? 'Extra high' : id[0].toUpperCase() + id.slice(1), description: `Sample ${id} effort.` })), defaultReasoningEffort: 'medium', contextWindow: 400000, speedTiers: [{ id: 'priority', name: 'Fast', description: '1.5x speed' }, { id: 'ultrafast', name: 'Ultra Fast', description: 'Sample experimental tier.' }] },
     { id: 'gpt-5.6-sol', name: 'GPT-5.6-Sol', description: 'Sample Codex model metadata.', reasoningEfforts: ['low', 'medium', 'high'].map(id => ({ id, name: id[0].toUpperCase() + id.slice(1), description: `Sample ${id} effort.` })) },
+    { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', description: 'Sample Codex model metadata.', reasoningEfforts: ['low', 'medium', 'high'].map(id => ({ id, name: id[0].toUpperCase() + id.slice(1), description: `Sample ${id} effort.` })), defaultReasoningEffort: 'low' },
   ],
   kimi: [{ id: 'kimi-code/k3', name: 'K3', description: 'Sample configured Kimi model.', reasoningEfforts: [{ id: 'on', name: 'On', description: 'Enable thinking.' }, { id: 'off', name: 'Off', description: 'Disable thinking.' }], contextWindow: 256000 }],
   // Mirrors the initialize modelState that `grok agent stdio` advertises.
@@ -964,7 +965,10 @@ async function createPreviewChat(args: Record<string, any>, install = false): Pr
     projectId: project.id, provider: args.provider, model: args.model, mode: install ? 'ask' : args.mode,
     ...(install ? { team: false } : {}),
   });
-  return session(created.id);
+  const task = session(created.id);
+  if (!install && args.effort && task.provider === args.provider && task.model === args.model
+    && (task.reasoningEffort == null || args.explicitEffort)) task.reasoningEffort = args.effort;
+  return task;
 }
 function assertIdle(s: Session): void {
   if (s.status === 'running' || s.status === 'waiting' || timers.has(s.id)) throw new Error('Stop the agent before changing this task.');
@@ -2840,6 +2844,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
         if (s.resumeId || messages[s.id]?.some(message => ['user', 'assistant', 'coordination'].includes(message.role))) (messages[s.id] ??= []).push({ id: ++id, sessionId: s.id, role: 'handoff', content: JSON.stringify({ fromProvider: s.provider, toProvider: args.provider, summary: 'Switched harness. The next message includes up to 200 recent conversation entries (64 KiB). Files and project stay in place. Older text may be shortened; private reasoning, native tool state, and image contents are not transferred. Reattach images if needed.' }), createdAt: Date.now() });
         s.resumeId = null; s.goalState = null; s.codexSettings = null;
       }
+      if (args.effort) s.reasoningEffort = args.effort;
       s.projectId = projectId; s.provider = args.provider; s.model = args.model; s.updatedAt = Date.now(); result = s; break;
     }
     case 'dismiss_error_messages': {

@@ -93,11 +93,21 @@ pub(crate) fn cleanup(store: &Store, root: &Path, project_id: &str) -> Result<bo
 }
 
 #[tauri::command]
-pub async fn chat_create(app: tauri::AppHandle, state: State<'_, AppState>, provider: String, model: String, mode: Option<String>) -> Result<Session> {
+pub async fn chat_create(app: tauri::AppHandle, state: State<'_, AppState>, provider: String, model: String, mode: Option<String>, effort: Option<String>, explicit_effort: Option<bool>) -> Result<Session> {
+    let effort = effort.as_deref().map(str::trim).filter(|effort| !effort.is_empty());
+    crate::providers::validate_reasoning_effort(&provider, effort)?;
     let folder = create_folder(&root())?;
     let task = {
         let store = crate::task_mode_gate::write_then_lock(&state.store)?;
-        create_task(&store, &folder, &provider, &model, mode.as_deref(), true)?
+        store.in_transaction(|| {
+            let task = create_task(&store, &folder, &provider, &model, mode.as_deref(), true)?;
+            let same_model = task.provider == provider && task.model == model;
+            let can_set_effort = task.reasoning_effort.is_none() || explicit_effort.unwrap_or(false);
+            match effort {
+                Some(effort) if same_model && can_set_effort => store.set_reasoning_effort(&task.id, Some(effort)),
+                _ => Ok(task),
+            }
+        })?
     };
     let _ = app.emit("sessions-changed", ());
     Ok(task)

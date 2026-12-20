@@ -372,25 +372,21 @@ fn create_task_with(
     details: Option<(&str, &str)>,
     team: bool,
 ) -> Result<Session> {
-    let transaction = store
-        .db
-        .unchecked_transaction()
-        .map_err(|e| e.to_string())?;
-    let task = store.create_session(
-        project_id,
-        provider,
-        model,
-        mode.unwrap_or(storage::DEFAULT_PERMISSION_MODE),
-    )?;
-    if let Some((title, description)) = details {
-        store.update_task_details(&task.id, title, description)?;
-    }
-    if team {
-        apply_default(store, &task.id)?;
-    }
-    let task = store.session(&task.id)?;
-    transaction.commit().map_err(|e| e.to_string())?;
-    Ok(task)
+    store.in_transaction(|| {
+        let task = store.create_session(
+            project_id,
+            provider,
+            model,
+            mode.unwrap_or(storage::DEFAULT_PERMISSION_MODE),
+        )?;
+        if let Some((title, description)) = details {
+            store.update_task_details(&task.id, title, description)?;
+        }
+        if team {
+            apply_default(store, &task.id)?;
+        }
+        store.session(&task.id)
+    })
 }
 /// Replaces the app-wide lead guidance. Blank or absent means the built-in rules alone.
 pub(crate) fn set_lead_guidance(

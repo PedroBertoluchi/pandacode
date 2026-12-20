@@ -1873,7 +1873,7 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
                 crate::update_session(app.clone(), state.clone(), session_id.clone(), None, None, None, Some(mode.clone())).await?;
             }
             if let Some((provider, model)) = model {
-                crate::configure_session(app.clone(), state.clone(), session_id.clone(), provider, model, None).await?;
+                crate::configure_session(app.clone(), state.clone(), session_id.clone(), provider, model, None, None).await?;
             }
             if let Some(mode) = mode.filter(|mode| mode == "full") {
                 crate::update_session(app.clone(), state.clone(), session_id.clone(), None, None, None, Some(mode)).await?;

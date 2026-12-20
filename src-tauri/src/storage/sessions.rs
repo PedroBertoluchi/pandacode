@@ -649,6 +649,18 @@ impl Store {
         model: &str,
         project_id: Option<&str>,
     ) -> Result<Session> {
+        self.configure_with_effort(sid, provider, model, project_id, None)
+    }
+
+    pub(crate) fn configure_with_effort(
+        &self,
+        sid: &str,
+        provider: &str,
+        model: &str,
+        project_id: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<Session> {
+        crate::providers::validate_reasoning_effort(provider, effort)?;
         crate::pandaos::enforce_install_provider_lock(provider, || self.is_pandaos_install_locked(sid))?;
         crate::architect::check_manual(self, sid)?;
         if !crate::providers::PROVIDERS.iter().any(|(id, _)| *id == provider) {
@@ -682,7 +694,7 @@ impl Store {
                resume_id=CASE WHEN provider<>?2 THEN NULL ELSE resume_id END,
                goal_state=CASE WHEN provider<>?2 THEN NULL ELSE goal_state END,
                codex_settings=CASE WHEN provider<>?2 THEN NULL ELSE codex_settings END,
-               reasoning_effort=CASE WHEN provider<>?2 OR model<>?3 THEN NULL ELSE reasoning_effort END,
+               reasoning_effort=CASE WHEN ?6 IS NOT NULL THEN ?6 WHEN provider<>?2 OR model<>?3 THEN NULL ELSE reasoning_effort END,
                context_used_tokens=CASE WHEN provider<>?2 OR model<>?3 THEN NULL ELSE context_used_tokens END,
                context_window=CASE WHEN provider<>?2 OR model<>?3 THEN NULL ELSE context_window END,
                updated_at=?4
@@ -690,7 +702,7 @@ impl Store {
                AND (worktree_path IS NULL OR project_id=COALESCE(?5,project_id))
                AND (project_id=COALESCE(?5,project_id) OR (resume_id IS NULL AND NOT EXISTS
                (SELECT 1 FROM messages WHERE session_id=?1)))",
-                params![sid, provider, model, now(), project_id],
+                params![sid, provider, model, now(), project_id, effort],
             )
             .map_err(|e| e.to_string())?;
         let session = self.session(sid)?;

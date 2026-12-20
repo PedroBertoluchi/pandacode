@@ -3352,11 +3352,11 @@ fn create_session_in(
     // The composer's chosen effort, so the first turn already runs with it (`--effort high`).
     let task = match effort.map(str::trim).filter(|effort| !effort.is_empty()) {
         // An effort the model does not take must not lose the new task: it keeps the default.
-        Some(effort) => store.set_reasoning_effort(&task.id, Some(effort)).unwrap_or_else(|error| {
+        Some(effort) if task.provider == provider && task.model == model && task.reasoning_effort.is_none() => store.set_reasoning_effort(&task.id, Some(effort)).unwrap_or_else(|error| {
             eprintln!("PandaCode: new task keeps its default effort: {error}");
             task
         }),
-        None => task,
+        _ => task,
     };
     if draft.unwrap_or(false) {
         store.mark_draft(&task.id)
@@ -3453,6 +3453,7 @@ fn configure_session_in(
     provider: &str,
     model: &str,
     project_id: Option<&str>,
+    effort: Option<&str>,
 ) -> Result<Session> {
     let (agents, _mode_gate) =
         lock_agents_with_optional_mode_gate(agents, project_id.is_some())?;
@@ -3466,7 +3467,7 @@ fn configure_session_in(
     store
         .lock()
         .map_err(|e| e.to_string())?
-        .configure(session_id, provider, model, project_id)
+        .configure_with_effort(session_id, provider, model, project_id, effort)
 }
 #[tauri::command]
 async fn configure_session(
@@ -3476,7 +3477,9 @@ async fn configure_session(
     provider: String,
     model: String,
     project_id: Option<String>,
+    effort: Option<String>,
 ) -> Result<Session> {
+    let effort = effort.as_deref().map(str::trim).filter(|effort| !effort.is_empty());
     pandaos::enforce_install_provider_lock(&provider, || {
         state.store.lock().map_err(|e| e.to_string())?.is_pandaos_install_locked(&session_id)
     })?;
@@ -3492,6 +3495,7 @@ async fn configure_session(
         &provider,
         &model,
         project_id.as_deref(),
+        effort,
     )?;
     providers::discard_warm_agent(&session_id);
     Ok(session)
@@ -7936,7 +7940,7 @@ mod worktree_lock_tests {
             assert_no_deadlock(
                 "configure_session_in",
                 Box::new(move || {
-                    configure_session_in(&store, &agents, &sid, "codex", "default", Some(&pb))?;
+                    configure_session_in(&store, &agents, &sid, "codex", "default", Some(&pb), None)?;
                     Ok(())
                 }),
             );
