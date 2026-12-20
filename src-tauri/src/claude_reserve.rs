@@ -47,7 +47,6 @@ pub(super) fn progress(e: &AgentEvent) -> bool {
                 | "steer"
                 | "turn_complete"
         )
-        || (e.kind == "text" && !e.text.trim().is_empty())
 }
 
 fn safe_mode(mode: &str) -> bool {
@@ -55,6 +54,20 @@ fn safe_mode(mode: &str) -> bool {
 }
 
 fn replayable(store: &Store, sid: &str, message_id: i64, error_id: i64) -> Result<bool> {
+    let error: String = store
+        .db
+        .query_row(
+            "SELECT content FROM messages WHERE session_id=?1 AND id=?2 AND role='error'",
+            params![sid, error_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let detail = storage::error_text(&error);
+    let banner = detail
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|text| confirmed_limit(text));
     store
         .db
         .query_row(
@@ -63,13 +76,26 @@ fn replayable(store: &Store, sid: &str, message_id: i64, error_id: i64) -> Resul
          ) AND EXISTS(
              SELECT 1 FROM messages WHERE session_id=?1 AND id=?3 AND role='error'
          ) AND NOT EXISTS(
-             SELECT 1 FROM messages WHERE session_id=?1 AND id>?2
-             AND (id>?3 OR role IS NULL OR (role<>'error' AND
-                 NOT (role='system' AND COALESCE(instr(content,'Account switched'||char(10)),0)=1)))
+             SELECT 1 FROM messages m WHERE m.session_id=?1 AND m.id>?2
+             AND CASE m.role
+               WHEN 'error' THEN m.id>?3
+               WHEN 'assistant' THEN m.id>?3 OR COALESCE(trim(m.content,char(9)||char(10)||char(13)||' ')=?4,0)=0
+               WHEN 'system' THEN m.id>?3 OR COALESCE(instr(m.content,'Account switched'||char(10)),0)<>1
+               WHEN 'changes' THEN NOT EXISTS(
+                 SELECT 1 FROM turn_changes c WHERE c.session_id=?1 AND c.message_id=m.id AND c.diff_bytes=0
+                 AND CASE WHEN json_valid(c.summary,1) THEN
+                   json_type(c.summary,'$.files')='array' AND json_array_length(c.summary,'$.files')=0
+                   AND json_extract(c.summary,'$.attributed')=1 AND json_extract(c.summary,'$.truncated')=0
+                   AND json_extract(c.summary,'$.additions')=0 AND json_extract(c.summary,'$.deletions')=0
+                   AND json_type(c.summary,'$.error') IS NULL AND json_type(c.summary,'$.lastWriteAt') IS NULL
+                 ELSE 0 END
+               )
+               ELSE 1
+             END
          ) AND NOT EXISTS(
              SELECT 1 FROM message_attachments WHERE message_id=?2
          ) FROM sessions WHERE id=?1",
-            params![sid, message_id, error_id],
+            params![sid, message_id, error_id, banner],
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())
@@ -262,10 +288,58 @@ mod tests {
             )
             .unwrap();
         store
-            .message(&task.id, "error", "You've hit your limit")
+            .message(&task.id, "assistant", "You've hit your limit")
+            .unwrap();
+        store
+            .message(
+                &task.id,
+                "error",
+                "You've hit your limit\nDetails:\nProvider note",
+            )
             .unwrap();
         let error = store.last_failed_turn(&task.id).unwrap().unwrap().error_id;
+        let marker: i64 = store.db.query_row(
+            "INSERT INTO messages(session_id,role,content,created_at) VALUES(?1,'changes','',0) RETURNING id",
+            [&task.id], |row| row.get(0),
+        ).unwrap();
+        store.db.execute(
+            "INSERT INTO turn_changes(id,session_id,message_id,summary,created_at) VALUES('test',?1,?2,?3,0)",
+            params![task.id,marker,r#"{"files":[],"additions":0,"deletions":0,"attributed":true,"truncated":false}"#],
+        ).unwrap();
         assert!(replayable(&store, &task.id, prompt, error).unwrap());
+        store.db.execute("UPDATE messages SET content='Partial answer' WHERE session_id=?1 AND role='assistant'", [&task.id]).unwrap();
+        assert!(!replayable(&store, &task.id, prompt, error).unwrap());
+        store
+            .db
+            .execute(
+                "UPDATE messages SET content=?2 WHERE session_id=?1 AND role='assistant'",
+                params![task.id, "You've hit your limit"],
+            )
+            .unwrap();
+        store
+            .db
+            .execute(
+                "UPDATE turn_changes SET summary=json_set(summary,'$.files',json('[{}]'))",
+                [],
+            )
+            .unwrap();
+        assert!(!replayable(&store, &task.id, prompt, error).unwrap());
+        store
+            .db
+            .execute(
+                "UPDATE turn_changes SET summary=json_set(summary,'$.files',json('[]'))",
+                [],
+            )
+            .unwrap();
+        store
+            .db
+            .execute("UPDATE turn_changes SET diff_bytes=12", [])
+            .unwrap();
+        assert!(!replayable(&store, &task.id, prompt, error).unwrap());
+        store
+            .db
+            .execute("UPDATE turn_changes SET diff_bytes=0", [])
+            .unwrap();
         store.request_stop(&task.id).unwrap();
         assert!(!replayable(&store, &task.id, prompt, error).unwrap());
         store.retry_task_turn(&task.id, prompt).unwrap_err();
