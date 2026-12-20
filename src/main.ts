@@ -7581,7 +7581,7 @@ async function refreshQueueHolds(): Promise<void> {
 }
 function asHoldReason(value: unknown): HoldReason {
   switch (value) {
-    case 'failed': case 'limited': case 'restart': case 'reset': return value;
+    case 'failed': case 'limited': case 'restart': case 'reset': case 'reserve': return value;
     default: return 'stopped';
   }
 }

@@ -26,7 +26,7 @@ static HELD_QUEUES: LazyLock<Mutex<HoldState>> = LazyLock::new(Default::default)
 
 pub(crate) fn normalize_hold_reason(reason: Option<&str>) -> &str {
     match reason {
-        Some(reason @ ("stopped" | "failed" | "limited" | "restart" | "reset")) => reason,
+        Some(reason @ ("stopped" | "failed" | "limited" | "restart" | "reset" | "reserve")) => reason,
         _ => "stopped",
     }
 }

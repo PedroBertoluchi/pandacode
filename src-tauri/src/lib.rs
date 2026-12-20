@@ -5765,9 +5765,9 @@ async fn launch_operation_admitted(
     })?;
     if is_reserve {
         let session_id = &prepared.config.session_id;
-        headless::release_limited_hold_to_reset(session_id, |id, reason, seq| {
-            headless::emit_queue_hold(&app, id, reason, seq);
-        });
+        if let Some(seq) = message_queue::transition_queue_hold_reason(session_id, "limited", "reserve") {
+            headless::emit_queue_hold(&app, session_id, "reserve", seq);
+        }
         let _ = app.emit("sessions-changed", ());
     }
     start_prepared_run(app, state, prepared, io, goal_reply, attachment_ids, attachment_text, origin, is_reserve).await
