@@ -119,10 +119,14 @@ fn detect() -> Tools {
             install: spec.install.command(),
             installable: spec.install.installable(),
             path: found.map(|(path, _)| path.to_string_lossy().into_owned()).unwrap_or_default(),
-            hooked: if spec.id == "rtk" && claude_rewrites_with_rtk() { vec!["claude"] } else { Vec::new() },
+            hooked: hooked(spec.id, claude_rewrites_with_rtk),
         }
     }).collect();
     Tools { tools }
+}
+
+fn hooked(tool: &str, claude_rewrites: impl FnOnce() -> bool) -> Vec<&'static str> {
+    if tool == "rtk" && claude_rewrites() { vec!["claude"] } else { Vec::new() }
 }
 
 /// Whether the user's Claude Code settings already rewrite shell commands through rtk. Only the
@@ -268,6 +272,8 @@ mod tests {
         let mut off = with("Bash", split);
         off["disableAllHooks"] = true.into();
         assert!(!has_rtk_hook(&off) && !has_rtk_hook(&Value::Null));
+        assert_eq!(hooked("rtk", || true), ["claude"], "GLM, MiMo and Alibaba load no user settings");
+        assert!(hooked("rtk", || false).is_empty() && hooked("gortex", || true).is_empty());
     }
 
     #[test]

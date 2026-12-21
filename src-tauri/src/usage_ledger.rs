@@ -772,7 +772,7 @@ pub(crate) async fn usage_ledger(app: tauri::AppHandle, webview: tauri::Webview,
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TaskUsage {
-    /// Model replies the totals come from, each counted once; 0 for logs kept as hourly sums.
+    /// Model replies the totals come from, each counted once; 0 when any of them come from hourly sums, which have no count.
     pub replies: u64,
     pub input: u64,
     pub cache_read: u64,
@@ -800,6 +800,7 @@ fn file_belongs_to(link: &str, agent: Agent, path: &Path) -> bool {
 fn task_usage_from_cache(cache: &Cache, links: &[String], since_hour: i64) -> TaskUsage {
     let mut usage = TaskUsage::default();
     let mut replies = HashSet::new();
+    let mut summed = false;
     for (path, entry) in &cache.files {
         let Some(agent) = entry.agent else { continue };
         if !links.iter().any(|link| file_belongs_to(link, agent, Path::new(path))) {
@@ -815,7 +816,8 @@ fn task_usage_from_cache(cache: &Cache, links: &[String], since_hour: i64) -> Ta
                     continue;
                 }
             }
-            usage.replies += u64::from(record.key.is_some());
+            summed |= record.key.is_none();
+            usage.replies += 1;
             usage.input += record.input;
             usage.cache_read += record.cache_read;
             usage.cache_write += record.cache_write + record.cache_write_1h;
@@ -825,6 +827,7 @@ fn task_usage_from_cache(cache: &Cache, links: &[String], since_hour: i64) -> Ta
             usage.last_used = Some(usage.last_used.map_or(started, |last| last.max(started)));
         }
     }
+    if summed { usage.replies = 0; }
     usage
 }
 

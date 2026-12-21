@@ -254,4 +254,5 @@ test('no comparison without enough replies on both sides or once a log is gone',
   assert.equal(comparison(enough, null), null);
   assert.equal(comparison(enough, totals(COMPARE_MIN_REPLIES, 1200)).outputChange, 20, 'a rise is reported as a rise');
   assert.equal(usedSince(totals(5, 10), totals(9, 100)), null);
+  assert.deepEqual(usedSince(totals(0, 500), totals(12, 100)), totals(0, 400), 'moving to a harness without a reply count keeps the totals and stops comparing');
 });

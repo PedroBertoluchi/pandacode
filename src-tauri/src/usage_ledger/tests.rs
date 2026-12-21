@@ -219,7 +219,8 @@ fn task_usage_sums_only_linked_session_logs_and_honors_since() {
     let links = ["8f0e7c5a-1111-4222-8333-444455556666".to_string(), "aaaa1111-b222-4c33-8d44-555566667777".to_string()];
     let usage = task_usage_from_cache(&cache, &links, 0);
     assert_eq!((usage.input, usage.cache_read, usage.output), (117, 0, 58), "streamed copies count once");
-    assert_eq!(usage.replies, 2, "a copied reply is one reply, and a record without a key may be an hourly sum");
+    assert_eq!(usage.replies, 0, "Codex hourly sums have no reply count, so a mixed thread has none");
+    assert_eq!(task_usage_from_cache(&cache, &links[..1], 0).replies, 2, "a copied reply is one reply");
     assert_eq!((usage.first_used, usage.last_used), (Some(3_600_000), Some(18_000_000)));
     let since = task_usage_from_cache(&cache, &links, 3);
     assert_eq!((since.input, since.output, since.replies), (100, 50, 1));

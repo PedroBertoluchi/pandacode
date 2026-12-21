@@ -222,6 +222,8 @@ const NOTHING: Totals = { replies: 0, input: 0, cacheRead: 0, cacheWrite: 0, out
 /** What was used between two readings; null when a log is gone and the totals went down. */
 export function usedSince(now: Totals, base: Totals | undefined): Totals | null {
   const used = Object.fromEntries(TOTALS.map(key => [key, now[key] - (base?.[key] ?? 0)])) as Totals;
+  // The reply count drops to 0 when a thread moves to a harness that keeps none; its tokens still count.
+  used.replies = Math.max(0, used.replies);
   return TOTALS.every(key => used[key] >= 0) ? used : null;
 }
 
