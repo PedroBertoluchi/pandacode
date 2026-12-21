@@ -261,6 +261,7 @@ mod schema_v38;
 mod sessions;
 mod sql;
 mod subagents;
+pub use subagents::ClearedLimitedTask;
 pub(crate) use subagents::ListedChildRow;
 use helpers::{recover_after_restart, set_steady_storage_pragmas, tracked_recovery};
 pub(crate) use helpers::with_migration_pragmas;

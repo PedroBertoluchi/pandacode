@@ -138,6 +138,19 @@
 .sidebar .section-fold>.project-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sidebar .section-fold>.project-name{flex:0 1 auto;color:var(--text);font-size:var(--type-subheading);line-height:var(--type-subheading-leading);font-weight:var(--type-subheading-weight)}
 .sidebar .section-fold>.project-stats{order:1;flex:1 0 100%;text-align:start}
+.sidebar .limited-bar{display:flex;align-items:center;gap:4px;min-width:0;min-height:24px;margin:1px 0 2px;padding:0 4px 0 6px;border-radius:var(--ds-control-radius);font-size:var(--type-meta);line-height:var(--type-meta-leading);color:var(--muted)}
+.sidebar .limited-all{margin:0 0 6px;padding:2px 4px 2px 8px;border:1px solid var(--ds-border);background:var(--ds-card-inner)}
+.sidebar .limited-toggle,.sidebar .limited-label{display:flex;align-items:center;justify-content:flex-start;gap:6px;flex:1;min-width:0;min-height:24px;padding:0;overflow:hidden;text-align:left;color:inherit;font-size:inherit;font-weight:var(--weight-medium);--press:1}
+.sidebar .limited-toggle:hover{color:var(--text)}
+.sidebar .limited-toggle>.icon{flex:none;--icon-size:var(--icon-xs);--icon-stroke:var(--icon-stroke-xs);rotate:0deg}
+.sidebar .limited-toggle[aria-expanded=true]>.icon{rotate:90deg}
+.sidebar .limited-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+.sidebar .limited-clear{flex:none;min-height:24px;padding:0 8px;border-radius:var(--ds-control-radius);font-size:var(--type-caption);font-weight:var(--weight-medium);color:var(--text);background:var(--ds-raised);box-shadow:inset 0 0 0 1px var(--ds-border);white-space:nowrap;--press:1}
+.sidebar .limited-clear:hover:not(:disabled){background:var(--ds-row-hover)}
+.sidebar .limited-clear:disabled{opacity:.5}
+.sidebar .limited-list{padding-inline-start:6px}
+.sidebar :is(.limited-toggle,.limited-clear):focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+@media(forced-colors:active){.sidebar .limited-all{border-color:CanvasText;background:Canvas}.sidebar .limited-clear{border:1px solid ButtonText}}
 
 /* Actions remain siblings of the focusable row. Only the buttons intercept clicks. The hover
    surface gets a layer only while visible, and motion.css flattens it during a stream. */

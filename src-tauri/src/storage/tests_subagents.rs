@@ -351,3 +351,87 @@ fn stop_is_saved_for_a_running_task_whose_saved_device_is_unreadable() {
     store.request_stop(&task.id).unwrap();
     assert_eq!(stop_requested(&task.id), 0);
 }
+
+#[test]
+fn settle_limited_clears_only_eligible_tasks_and_restore_undoes_unchanged_rows() {
+    let (store, base) = empty_session();
+    let project_id = &base.project_id;
+    let now_ms = 1_800_000_000_000i64;
+    let future = now_ms + 3_600_000;
+    let past = now_ms - 1_000;
+    let make = |title: &str, provider: &str| {
+        let s = store.create_session(project_id, provider, "default", "ask").unwrap();
+        store.db.execute(
+            "UPDATE sessions SET title=?2,status='error',task_stage='in_progress',draft=0,limited_at=?3,limited_until=?4,updated_at=?5 WHERE id=?1",
+            params![s.id, title, now_ms - 5_000, future, now_ms - 5_000],
+        ).unwrap();
+        s.id
+    };
+    let ok_claude = make("Claude ok", "claude");
+    let ok_codex = make("Codex ok", "codex");
+    let other_scope = make("Other scope", "claude");
+    let pinned = make("Pinned", "claude");
+    let resume_wait = make("Resume wait", "claude");
+    let running_mem = make("Running mem", "claude");
+    let running_db = make("Running db", "claude");
+    let expired = make("Expired", "claude");
+    let archived = make("Archived", "claude");
+    let draft = make("Draft", "claude");
+    let team = make("Team", "claude");
+    let worker = make("Worker", "claude");
+    let scheduled = make("Scheduled", "claude");
+    let done = make("Done", "claude");
+    store.db.execute("UPDATE sessions SET pinned=1 WHERE id=?1", [&pinned]).unwrap();
+    store.db.execute("UPDATE sessions SET resume_at_reset=1 WHERE id=?1", [&resume_wait]).unwrap();
+    store.db.execute("UPDATE sessions SET status='running' WHERE id=?1", [&running_db]).unwrap();
+    store.db.execute("UPDATE sessions SET limited_until=?2 WHERE id=?1", params![expired, past]).unwrap();
+    store.db.execute("UPDATE sessions SET archived=1 WHERE id=?1", [&archived]).unwrap();
+    store.db.execute("UPDATE sessions SET draft=1 WHERE id=?1", [&draft]).unwrap();
+    store.db.execute("INSERT INTO architect_teams(session_id,content) VALUES(?1,'{}')", [&team]).unwrap();
+    store.db.execute("INSERT INTO architect_workers(parent_session_id,worker_id,session_id) VALUES(?1,'w1',?2)", params![team, worker]).unwrap();
+    store.db.execute(
+        "INSERT INTO task_schedules(id,session_id,title,prompt,kind,created_by,created_at,updated_at,enabled) VALUES('s1',?1,'Job','hi','daily','user',1,1,1)",
+        [&scheduled],
+    ).unwrap();
+    store.db.execute("UPDATE sessions SET task_stage='completed',completed_at=?2 WHERE id=?1", params![done, now_ms - 10]).unwrap();
+    store.db.execute(
+        "INSERT INTO messages(session_id,role,content,created_at) VALUES(?1,'assistant','Preserved reply',?2)",
+        params![ok_claude, now_ms - 6_000],
+    ).unwrap();
+
+    let scope = vec![ok_claude.clone(), ok_codex.clone(), pinned.clone(), resume_wait.clone(), running_mem.clone(), running_db.clone(), expired.clone(), archived.clone(), draft.clone(), team.clone(), worker.clone(), scheduled.clone(), done.clone()];
+    let running = vec![running_mem.clone()];
+    let settled = store.settle_limited(now_ms, Some(&scope), &running).unwrap();
+    let mut settled_ids: Vec<String> = settled.iter().map(|r| r.id.clone()).collect();
+    settled_ids.sort();
+    let mut expected = vec![ok_claude.clone(), ok_codex.clone()];
+    expected.sort();
+    assert_eq!(settled_ids, expected);
+
+    // History and error status stay intact; limited flags are cleared and stage becomes completed.
+    let (stage, status, limited_at): (String, String, Option<i64>) = store.db.query_row(
+        "SELECT task_stage,status,limited_at FROM sessions WHERE id=?1", [&ok_claude],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).unwrap();
+    assert_eq!((stage.as_str(), status.as_str(), limited_at), ("completed", "error", None));
+    let replies: i64 = store.db.query_row("SELECT count(*) FROM messages WHERE session_id=?1", [&ok_claude], |r| r.get(0)).unwrap();
+    assert_eq!(replies, 1);
+    // Out-of-scope limited task was untouched.
+    let other_stage: String = store.db.query_row("SELECT task_stage FROM sessions WHERE id=?1", [&other_scope], |r| r.get(0)).unwrap();
+    assert_eq!(other_stage, "in_progress");
+
+    // Mutate one settled row after clearing: Undo restores only the untouched one.
+    store.db.execute("UPDATE sessions SET updated_at=?2 WHERE id=?1", params![ok_codex, now_ms + 999]).unwrap();
+    assert_eq!(store.restore_limited(&settled, &[]).unwrap(), 1);
+    let (restored_stage, restored_until): (String, Option<i64>) = store.db.query_row(
+        "SELECT task_stage,limited_until FROM sessions WHERE id=?1", [&ok_claude],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ).unwrap();
+    assert_eq!((restored_stage.as_str(), restored_until), ("in_progress", Some(future)));
+    let codex_stage: String = store.db.query_row("SELECT task_stage FROM sessions WHERE id=?1", [&ok_codex], |r| r.get(0)).unwrap();
+    assert_eq!(codex_stage, "completed");
+
+    // Clearing without a scope settles remaining eligible tasks (ok_claude + other_scope).
+    let rest = store.settle_limited(now_ms + 100, None, &running).unwrap();
+    assert_eq!(rest.len(), 2);
+}

@@ -2519,6 +2519,34 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
       }
       result = null; break;
     }
+    case 'clear_limited_tasks': {
+      const batchAt = Date.now();
+      const allowed = Array.isArray(args.sessionIds) ? new Set(args.sessionIds.filter((id): id is string => typeof id === 'string')) : null;
+      const settled = [];
+      for (const s of sessions) {
+        if (allowed && !allowed.has(s.id)) continue;
+        const activeLimit = Boolean(s.limitedAt) && (s.limitedUntil == null || s.limitedUntil > batchAt);
+        const stage = s.taskStage ?? (s.lastResponseAt ? 'review' : 'pending');
+        if (!activeLimit || s.archived || s.draft || s.pinned || s.resumeAtReset || stage === 'completed' || ['running', 'waiting', 'waiting_approval'].includes(s.status) || timers.has(s.id)) continue;
+        settled.push({ id: s.id, taskStage: stage, completedAt: s.completedAt ?? null, updatedAt: s.updatedAt, limitedAt: s.limitedAt ?? null, limitedUntil: s.limitedUntil ?? null, resumeAtReset: Boolean(s.resumeAtReset), batchAt });
+        s.taskStage = 'completed'; s.completedAt = batchAt; s.updatedAt = batchAt;
+        s.limitedAt = null; s.limitedUntil = null; s.resumeAtReset = false;
+      }
+      result = settled; break;
+    }
+    case 'restore_limited_tasks': {
+      const snapshots = Array.isArray(args.snapshots) ? args.snapshots : [];
+      let restored = 0;
+      for (const snap of snapshots) {
+        const s = sessions.find(item => item.id === snap?.id);
+        if (!s || s.archived || s.taskStage !== 'completed' || s.completedAt !== snap.batchAt || s.updatedAt !== snap.batchAt || s.limitedAt != null || ['running', 'waiting', 'waiting_approval'].includes(s.status) || timers.has(s.id)) continue;
+        if (!['pending', 'review', 'in_progress'].includes(snap.taskStage)) continue;
+        s.taskStage = snap.taskStage; s.completedAt = snap.completedAt; s.updatedAt = snap.updatedAt;
+        s.limitedAt = snap.limitedAt; s.limitedUntil = snap.limitedUntil; s.resumeAtReset = Boolean(snap.resumeAtReset);
+        restored++;
+      }
+      result = restored; break;
+    }
     case 'queue_holds': result = Object.fromEntries(previewQueueHolds); break;
     case 'set_queue_hold': {
       const { sessionId } = args, held = Boolean(args.held), reason = args.reason ?? 'stopped';

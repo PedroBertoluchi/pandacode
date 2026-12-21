@@ -3201,6 +3201,38 @@ async fn clear_usage_limit(app: tauri::AppHandle, state: State<'_, AppState>, se
     Ok(())
 }
 #[tauri::command]
+async fn clear_limited_tasks(
+    state: State<'_, AppState>,
+    session_ids: Option<Vec<String>>,
+) -> Result<Vec<storage::ClearedLimitedTask>> {
+    let running: Vec<String> = lock_agents(&state.agents)
+        .map_err(|e| e.to_string())?
+        .keys()
+        .cloned()
+        .collect();
+    state
+        .store
+        .lock()
+        .map_err(|e| e.to_string())?
+        .settle_limited(storage::now(), session_ids.as_deref(), &running)
+}
+#[tauri::command]
+async fn restore_limited_tasks(
+    state: State<'_, AppState>,
+    snapshots: Vec<storage::ClearedLimitedTask>,
+) -> Result<usize> {
+    let running: Vec<String> = lock_agents(&state.agents)
+        .map_err(|e| e.to_string())?
+        .keys()
+        .cloned()
+        .collect();
+    state
+        .store
+        .lock()
+        .map_err(|e| e.to_string())?
+        .restore_limited(&snapshots, &running)
+}
+#[tauri::command]
 fn set_queue_hold(app: tauri::AppHandle, session_id: String, held: bool, reason: Option<String>) {
     let effective = message_queue::normalize_hold_reason(reason.as_deref());
     let seq = message_queue::set_queue_hold_state(&session_id, held, held.then_some(effective));
@@ -12111,6 +12143,8 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         prompt_activity,
         set_resume_at_reset,
         clear_usage_limit,
+        clear_limited_tasks,
+        restore_limited_tasks,
         discard_draft,
         set_queue_hold,
         message_queue::queue_list,
