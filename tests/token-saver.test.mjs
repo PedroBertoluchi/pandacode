@@ -215,12 +215,35 @@ test('usage is split where the packs changed, and compared per reply', () => {
   } finally { Date.now = realNow; }
   const at = threadSaver('m').changedAt;
   noteUsage('m', at - 1, totals(5, 5));
-  assert.equal(threadSaver('m').base.replies, 0, 'a reading for an older change is dropped');
+  assert.equal(threadSaver('m').base, undefined, 'a reading for an older change is dropped');
   noteUsage('m', at, totals(100, 21200, 25800, 100000, 9e6));
   const saver = threadSaver('m');
   const now = usedSince(totals(150, 31000, 33200, 150000, 12e6), saver.base);
   assert.deepEqual(now, totals(50, 9800, 7400, 50000, 3e6));
   assert.deepEqual(comparison(saver.before, now), { before: { replies: 100, output: 212, fresh: 1258 }, now: { replies: 50, output: 196, fresh: 1148 }, outputChange: -8 });
+});
+
+test('a configuration without its own reading is never compared, nor is the one after it', () => {
+  memory.clear();
+  const realNow = Date.now;
+  let at = 1000;
+  try {
+    Date.now = () => at;
+    const change = packs => { at += 1000; updateThread('r', { packs }); contextFor('r', noRtk); return threadSaver('r'); };
+    change(['caveman']);
+    noteUsage('r', at, totals(20, 4000));
+    assert.equal(threadSaver('r').before.replies, 20);
+    const pending = change(['quiet-tools']);
+    assert.equal(pending.base, undefined, 'the old reading does not stand in for the pending one');
+    assert.equal(pending.before, undefined);
+    change(['lean-code']);
+    noteUsage('r', at, totals(90, 9000));
+    assert.equal(threadSaver('r').base.replies, 90);
+    assert.equal(threadSaver('r').before, undefined, 'two windows are not merged into one');
+    change([]);
+    noteUsage('r', at, totals(120, 12000));
+    assert.equal(threadSaver('r').before.replies, 30, 'and measuring recovers at the next change');
+  } finally { Date.now = realNow; }
 });
 
 test('no comparison without enough replies on both sides or once a log is gone', () => {

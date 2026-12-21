@@ -772,7 +772,7 @@ pub(crate) async fn usage_ledger(app: tauri::AppHandle, webview: tauri::Webview,
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TaskUsage {
-    /// Model replies the totals come from, each counted once.
+    /// Model replies the totals come from, each counted once; 0 for logs kept as hourly sums.
     pub replies: u64,
     pub input: u64,
     pub cache_read: u64,
@@ -815,7 +815,7 @@ fn task_usage_from_cache(cache: &Cache, links: &[String], since_hour: i64) -> Ta
                     continue;
                 }
             }
-            usage.replies += 1;
+            usage.replies += u64::from(record.key.is_some());
             usage.input += record.input;
             usage.cache_read += record.cache_read;
             usage.cache_write += record.cache_write + record.cache_write_1h;

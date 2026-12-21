@@ -68,7 +68,7 @@ export function createTokenSaver(host: TokenSaverHost) {
     const saver = threadSaver(sessionId);
     const key = configurationKey(saver, available(sessionId));
     // Only a configuration that has gone out has a meaningful window; a just-toggled one has not.
-    if (!saver.changedAt || !key || saver.sentKey !== key) { measured = undefined; return; }
+    if (!saver.changedAt || (saver.sentKey ?? '') !== key) { measured = undefined; return; }
     measured = undefined;
     const token = ++measuredToken;
     void host.call<TaskTokenUsage | null>('task_token_usage', { sessionId, ...(saver.base ? {} : { since: saver.changedAt }) }).then(value => {
@@ -84,7 +84,7 @@ export function createTokenSaver(host: TokenSaverHost) {
   function guidanceFor(sessionId: string): string {
     const last = threadSaver(sessionId).changedAt, block = contextFor(sessionId, available(sessionId)), changedAt = threadSaver(sessionId).changedAt;
     if (changedAt && changedAt !== last) {
-      void host.call<TaskTokenUsage | null>('task_token_usage', { sessionId }).then(value => noteUsage(sessionId, changedAt, value)).catch(() => { /* No reading: the panel keeps its estimate. */ });
+      void host.call<TaskTokenUsage | null>('task_token_usage', { sessionId }).then(value => noteUsage(sessionId, changedAt, value)).catch(() => { /* No reading: nothing is compared until the next change. */ });
     }
     return block;
   }
@@ -100,10 +100,10 @@ export function createTokenSaver(host: TokenSaverHost) {
   function render(sessionId: string): void {
     if (!panel) return;
     const saver = threadSaver(sessionId), context = available(sessionId), saving = estimate(saver.packs, context), on = new Set(saver.packs);
-    const window: ThreadSaver | null = measured?.replies && saver.sentKey === configurationKey(saver, context) ? saver : null;
+    const window: ThreadSaver | null = measured && (measured.input || measured.output) && (saver.sentKey ?? '') === configurationKey(saver, context) ? saver : null;
     const compared = window && comparison(window.before, measured);
-    const total = compared ? `${signed(compared.outputChange)} output` : saving ? `est. −${saving}%` : 'Off';
-    const totalLabel = compared ? `Measured: ${signed(compared.outputChange)} output tokens per reply since the packs changed` : saving ? `Estimated: about ${saving}% fewer tokens, not measured` : 'Off';
+    const total = compared && saving ? `${signed(compared.outputChange)} output` : saving ? `est. −${saving}%` : 'Off';
+    const totalLabel = compared && saving ? `Measured: ${signed(compared.outputChange)} output tokens per reply since the packs changed` : saving ? `Estimated: about ${saving}% fewer tokens, not measured` : 'Off';
     const preset = defaults();
     const sameAsDefault = Boolean(preset) && preset!.level === saver.level && preset!.packs.join() === saver.packs.join();
     const usage = host.contextUsage?.(sessionId) ?? null, fill = usage?.contextWindow ? Math.round(usage.usedTokens / usage.contextWindow * 100) : 0;
@@ -125,7 +125,7 @@ export function createTokenSaver(host: TokenSaverHost) {
     // morph drops what trackSegment wrote on the group: put it back first, so the thumb slides from where it was.
     const track = panel.querySelector<HTMLElement>('.saver-levels');
     const thumbAt = track?.getAttribute('style') ?? null, thumbReady = track?.hasAttribute('data-segment-ready');
-    morph(panel, `<header class="saver-head"><strong id="saver-title" data-tip="Applies to this thread. Guidance rides along folded with your next message, then every few messages.">Token saver</strong><span class="saver-total" aria-label="${escape(totalLabel)}"${compared || saving ? ` data-tip="${escape(compared ? MEASURED_TIP : ESTIMATE_TIP)}"` : ''}>${total}</span></header>
+    morph(panel, `<header class="saver-head"><strong id="saver-title" data-tip="Applies to this thread. Guidance rides along folded with your next message, then every few messages.">Token saver</strong><span class="saver-total" aria-label="${escape(totalLabel)}"${saving ? ` data-tip="${escape(compared ? MEASURED_TIP : ESTIMATE_TIP)}"` : ''}>${total}</span></header>
       ${window?.changedAt !== undefined && measured ? `<div class="saver-measured">${escape(compared ? comparedText(compared) : measuredText(window.changedAt, measured))}</div>` : ''}
       <ul class="saver-list">${PACKS.map(pack => row(pack.id)).join('')}</ul>${hint}${settings}
       <footer class="saver-foot"><label class="saver-default"><input type="checkbox" ${sameAsDefault ? 'checked' : ''} ${saver.packs.length ? '' : 'disabled'}><span>Start new threads like this</span></label><button type="button" class="saver-off" ${saver.packs.length ? '' : 'disabled'}>Turn all off</button></footer>`, 6);

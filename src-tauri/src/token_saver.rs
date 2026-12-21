@@ -119,16 +119,14 @@ fn detect() -> Tools {
             install: spec.install.command(),
             installable: spec.install.installable(),
             path: found.map(|(path, _)| path.to_string_lossy().into_owned()).unwrap_or_default(),
-            hooked: if spec.id == "rtk" && claude_rewrites_with_rtk() { CLAUDE_CODE.to_vec() } else { Vec::new() },
+            hooked: if spec.id == "rtk" && claude_rewrites_with_rtk() { vec!["claude"] } else { Vec::new() },
         }
     }).collect();
     Tools { tools }
 }
 
-/// The harnesses that run Claude Code, and so its user hooks.
-const CLAUDE_CODE: &[&str] = &["claude", "glm", "mimo", "alibaba"];
-
-/// Whether the user's Claude Code settings already rewrite shell commands through rtk.
+/// Whether the user's Claude Code settings already rewrite shell commands through rtk. Only the
+/// `claude` harness reads them: GLM, MiMo and Alibaba start with `--setting-sources ""`.
 fn claude_rewrites_with_rtk() -> bool {
     let env = crate::account_config::environment("claude", &[]);
     crate::account_config::config_dir("claude", &env)

@@ -155,6 +155,27 @@ test('a change of packs is measured before and after, and an estimate is called 
   await expect(panel.locator('.saver-total')).toHaveText('−8% output');
   await expect(panel.locator('.saver-measured')).toHaveText('Per reply, before → now: 212 → 196 out · 1.3K → 1.1K new in (100 and 50 replies)');
   if (process.env.SAVER_PNG) await panel.screenshot({ path: process.env.SAVER_PNG });
+  await panel.getByRole('button', { name: 'Turn all off' }).click();
+  await page.keyboard.press('Escape');
+  await send(page, 'Without packs');
+  await usage(page, { replies: 170, input: 40000, cacheRead: 13e6, cacheWrite: 170000, output: 35000 });
+  await saver(page).click();
+  await expect(panel.locator('.saver-total')).toHaveText('Off');
+  await expect(panel.locator('.saver-measured')).toContainText('196 → 200 out');
+});
+
+test('a harness that logs hourly sums shows its totals and no comparison', async ({ page }) => {
+  await open(page);
+  await saver(page).click();
+  const panel = page.getByRole('dialog', { name: 'Token saver' });
+  await panel.getByRole('switch', { name: /Quiet tools/ }).click();
+  await page.keyboard.press('Escape');
+  await usage(page, { replies: 0, input: 1000, cacheRead: 0, cacheWrite: 0, output: 500 });
+  await send(page, 'Start');
+  await usage(page, { replies: 0, input: 3000, cacheRead: 0, cacheWrite: 0, output: 1200 });
+  await saver(page).click();
+  await expect(panel.locator('.saver-measured')).toContainText('2K in · 700 out');
+  await expect(panel.locator('.saver-total')).toHaveText('est. −15%');
 });
 
 test('a hook that already runs rtk leaves its pack out and says why', async ({ page }) => {

@@ -50,7 +50,7 @@ export type Pack = {
   setting?: { label: string; default: boolean };
 };
 
-export type ThreadSaver = { packs: PackId[]; level: Level; sentKey?: string; turns?: number; /** When the current configuration was last sent, for measured usage. */ changedAt?: number; /** The thread's totals when the current configuration went out. */ base?: Totals; /** What the configuration before it used. */ before?: Totals };
+export type ThreadSaver = { packs: PackId[]; level: Level; sentKey?: string; turns?: number; /** When the current configuration was last sent, for measured usage. */ changedAt?: number; /** The thread's totals when the current configuration went out. */ base?: Totals; /** What the configuration before it used. */ before?: Totals; /** The `base` of the configuration before it, until this one has its own. */ prior?: Totals };
 /** Token totals from the harness's own logs, with the model replies they come from. */
 export type Totals = Pick<TaskTokenUsage, 'replies' | 'input' | 'cacheRead' | 'cacheWrite' | 'output'>;
 type Store = { defaults: ThreadSaver | null; threads: Record<string, ThreadSaver>; prefs: Record<string, boolean> };
@@ -212,25 +212,27 @@ export function contextFor(sessionId: string, context: PackContext): string {
   const changed = key !== (saver.sentKey ?? '');
   const due = Boolean(key) && (changed || turns >= REMIND_EVERY);
   const store = read();
-  write({ ...store, threads: { ...store.threads, [sessionId]: { ...saver, sentKey: key, turns: due || changed ? 0 : turns, ...(changed && { changedAt: Date.now() }) } } });
+  write({ ...store, threads: { ...store.threads, [sessionId]: { ...saver, sentKey: key, turns: due || changed ? 0 : turns, ...(changed && { changedAt: Date.now(), base: undefined, before: undefined, prior: saver.changedAt ? saver.base : NOTHING }) } } });
   if (!changed && !due) return '';
   return `\n\n${guidance(saver.packs, { ...context, level: saver.level })}`;
 }
 
 const TOTALS = ['replies', 'input', 'cacheRead', 'cacheWrite', 'output'] as const;
+const NOTHING: Totals = { replies: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 /** What was used between two readings; null when a log is gone and the totals went down. */
 export function usedSince(now: Totals, base: Totals | undefined): Totals | null {
   const used = Object.fromEntries(TOTALS.map(key => [key, now[key] - (base?.[key] ?? 0)])) as Totals;
   return TOTALS.every(key => used[key] >= 0) ? used : null;
 }
 
-/** Keeps the reading taken as a configuration went out: what came before it belongs to the previous one. */
+/** Keeps the reading taken as a configuration went out: what came before it belongs to the previous one.
+ * Without the previous one's own reading that share is unknown, so nothing is compared. */
 export function noteUsage(sessionId: string, changedAt: number, totals: Totals | null): void {
   const saver = threadSaver(sessionId);
   if (saver.changedAt !== changedAt) return;
-  const base = totals ? Object.fromEntries(TOTALS.map(key => [key, totals[key]])) as Totals : { replies: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+  const base = totals ? Object.fromEntries(TOTALS.map(key => [key, totals[key]])) as Totals : NOTHING;
   const store = read();
-  write({ ...store, threads: { ...store.threads, [sessionId]: { ...saver, base, before: usedSince(base, saver.base) ?? undefined } } });
+  write({ ...store, threads: { ...store.threads, [sessionId]: { ...saver, base, before: (saver.prior && usedSince(base, saver.prior)) ?? undefined, prior: undefined } } });
 }
 
 /** Fewer replies than this on either side say nothing about a configuration. */
