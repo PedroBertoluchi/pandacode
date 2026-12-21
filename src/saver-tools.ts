@@ -17,6 +17,8 @@ export type ToolInfo = {
   installable: boolean;
   /** The detected executable, for guidance that names it. Desktop only. */
   path?: string;
+  /** Harnesses whose own hook already runs shell commands through this tool. */
+  hooked?: string[];
 };
 
 export type Tools = { tools: ToolInfo[] };
