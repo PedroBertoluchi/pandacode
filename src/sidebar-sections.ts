@@ -59,6 +59,29 @@ export function sidebarSections({ tasks, active, stage, selectedId, hold }: Sect
   return sections;
 }
 
+export interface ClearedLimitedTask {
+  id: string;
+  taskStage: TaskStage;
+  completedAt: number | null;
+  updatedAt: number;
+  limitedAt: number | null;
+  limitedUntil: number | null;
+  resumeAtReset: boolean;
+  batchAt: number;
+}
+
+export function clearableLimit(task: Session, running: boolean, limited: boolean): boolean {
+  const stage = task.taskStage ?? (task.lastResponseAt ? 'review' : 'pending');
+  return limited && !running && !task.archived && !task.draft && !task.pinned && !task.resumeAtReset
+    && stage !== 'completed' && !['running', 'waiting', 'waiting_approval'].includes(task.status);
+}
+
+export function partitionLimited(tasks: readonly Session[], clearable: (task: Session) => boolean): { limited: Session[]; rest: Session[] } {
+  const limited: Session[] = [], rest: Session[] = [];
+  for (const task of tasks) (clearable(task) ? limited : rest).push(task);
+  return { limited, rest };
+}
+
 export function readOpen(storage: Pick<Storage, 'getItem'>, key: string): boolean {
   try { return storage.getItem(key) === 'true'; } catch { return false; }
 }

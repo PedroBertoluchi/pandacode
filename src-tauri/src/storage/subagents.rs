@@ -590,4 +590,126 @@ impl Store {
     pub fn finish_subagents(&self, sid: &str, status: &str) -> Result<()> {
         settle_unfinished_subagents(&self.db, Some(sid), status, self.trackers_usable)
     }
+
+    pub fn settle_limited(
+        &self,
+        now_ms: i64,
+        session_ids: Option<&[String]>,
+        running_ids: &[String],
+    ) -> Result<Vec<ClearedLimitedTask>> {
+        if session_ids.is_some_and(|ids| ids.len() > MAX_CLEAR_LIMITED) {
+            return Err(format!("Cannot clear more than {MAX_CLEAR_LIMITED} limited tasks at once."));
+        }
+        let allowed: Option<std::collections::HashSet<&str>> =
+            session_ids.map(|ids| ids.iter().map(String::as_str).collect());
+        let running: std::collections::HashSet<&str> =
+            running_ids.iter().map(String::as_str).collect();
+        self.in_transaction_immediate(|| {
+            let mut query = self.db.prepare_cached(
+                "SELECT s.id,s.task_stage,s.completed_at,s.updated_at,s.limited_at,s.limited_until,s.resume_at_reset
+                 FROM sessions s
+                 WHERE s.archived=0 AND s.draft=0 AND s.pinned=0 AND s.resume_at_reset=0
+                   AND s.task_stage!='completed'
+                   AND s.status NOT IN ('running','waiting','waiting_approval')
+                   AND s.limited_at IS NOT NULL
+                   AND (s.limited_until IS NULL OR s.limited_until>?1)
+                   AND NOT EXISTS (SELECT 1 FROM architect_teams t WHERE t.session_id=s.id)
+                   AND NOT EXISTS (SELECT 1 FROM architect_workers w WHERE w.session_id=s.id)
+                   AND NOT EXISTS (SELECT 1 FROM task_schedules j WHERE j.session_id=s.id AND j.enabled=1)
+                 ORDER BY s.id",
+            ).map_err(|e| e.to_string())?;
+            let rows = query.query_map([now_ms], |row| {
+                Ok(ClearedLimitedTask {
+                    id: row.get(0)?,
+                    task_stage: row.get(1)?,
+                    completed_at: row.get(2)?,
+                    updated_at: row.get(3)?,
+                    limited_at: row.get(4)?,
+                    limited_until: row.get(5)?,
+                    resume_at_reset: row.get(6)?,
+                    batch_at: now_ms,
+                })
+            }).map_err(|e| e.to_string())?;
+            let mut settled = Vec::new();
+            for row in rows {
+                let snap = row.map_err(|e| e.to_string())?;
+                if running.contains(snap.id.as_str()) {
+                    continue;
+                }
+                if allowed.as_ref().is_some_and(|ids| !ids.contains(snap.id.as_str())) {
+                    continue;
+                }
+                if settled.len() >= MAX_CLEAR_LIMITED {
+                    break;
+                }
+                settled.push(snap);
+            }
+            drop(query);
+            let mut update = self.db.prepare_cached(
+                "UPDATE sessions SET task_stage='completed',completed_at=?1,updated_at=?1,
+                 limited_at=NULL,limited_until=NULL,resume_at_reset=0
+                 WHERE id=?2 AND archived=0 AND status NOT IN ('running','waiting','waiting_approval')",
+            ).map_err(|e| e.to_string())?;
+            for snap in &settled {
+                let changed = update.execute(params![now_ms, snap.id]).map_err(|e| e.to_string())?;
+                if changed != 1 {
+                    return Err("A task changed while clearing usage limits. No tasks were settled.".into());
+                }
+            }
+            Ok(settled)
+        })
+    }
+
+    pub fn restore_limited(&self, snapshots: &[ClearedLimitedTask], running_ids: &[String]) -> Result<usize> {
+        if snapshots.len() > MAX_CLEAR_LIMITED {
+            return Err(format!("Cannot restore more than {MAX_CLEAR_LIMITED} limited tasks at once."));
+        }
+        let running: std::collections::HashSet<&str> =
+            running_ids.iter().map(String::as_str).collect();
+        self.in_transaction_immediate(|| {
+            let mut update = self.db.prepare_cached(
+                "UPDATE sessions SET task_stage=?2,completed_at=?3,updated_at=?4,
+                 limited_at=?5,limited_until=?6,resume_at_reset=?7
+                 WHERE id=?1 AND archived=0 AND task_stage='completed'
+                   AND completed_at=?8 AND updated_at=?8 AND limited_at IS NULL
+                   AND status NOT IN ('running','waiting','waiting_approval')",
+            ).map_err(|e| e.to_string())?;
+            let mut restored = 0usize;
+            for snap in snapshots {
+                if running.contains(snap.id.as_str())
+                    || !matches!(snap.task_stage.as_str(), "pending" | "review" | "in_progress")
+                {
+                    continue;
+                }
+                restored += update
+                    .execute(params![
+                        snap.id,
+                        snap.task_stage,
+                        snap.completed_at,
+                        snap.updated_at,
+                        snap.limited_at,
+                        snap.limited_until,
+                        snap.resume_at_reset,
+                        snap.batch_at,
+                    ])
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(restored)
+        })
+    }
+}
+
+const MAX_CLEAR_LIMITED: usize = 1000;
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearedLimitedTask {
+    pub id: String,
+    pub task_stage: String,
+    pub completed_at: Option<i64>,
+    pub updated_at: i64,
+    pub limited_at: Option<i64>,
+    pub limited_until: Option<i64>,
+    pub resume_at_reset: bool,
+    pub batch_at: i64,
 }

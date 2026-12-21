@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readOpen, sectionOf, sidebarSections } from '../src/sidebar-sections.ts';
+import { clearableLimit, partitionLimited, readOpen, sectionOf, sidebarSections } from '../src/sidebar-sections.ts';
 
 const now = 10 * 24 * 60 * 60 * 1000;
 const task = (id, extra = {}) => ({ id, projectId: 'p', createdAt: 1, updatedAt: 1, lastResponseAt: null, taskStage: 'pending', ...extra });
@@ -97,4 +97,21 @@ test('the Completed section reads its open state safely', () => {
   assert.equal(readOpen({ getItem: () => 'true' }, 'k'), true);
   assert.equal(readOpen({ getItem: () => null }, 'k'), false);
   assert.equal(readOpen({ getItem: () => { throw new Error('denied'); } }, 'k'), false);
+});
+
+test('clearableLimit and partitionLimited keep protected tasks out of batch clears', () => {
+  const base = { status: 'error', taskStage: 'in_progress', archived: false, draft: false, pinned: false, resumeAtReset: false };
+  const eligible = task('ok', base);
+  const items = [
+    eligible,
+    task('running', { ...base, running: true }),
+    task('waiting', { ...base, status: 'waiting_approval' }),
+    task('pinned', { ...base, pinned: true }),
+    task('resume', { ...base, resumeAtReset: true }),
+    task('done', { ...base, taskStage: 'completed' }),
+    task('not-limited', base),
+  ];
+  const { limited, rest } = partitionLimited(items, item => clearableLimit(item, Boolean(item.running), item.id !== 'not-limited'));
+  assert.deepEqual(ids(limited), ['ok']);
+  assert.deepEqual(ids(rest), ['running', 'waiting', 'pinned', 'resume', 'done', 'not-limited']);
 });

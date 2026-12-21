@@ -4,7 +4,7 @@ import { ACCOUNT_SWITCH_PREFIX, accountSwitchDetail } from './account-switch-not
 import { revealSetting } from './settings-reveal';
 import { bindThreadReordering, syncRovingFocus, threadGroupRows } from './thread-order';
 import { readCollapsed, shownTasks } from './sidebar-tree';
-import { COLLAPSED_SECTIONS_KEY, COMPLETED_OPEN_KEY, UNREVIEWED_KEY, readOpen, sectionOf, sidebarSections, type HeldSection } from './sidebar-sections';
+import { COLLAPSED_SECTIONS_KEY, COMPLETED_OPEN_KEY, UNREVIEWED_KEY, clearableLimit, partitionLimited, readOpen, sectionOf, sidebarSections, type ClearedLimitedTask, type HeldSection } from './sidebar-sections';
 import { PER_PROJECT, SORT_KEY, activityAt, compareManual, matchesFilter, projectSections, readSort, taskComparator, type SidebarSort } from './sidebar-sort';
 import './styles.css';
 import './feature-requests.css';
@@ -1026,6 +1026,9 @@ let projectsListed = false;
 let bootPending: Promise<void> | undefined;
 let sectionHold: { id: string; section: HeldSection } | undefined, completedOpen = readOpen(localStorage, COMPLETED_OPEN_KEY);
 const collapsedSections = readCollapsed(localStorage, COLLAPSED_SECTIONS_KEY);
+const expandedLimited = new Set<string>();
+let limitedScopes = new Map<string, string[]>();
+let clearingLimited = false;
 const searchFolds = new Set<string>();
 function toggleSearchFold(key: string): void { if (!searchFolds.delete(key)) searchFolds.add(key); renderNavigation(); }
 /** Settled lists its newest rows first, then pages in more on request. */
@@ -3114,19 +3117,45 @@ function renderNavigation(): void {
   };
   const filtering = Boolean(state.query.trim());
   if (!filtering) searchFolds.clear();
+  const nextLimitedScopes = new Map<string, string[]>();
+  const isClearableLimited = (s: Session) => !webMode && clearableLimit(s, isRunning(s.id), limitActive(s, now));
+  const limitedBlock = (key: string, name: string, limited: Session[]): { html: string; folded: boolean } => {
+    if (!limited.length || webMode) return { html: '', folded: false };
+    nextLimitedScopes.set(key, limited.map(s => s.id));
+    const count = limited.length, noun = count === 1 ? 'task' : 'tasks';
+    const disabled = clearingLimited ? ' disabled' : '';
+    const clearButton = `<button type="button" class="limited-clear" data-action="clear-limited" data-scope="${escape(key)}" tabindex="-1" aria-label="Clear ${count} limited ${noun} in ${name}" title="Settle ${count} limited ${noun} and keep history"${disabled}>Clear</button>`;
+    if (count === 1) {
+      return { html: `<div class="limited-bar limited-single" data-limited-group="${escape(key)}"><span class="limited-label"><span class="task-indicator limited" aria-hidden="true"></span><span class="limited-text">1 limited</span></span>${clearButton}</div>`, folded: false };
+    }
+    const limOpen = filtering || expandedLimited.has(key) || limited.some(s => s.id === state.sessionId);
+    const listId = `limited-${key.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+    return {
+      html: `<div class="limited-bar" data-limited-group="${escape(key)}"><button type="button" class="limited-toggle" data-action="toggle-limited" data-limited="${escape(key)}" tabindex="-1" aria-expanded="${limOpen}" aria-controls="${escape(listId)}">${icon('chevron')}<span class="task-indicator limited" aria-hidden="true"></span><span class="limited-text">${count} limited</span></button>${clearButton}</div><div id="${escape(listId)}" class="task-list limited-list" ${limOpen ? '' : 'hidden'}>${limOpen ? limited.map(s => row(s)).join('') : ''}</div>`,
+      folded: true,
+    };
+  };
+  // Group by project (fork): with All projects, one folding section per project replaces Active and Finished.
+  const grouping = sidebarSort.byProject && !single;
   // Active and Finished fold independently. Only Finished is capped, in either project scope.
   const section = (key: 'active' | 'review', label: string) => {
     const tasks = sections[key], count = tasks.length;
     if (!count) return '';
     const open = filtering ? !searchFolds.has(key) : !collapsedSections.has(key);
     let content = '';
+    const { limited, rest } = key === 'active' && !grouping ? partitionLimited(tasks, isClearableLimited) : { limited: [] as Session[], rest: tasks };
+    const block = key === 'active' && !grouping ? limitedBlock(key, label, limited) : { html: '', folded: false };
     if (open) {
+      const visible = block.folded ? rest : tasks;
       const expanded = state.expandedFolders.has(key);
-      const rows = filtering || key === 'active' ? tasks : shownTasks(tasks, expanded, state.sessionId, sidebarSort.perProject);
-      content = rows.map(s => row(s, key === 'review' && manual)).join('');
+      const rows = filtering || key === 'active' ? visible : shownTasks(visible, expanded, state.sessionId, sidebarSort.perProject);
+      content = block.html + rows.map(s => row(s, key === 'review' && manual)).join('');
       if (key === 'review' && !filtering && (count > rows.length || expanded && count > sidebarSort.perProject)) {
         content += `<button class="folder-more" data-action="toggle-folder-more" data-project="review" tabindex="-1">${expanded ? 'Show less' : `Show ${count - rows.length} more`}</button>`;
       }
+    } else if (block.html) {
+      // Keep the scope countable for Clear all even when its folder is collapsed.
+      nextLimitedScopes.set(key, limited.map(s => s.id));
     }
     return `<section class="task-group sidebar-section ${key}-group" data-thread-group="${key}" aria-label="${label} tasks"><button class="group-heading section-heading section-fold" data-action="toggle-section" data-section="${key}" tabindex="-1" aria-expanded="${open}" aria-controls="${key}-tasks">${label}<span class="section-rule" aria-hidden="true"></span><span class="section-count">${count}</span>${icon('chevron')}</button><div id="${key}-tasks" class="task-list" ${open ? '' : 'hidden'}>${content}</div></section>`;
   };
@@ -3147,20 +3176,23 @@ function renderNavigation(): void {
     else if (filtering) empty = '<div class="no-tasks sidebar-no-match">No tasks match</div>';
     else if (single && filtered) empty = `<section class="task-group folder-group single-project" data-thread-group="project:${escape(filtered.id)}" data-project="${escape(filtered.id)}" aria-label="${escape(filterName)} tasks"><div class="task-list"><div class="no-tasks">No tasks yet</div></div></section>`;
   }
-  // Group by project (fork): with All projects, one folding section per project replaces Active and Finished.
-  const grouping = sidebarSort.byProject && !single;
   const grouped = grouping ? [...sections.active, ...sections.review] : [];
   const projectless = (s: Session) => chatTask(s) || !state.projects.some(p => p.id === s.projectId);
   const group = (key: string, more: string, label: string, name: string, tasks: Session[]) => {
     const count = tasks.length;
     if (!count) return '';
     const open = filtering || !collapsedSections.has(key);
+    const { limited, rest } = partitionLimited(tasks, isClearableLimited);
     let content = '';
     if (open) {
+      const block = limitedBlock(key, name, limited);
+      const visible = block.folded ? rest : tasks;
       const expanded = state.expandedFolders.has(more);
-      const rows = filtering ? tasks : shownTasks(tasks, expanded, state.sessionId, sidebarSort.perProject);
-      content = rows.map(s => row(s)).join('');
-      if (!filtering && (count > rows.length || expanded && count > sidebarSort.perProject)) content += `<button class="folder-more" data-action="toggle-folder-more" data-project="${escape(more)}" tabindex="-1">${expanded ? 'Show less' : `Show ${count - rows.length} more`}</button>`;
+      const rows = filtering ? visible : shownTasks(visible, expanded, state.sessionId, sidebarSort.perProject);
+      content = block.html + rows.map(s => row(s)).join('');
+      if (!filtering && (visible.length > rows.length || expanded && visible.length > sidebarSort.perProject)) content += `<button class="folder-more" data-action="toggle-folder-more" data-project="${escape(more)}" tabindex="-1">${expanded ? 'Show less' : `Show ${visible.length - rows.length} more`}</button>`;
+    } else if (limited.length && !webMode) {
+      nextLimitedScopes.set(key, limited.map(s => s.id));
     }
     return `<section class="task-group sidebar-section" data-thread-group="${escape(key)}" aria-label="${name}"><button class="group-heading section-heading section-fold" data-action="toggle-section" data-section="${escape(key)}" tabindex="-1" aria-expanded="${open}">${label}<span class="section-rule" aria-hidden="true"></span><span class="section-count">${count}</span>${icon('chevron')}</button><div class="task-list" ${open ? '' : 'hidden'}>${content}</div></section>`;
   };
@@ -3169,9 +3201,14 @@ function renderNavigation(): void {
     running: s => isRunning(s.id), stage: taskStage,
   }).map(g => group(`project:${g.project.id}`, g.project.id, `<span class="project-name">${escape(projectTitle(g.project))}</span><span class="project-stats">${g.running} running · ${g.active} active · ${g.finished} finished</span>`, escape(projectTitle(g.project)), g.tasks)).join('')
     + group('chats', 'chats', 'Chats', 'Chats', grouped.filter(projectless)) : '';
+  const bodyGroups = grouping ? projectGroups : section('active', 'Active') + section('review', 'Finished');
+  limitedScopes = nextLimitedScopes;
+  const totalClearable = [...limitedScopes.values()].reduce((sum, ids) => sum + ids.length, 0);
+  const limitedAllBar = !webMode && limitedScopes.size >= 2 && totalClearable >= 2
+    ? `<div class="limited-bar limited-all" data-limited-all><span class="limited-label"><span class="task-indicator limited" aria-hidden="true"></span><span class="limited-text">${totalClearable} limited · ${limitedScopes.size} folders</span></span><button type="button" class="limited-clear" data-action="clear-limited-all" tabindex="-1" aria-label="Clear all ${totalClearable} limited tasks" title="Settle all eligible limited tasks and keep history"${clearingLimited ? ' disabled' : ''}>Clear all</button></div>` : '';
   const nav = $('#navigation');
   nav.setAttribute('aria-busy', String(orderingBusy));
-  const selector = (button: HTMLElement) => ['id', 'action', 'project', 'section', 'task', 'child']
+  const selector = (button: HTMLElement) => ['id', 'action', 'project', 'section', 'task', 'child', 'scope', 'limited']
     .map(key => button.dataset[key] ? `[data-${key}="${CSS.escape(button.dataset[key])}"]` : '').join('');
   const focused = nav.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
   const focusSelector = focused ? selector(focused) : '';
@@ -3179,7 +3216,7 @@ function renderNavigation(): void {
   const anchor = trigger?.matches('.task-item, .task-more') && nav.contains(trigger) ? trigger : null;
   // These attributes belong to the pending or open menu, not the sidebar markup.
   const menuState = anchor ? [...anchor.attributes].filter(attr => ['aria-busy', 'aria-controls', 'aria-expanded'].includes(attr.name)) : [];
-  morph(nav, matching.length ? pinnedGroup + (grouping ? projectGroups : section('active', 'Active') + section('review', 'Finished')) + completedSection : empty, 6);
+  morph(nav, matching.length ? limitedAllBar + pinnedGroup + bodyGroups + completedSection : empty, 6);
   if (anchor) {
     const replacement = nav.querySelector<HTMLElement>(selector(anchor));
     if (!replacement) closeChoiceMenu();
@@ -7830,6 +7867,51 @@ async function continueOnConnection(task: Session, id: string): Promise<void> {
   task.resumeId = null;
   await continueAfterLimit(task, `Continue where you left off. (Moved to the connection “${target.name}” because ${from} reached its usage limit.)`, { attended: true });
 }
+async function clearLimitedScope(scope?: string): Promise<void> {
+  if (webMode || clearingLimited) return;
+  const ids = scope ? [...limitedScopes.get(scope) ?? []] : [...new Set([...limitedScopes.values()].flat())];
+  if (!ids.length) return;
+  clearingLimited = true;
+  renderNavigation();
+  try {
+    const settled = await call<ClearedLimitedTask[]>('clear_limited_tasks', { sessionIds: ids });
+    if (!settled.length) { notify('No eligible limited tasks to clear'); return; }
+    const seen = unreviewed;
+    for (const item of settled) {
+      const task = taskOf(item.id);
+      if (task) {
+        task.taskStage = 'completed';
+        task.completedAt = item.batchAt;
+        task.updatedAt = item.batchAt;
+        task.limitedAt = null;
+        task.limitedUntil = null;
+        task.resumeAtReset = false;
+      }
+      seen?.delete(item.id);
+      passedLimitResets.delete(item.id);
+    }
+    if (seen) saveUnreviewed();
+    if (scope && settled.length === (limitedScopes.get(scope)?.length ?? 0)) expandedLimited.delete(scope);
+    else if (!scope) expandedLimited.clear();
+    scheduleLimitResumes();
+    renderComposer();
+    notify(`Settled ${settled.length} limited ${settled.length === 1 ? 'task' : 'tasks'}`, () => {
+      run(restoreLimitedScope(settled));
+    });
+  } finally {
+    clearingLimited = false;
+    renderNavigation();
+  }
+}
+async function restoreLimitedScope(snapshots: ClearedLimitedTask[]): Promise<void> {
+  const restored = await call<number>('restore_limited_tasks', { snapshots });
+  if (!restored) { notify('Those tasks changed and were not restored'); return; }
+  state.sessions = await call<Session[]>('list_sessions');
+  scheduleLimitResumes();
+  renderComposer();
+  renderNavigation();
+  notify(`Restored ${restored} limited ${restored === 1 ? 'task' : 'tasks'}`);
+}
 /** Drops a task's limit; a team held by it retries on the scheduler's next tick. */
 async function clearLimit(task: Session): Promise<void> {
   await call('clear_usage_limit', { sessionId: task.id });
@@ -10592,14 +10674,17 @@ function showRemoveProject(project: Project): Promise<boolean> {
 /** Sort and view: task order and tasks per section. Saved per window. */
 async function showSidebarSort(anchor: HTMLElement): Promise<void> {
   const sort = sidebarSort;
+  const limitedTotal = [...limitedScopes.values()].reduce((sum, ids) => sum + ids.length, 0);
   await showChoices(anchor, { title: 'Sort and view', width: 280, items: [
     { id: 'byProject:toggle', label: 'Group by project', description: 'one section per project', heading: 'View', selected: sort.byProject },
     { id: 'tasks:manual', label: 'Manual', description: 'drag to arrange', heading: 'Sort tasks', selected: sort.tasks === 'manual' },
     { id: 'tasks:recent', label: 'Recent activity', selected: sort.tasks === 'recent' },
     { id: 'tasks:created', label: 'Created', selected: sort.tasks === 'created' },
     ...PER_PROJECT.map(count => ({ id: `perProject:${count}`, label: `${count} tasks`, short: String(count), segment: 'Show per section', selected: sort.perProject === count })),
+    ...!webMode && limitedTotal ? [{ id: 'clear-limited:all', label: 'Clear all limited', description: `${limitedTotal} ${limitedTotal === 1 ? 'task' : 'tasks'}`, icon: 'check', separator: true }] : [],
   ], onSelect: id => {
     const [key, value] = id.split(':');
+    if (key === 'clear-limited') { run(clearLimitedScope()); return; }
     const next: SidebarSort = key === 'perProject' ? { ...sidebarSort, perProject: Number(value) } : key === 'byProject' ? { ...sidebarSort, byProject: !sidebarSort.byProject } : { ...sidebarSort, [key]: value };
     sidebarSort = readSort({ getItem: () => JSON.stringify(next) });
     try { localStorage.setItem(SORT_KEY, JSON.stringify(sidebarSort)); } catch { /* per-launch preference only */ }
@@ -12053,6 +12138,13 @@ async function action(name: string, element: HTMLElement): Promise<void> {
     case 'sidebar-reopen': sidebarTaskAction('reopen', element.dataset.task!); break;
     case 'sidebar-delete': sidebarTaskAction('delete', element.dataset.task!); break;
     case 'sidebar-more': { const row = element.closest('.task-row')?.querySelector<HTMLElement>('.task-item'); if (row) await showSidebarTaskMenu(row, undefined, element); break; }
+    case 'toggle-limited': {
+      const key = element.dataset.limited!;
+      if (!expandedLimited.delete(key)) expandedLimited.add(key);
+      renderNavigation(); break;
+    }
+    case 'clear-limited': run(clearLimitedScope(element.dataset.scope)); break;
+    case 'clear-limited-all': run(clearLimitedScope()); break;
     case 'toggle-section': {
       const key = element.dataset.section!;
       if (state.query.trim()) { toggleSearchFold(key); break; }
