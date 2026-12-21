@@ -862,7 +862,7 @@ const previewTools: Record<string, { name: string; version: string; install: str
   gortex: { name: 'Gortex', version: '0.62.0', install: 'curl -fsSL https://get.gortex.dev | sh', installable: false, installed: true },
   pxpipe: { name: 'pxpipe', version: '0.16.0', install: 'npm install -g pxpipe-proxy', installable: true, installed: false },
 };
-const previewToolsReply = () => ({ tools: Object.entries(previewTools).map(([id, item]) => ({ id, name: item.name, installed: item.installed, version: item.installed ? item.version : '', install: item.install, installable: item.installable, path: item.installed ? `/usr/local/bin/${id}` : '' })) });
+const previewToolsReply = () => ({ tools: Object.entries(previewTools).map(([id, item]) => ({ id, name: item.name, installed: item.installed, version: item.installed ? item.version : '', install: item.install, installable: item.installable, path: item.installed ? `/usr/local/bin/${id}` : '', hooked: [] })) });
 const listeners = new Map<string, Set<(event: any) => void>>();
 const timers = new Map<string, number>();
 const activeTools = new Map<string, { activity: ToolActivity; message: Message }>();
@@ -2798,6 +2798,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
       if (item) emit('feature-requests-changed', { sessionId: item.sessionId });
       break;
     }
+    case 'feature_request_project': result = projects.find(p => p.name === 'pandacode')?.id ?? null; break;
     case 'feature_requests_enabled': result = featureRequestsOn; break;
     case 'feature_requests_set_enabled': featureRequestsOn = Boolean(args.enabled); emit('feature-requests-changed', {}); break;
     case 'open_support': window.open('https://github.com/aicodeking/pandacode/issues', '_blank', 'noopener,noreferrer'); break;
@@ -3258,7 +3259,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
       result = { handoffs: history.filter(message => message.role === 'handoff').length, compactions: history.filter(message => message.role === 'tool' && message.content.includes('"name":"Compact context"')).length, lastMessageId: recent?.id ?? null };
       break;
     }
-    case 'task_token_usage': result = { input: 91234, cacheRead: 1000000, cacheWrite: 45000, output: 152340, firstUsed: Date.now() - 86400000, lastUsed: Date.now() - 300000 }; break;
+    case 'task_token_usage': result = { replies: 120, input: 91234, cacheRead: 1000000, cacheWrite: 45000, output: 152340, firstUsed: Date.now() - 86400000, lastUsed: Date.now() - 300000 }; break;
     case 'token_saver_tools': result = previewToolsReply(); break;
     case 'token_saver_install': {
       if (!previewTools[String(args.tool)]) throw new Error('Unknown tool.');

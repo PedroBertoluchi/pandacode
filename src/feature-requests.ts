@@ -13,7 +13,7 @@ export const FEATURE_REQUEST_URL_LIMIT = 7000;
 const ISSUE_BASE = 'https://github.com/aicodeking/pandacode/issues/new?template=feature_request.yml';
 const SENT = 'Opened a draft on GitHub with this text. It becomes an issue when you submit it there.';
 const SENT_SHORTENED = 'Opened a draft on GitHub with a shortened description. It becomes an issue when you submit it there.';
-const NO_PROJECT = 'Open a project to create a task.';
+const NO_PROJECT = 'Add the PandaCode source folder as a project to do this yourself.';
 
 const draftUrl = (title: string, problem: string): string =>
   `${ISSUE_BASE}&title=${encodeURIComponent(title)}&problem=${encodeURIComponent(problem)}&proposal=`;
@@ -46,9 +46,13 @@ export type FeatureRequestsHost = {
   /** Calls back when requests change (any thread, or the switch). */
   listen(callback: (event: { sessionId?: string } | null) => void): Promise<() => void>;
   sessionId(): string;
+  /** Looks up the project that holds PandaCode's own source, for `canCreateTask`. */
+  findProject(): Promise<void>;
   canCreateTask(): boolean;
-  /** A task in the open task's project with the same agent and model. */
+  /** A task in PandaCode's own project, with the open task's agent and model. */
   createTask(title: string, description: string): Promise<{ id: string; project: string }>;
+  /** Opens a created task and sends its description; false when it could not start. */
+  startTask(id: string): Promise<boolean>;
   openTask(id: string): void;
   openUrl(url: string): Promise<unknown>;
   openSettings(): void;
@@ -64,7 +68,7 @@ export type FeatureRequestsView = {
   element: HTMLElement;
   /** The composer was redrawn or the thread changed. */
   sync(): void;
-  feedback(): void;
+  feedback(): Promise<void>;
   dispose(): void;
 };
 
@@ -85,6 +89,14 @@ export function mountFeatureRequests(host: FeatureRequestsHost): FeatureRequests
 
   const shown = (): FeatureRequest | undefined => items.find(item => item.id === shownId);
   const hasProject = (): boolean => host.canCreateTask();
+  /** Starts a created task and says where it runs. A task that did not start stays on the board, so the toast opens it. */
+  async function begin(task: { id: string; project: string }): Promise<void> {
+    let reason = '';
+    try {
+      if (await host.startTask(task.id)) { host.notify(`Task started in ${task.project}`); return; }
+    } catch (failure) { reason = `: ${failure instanceof Error ? failure.message : String(failure)}`; }
+    host.notify(`Task created in ${task.project}, but it did not start${reason}`, [{ label: 'Open', run: () => host.openTask(task.id) }]);
+  }
   const reset = (): void => { listOpen = false; editing = null; busy = false; error = ''; invalid = null; };
 
   function apply(sessionId: string, on: boolean, next: FeatureRequest[]): void {
@@ -111,6 +123,7 @@ export function mountFeatureRequests(host: FeatureRequestsHost): FeatureRequests
       const [on, list] = await Promise.all([
         host.call<boolean>('feature_requests_enabled'),
         sessionId ? host.call<FeatureRequest[]>('feature_requests_list', { sessionId }) : Promise.resolve([]),
+        host.findProject(),
       ]);
       if (disposed || token !== loads || sessionId !== host.sessionId()) return;
       apply(sessionId, on, list);
@@ -245,8 +258,8 @@ export function mountFeatureRequests(host: FeatureRequestsHost): FeatureRequests
       try {
         const task = await host.createTask(content.title, content.description);
         busy = false;
-        host.notify(`Task created in ${task.project}`, [{ label: 'Open', run: () => host.openTask(task.id) }]);
         await remove(item.id);
+        await begin(task);
       } catch (failure) {
         busy = false;
         const reason = failure instanceof Error ? failure.message : String(failure);
@@ -327,7 +340,8 @@ export function mountFeatureRequests(host: FeatureRequestsHost): FeatureRequests
   });
 
   /** The Feedback dialog: the same form, empty. Its draft survives Esc and Cancel until the app closes. */
-  function feedback(): void {
+  async function feedback(): Promise<void> {
+    await host.findProject();
     const noProject = !hasProject();
     const dialog = host.dialog.open('Feedback', `<div class="fr-dialog">
       <p class="fr-dialog-sub">Tell us what PandaCode is missing. Send request opens a draft on GitHub in your browser with this text in the link; it becomes an issue when you submit it there.</p>
@@ -355,10 +369,10 @@ export function mountFeatureRequests(host: FeatureRequestsHost): FeatureRequests
       input(field).setAttribute('aria-invalid', 'true'); input(field).focus();
       return false;
     };
-    const finish = (text: string, actions?: { label: string; run: () => void }[]) => {
+    const finish = (text = '') => {
       feedbackDraft = { title: '', description: '' };
       host.dialog.close();
-      host.notify(text, actions);
+      if (text) host.notify(text);
     };
     dialog.addEventListener('input', event => {
       const target = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ? event.target : null;
@@ -389,7 +403,8 @@ export function mountFeatureRequests(host: FeatureRequestsHost): FeatureRequests
       button.innerHTML = '<span class="support-spinner" aria-hidden="true"></span>Creating…';
       try {
         const task = await host.createTask(feedbackDraft.title.trim(), feedbackDraft.description.trim());
-        finish(`Task created in ${task.project}`, [{ label: 'Open', run: () => host.openTask(task.id) }]);
+        finish();
+        await begin(task);
       } catch (failure) {
         const reason = failure instanceof Error ? failure.message : String(failure);
         for (const entry of buttons) entry.disabled = false;

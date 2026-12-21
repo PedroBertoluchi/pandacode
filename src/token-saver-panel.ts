@@ -3,7 +3,7 @@ import { escape, icon, morph } from './dom';
 import { trackSegment } from './motion';
 import { hidePopover, showPopover } from './popover-motion';
 import { tokenCount } from './model-catalog';
-import { LEVELS, PACKS, availablePacks, contextFor, defaults, estimate, packAvailable, packEnabled, savedPrefs, setDefaults, setPackEnabled, suggestion, threadSaver, updateThread, type PackContext, type PackId } from './token-saver';
+import { LEVELS, PACKS, availablePacks, comparison, configurationKey, contextFor, defaults, estimate, hookRunsRtk, noteUsage, packAvailable, packEnabled, savedPrefs, setDefaults, setPackEnabled, suggestion, threadSaver, updateThread, usedSince, type PackContext, type PackId, type ThreadSaver, type Totals } from './token-saver';
 import { NO_TOOLS, toolInfo, type Tools } from './saver-tools.ts';
 import type { TaskTokenUsage } from './types';
 import { errorText } from './error-text';
@@ -31,11 +31,20 @@ function ago(at: number): string {
 }
 
 /** The measured totals for a window, as one quiet line. */
-function measuredText(changedAt: number, usage: TaskTokenUsage): string {
+function measuredText(changedAt: number, usage: Totals): string {
   const parts = [`${tokenCount(usage.input)} in`, `${tokenCount(usage.output)} out`];
   const cached = usage.input + usage.cacheRead + usage.cacheWrite;
   if (cached > 0) parts.push(`${Math.round(usage.cacheRead / cached * 100)}% cache reads`);
   return `Since the packs changed ${ago(changedAt)}: ${parts.join(' · ')}`;
+}
+
+const signed = (change: number): string => change < 0 ? `−${-change}%` : change > 0 ? `+${change}%` : '0%';
+const MEASURED_TIP = 'Measured from this thread’s own logs, per model reply. The work changes too, and a thread’s first reply or an expired cache reads the whole context again, so this is a reading, not a controlled test.';
+const ESTIMATE_TIP = 'An estimate from the packs’ published figures, not measured here. A before and after comparison appears once 10 replies ran on each side of a change.';
+/** Usage per reply on each side of the change. */
+function comparedText({ before, now }: NonNullable<ReturnType<typeof comparison>>): string {
+  const pair = (was: number, is: number) => `${tokenCount(Math.round(was))} → ${tokenCount(Math.round(is))}`;
+  return `Per reply, before → now: ${pair(before.output, now.output)} out · ${pair(before.fresh, now.fresh)} new in (${before.replies} and ${now.replies} replies)`;
 }
 
 export function createTokenSaver(host: TokenSaverHost) {
@@ -45,7 +54,7 @@ export function createTokenSaver(host: TokenSaverHost) {
   /** The pack whose tool is installing right now; one at a time, and only its row shows progress. */
   let installing: PackId | undefined;
   /** Usage since the packs changed; undefined while loading, null when the harness keeps no logs. */
-  let measured: TaskTokenUsage | null | undefined;
+  let measured: Totals | null | undefined;
   let measuredToken = 0;
 
   const available = (sessionId: string): PackContext => ({ level: threadSaver(sessionId).level, tools, model: host.sessionModel?.(sessionId) ?? null, workerModels: host.workerModels?.(sessionId) ?? null, prefs: savedPrefs() });
@@ -57,24 +66,33 @@ export function createTokenSaver(host: TokenSaverHost) {
   /** Measured usage since the configuration was sent; harnesses without local logs report nothing. */
   function loadMeasured(sessionId: string): void {
     const saver = threadSaver(sessionId);
-    const active = availablePacks(saver.packs, available(sessionId));
+    const key = configurationKey(saver, available(sessionId));
     // Only a configuration that has gone out has a meaningful window; a just-toggled one has not.
-    if (!saver.changedAt || !active.length || saver.sentKey !== `${active.join(',')}:${saver.level}`) { measured = undefined; return; }
+    if (!saver.changedAt || !key || saver.sentKey !== key) { measured = undefined; return; }
     measured = undefined;
     const token = ++measuredToken;
-    void host.call<TaskTokenUsage | null>('task_token_usage', { sessionId, since: saver.changedAt }).then(value => {
+    void host.call<TaskTokenUsage | null>('task_token_usage', { sessionId, ...(saver.base ? {} : { since: saver.changedAt }) }).then(value => {
       if (token !== measuredToken || panelSession !== sessionId) return;
-      measured = value ?? null;
+      measured = value && usedSince(value, saver.base);
       render(sessionId);
     }).catch(() => {
       if (token === measuredToken && panelSession === sessionId) { measured = null; render(sessionId); }
     });
   }
 
+  /** The folded guidance for an outgoing message. When the packs changed, the thread's totals so far close the old window. */
+  function guidanceFor(sessionId: string): string {
+    const last = threadSaver(sessionId).changedAt, block = contextFor(sessionId, available(sessionId)), changedAt = threadSaver(sessionId).changedAt;
+    if (changedAt && changedAt !== last) {
+      void host.call<TaskTokenUsage | null>('task_token_usage', { sessionId }).then(value => noteUsage(sessionId, changedAt, value)).catch(() => { /* No reading: the panel keeps its estimate. */ });
+    }
+    return block;
+  }
+
   /** The composer control: a leaf that glows and counts packs while the thread saves. */
   function button(sessionId: string): string {
     const saver = threadSaver(sessionId), context = available(sessionId), on = availablePacks(saver.packs, context);
-    const label = on.length ? `Token saver: ${on.length} on, about ${estimate(saver.packs, context)}% fewer tokens` : 'Token saver: off';
+    const label = on.length ? `Token saver: ${on.length} on, estimated ${estimate(saver.packs, context)}% fewer tokens` : 'Token saver: off';
     return `<button type="button" class="composer-saver-button" data-action="token-saver" aria-haspopup="dialog" aria-expanded="${panel && panelSession === sessionId ? 'true' : 'false'}" aria-pressed="${on.length > 0}" aria-label="${escape(label)}" data-tip="${escape(label)}">${icon('leaf')}<span class="sr-only">Saver</span>${on.length ? `<b>${on.length}</b>` : ''}</button>`;
   }
 
@@ -82,8 +100,10 @@ export function createTokenSaver(host: TokenSaverHost) {
   function render(sessionId: string): void {
     if (!panel) return;
     const saver = threadSaver(sessionId), context = available(sessionId), saving = estimate(saver.packs, context), on = new Set(saver.packs);
-    const active = availablePacks(saver.packs, context);
-    const sentKey = active.length ? `${active.join(',')}:${saver.level}` : '';
+    const window: ThreadSaver | null = measured?.replies && saver.sentKey === configurationKey(saver, context) ? saver : null;
+    const compared = window && comparison(window.before, measured);
+    const total = compared ? `${signed(compared.outputChange)} output` : saving ? `est. −${saving}%` : 'Off';
+    const totalLabel = compared ? `Measured: ${signed(compared.outputChange)} output tokens per reply since the packs changed` : saving ? `Estimated: about ${saving}% fewer tokens, not measured` : 'Off';
     const preset = defaults();
     const sameAsDefault = Boolean(preset) && preset!.level === saver.level && preset!.packs.join() === saver.packs.join();
     const usage = host.contextUsage?.(sessionId) ?? null, fill = usage?.contextWindow ? Math.round(usage.usedTokens / usage.contextWindow * 100) : 0;
@@ -96,16 +116,17 @@ export function createTokenSaver(host: TokenSaverHost) {
       const pack = PACKS.find(item => item.id === id)!, info = pack.needs ? toolInfo(tools, pack.needs) : undefined;
       const missing = Boolean(pack.needs && !info?.installed), off = Boolean(pack.setting && !packEnabled(id)), blocked = !missing && !off && !packAvailable(id, context);
       const enabled = on.has(id) && !missing && !off && !blocked;
-      const about = `${pack.summary} Saves ${pack.saves}.${missing ? (info?.installable ? ` Not installed yet: turning it on installs it (${info.install}).` : ` Not installed yet: install it with \`${info?.install ?? ''}\`, then reopen this panel.`) : off ? ' Turned off under the list.' : blocked ? ` ${pack.blockedReason ?? 'Not available here.'}` : info?.installed && info.version ? ` ${info.id} ${info.version} installed.` : ''}`;
+      const about = `${pack.summary} Published figure: ${pack.saves}.${missing ? (info?.installable ? ` Not installed yet: turning it on installs it (${info.install}).` : ` Not installed yet: install it with \`${info?.install ?? ''}\`, then reopen this panel.`) : off ? ' Turned off under the list.' : blocked ? ` ${pack.blockedReason ?? 'Not available here.'}` : info?.installed && info.version ? ` ${info.id} ${info.version} installed.` : ''}`;
       const levels = id === 'caveman' && enabled ? `<div class="saver-levels" data-segmented role="radiogroup" aria-label="Caveman intensity"><span class="segment-thumb" aria-hidden="true"></span>${LEVELS.map(level => `<button type="button" role="radio" class="${saver.level === level.id ? 'selected' : ''}" aria-checked="${saver.level === level.id}" data-level="${level.id}" title="${escape(level.hint)}">${level.label}</button>`).join('')}</div>` : '';
       const install = missing && info?.installable && installing === id ? '<span class="saver-installing" role="status">Installing…</span>' : '';
-      return `<li class="saver-row ${missing || off || blocked ? 'saver-missing' : ''}"><span class="saver-name" id="saver-${id}" data-tip="${escape(about)}">${pack.title}</span><span class="sr-only" id="saver-${id}-about">${escape(about)}</span>${install}<button type="button" role="switch" class="saver-switch" data-pack="${id}" aria-labelledby="saver-${id}" aria-describedby="saver-${id}-about" aria-checked="${enabled}" ${missing && info?.installable ? `data-install="${pack.needs}"` : ''} ${(missing && !info?.installable) || off || blocked ? 'aria-disabled="true"' : ''} ${missing && info?.installable && installing === id ? 'aria-busy="true" aria-disabled="true"' : ''}></button></li>${levels ? `<li class="saver-levels-row">${levels}</li>` : '<li class="saver-levels-row" hidden></li>'}`;
+      const byHook = blocked && id === 'rtk' && hookRunsRtk(context) ? '<span class="saver-installing">On by your hook</span>' : '';
+      return `<li class="saver-row ${missing || off || blocked ? 'saver-missing' : ''}"><span class="saver-name" id="saver-${id}" data-tip="${escape(about)}">${pack.title}</span><span class="sr-only" id="saver-${id}-about">${escape(about)}</span>${install}${byHook}<button type="button" role="switch" class="saver-switch" data-pack="${id}" aria-labelledby="saver-${id}" aria-describedby="saver-${id}-about" aria-checked="${enabled}" ${missing && info?.installable ? `data-install="${pack.needs}"` : ''} ${(missing && !info?.installable) || off || blocked ? 'aria-disabled="true"' : ''} ${missing && info?.installable && installing === id ? 'aria-busy="true" aria-disabled="true"' : ''}></button></li>${levels ? `<li class="saver-levels-row">${levels}</li>` : '<li class="saver-levels-row" hidden></li>'}`;
     };
     // morph drops what trackSegment wrote on the group: put it back first, so the thumb slides from where it was.
     const track = panel.querySelector<HTMLElement>('.saver-levels');
     const thumbAt = track?.getAttribute('style') ?? null, thumbReady = track?.hasAttribute('data-segment-ready');
-    morph(panel, `<header class="saver-head"><strong id="saver-title" data-tip="Applies to this thread. Guidance rides along folded with your next message, then every few messages. Savings are estimates from each project's benchmarks.">Token saver</strong><span class="saver-total" aria-label="${saving ? `About ${saving}% fewer tokens` : 'Off'}">${saving ? `−${saving}%` : 'Off'}</span></header>
-      ${saver.changedAt !== undefined && measured && saver.sentKey === sentKey ? `<div class="saver-measured">${escape(measuredText(saver.changedAt, measured))}</div>` : ''}
+    morph(panel, `<header class="saver-head"><strong id="saver-title" data-tip="Applies to this thread. Guidance rides along folded with your next message, then every few messages.">Token saver</strong><span class="saver-total" aria-label="${escape(totalLabel)}"${compared || saving ? ` data-tip="${escape(compared ? MEASURED_TIP : ESTIMATE_TIP)}"` : ''}>${total}</span></header>
+      ${window?.changedAt !== undefined && measured ? `<div class="saver-measured">${escape(compared ? comparedText(compared) : measuredText(window.changedAt, measured))}</div>` : ''}
       <ul class="saver-list">${PACKS.map(pack => row(pack.id)).join('')}</ul>${hint}${settings}
       <footer class="saver-foot"><label class="saver-default"><input type="checkbox" ${sameAsDefault ? 'checked' : ''} ${saver.packs.length ? '' : 'disabled'}><span>Start new threads like this</span></label><button type="button" class="saver-off" ${saver.packs.length ? '' : 'disabled'}>Turn all off</button></footer>`, 6);
     // morph sets attributes; a checkbox the user has clicked only follows its property.
@@ -226,6 +247,6 @@ export function createTokenSaver(host: TokenSaverHost) {
   return {
     button, open, close, loadTools,
     /** The folded guidance block for an outgoing message, if one is due. */
-    contextFor: (sessionId: string) => contextFor(sessionId, available(sessionId)),
+    contextFor: guidanceFor,
   };
 }

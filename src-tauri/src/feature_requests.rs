@@ -195,6 +195,34 @@ pub async fn feature_requests_set_enabled(app: tauri::AppHandle, enabled: bool) 
     crate::blocking(move || switch(&data_dir(&app)?, enabled, |payload| { let _ = emit_app.emit(EVENT, payload); })).await
 }
 
+/// The project whose folder holds PandaCode's own source: where "Do it myself" builds a request.
+#[tauri::command]
+pub async fn feature_request_project(app: tauri::AppHandle) -> Result<Option<String>> {
+    crate::blocking(move || {
+        let projects = app.state::<AppState>().store.lock().map_err(|e| e.to_string())?.projects()?;
+        Ok(source_project(projects.iter().map(|project| (project.id.as_str(), Path::new(&project.path)))))
+    }).await
+}
+
+/// PandaCode's checkout among `projects`. A checkout that has these cards wins over one that
+/// does not (an older or unrelated copy), since this build came from a tree with them.
+fn source_project<'a>(projects: impl Iterator<Item = (&'a str, &'a Path)>) -> Option<String> {
+    let mut other = None;
+    for (id, path) in projects.filter(|(_, path)| is_source(path)) {
+        if path.join("src-tauri/src/feature_requests.rs").is_file() { return Some(id.to_owned()); }
+        other.get_or_insert(id);
+    }
+    other.map(str::to_owned)
+}
+
+fn is_source(path: &Path) -> bool {
+    let read = |name: &str| -> Option<Value> {
+        let file = fs::File::open(path.join(name)).ok()?;
+        serde_json::from_reader(file.take(MAX_FILE)).ok()
+    };
+    read("src-tauri/tauri.conf.json").is_some_and(|conf| conf["identifier"] == "ai.pandacode.desktop")
+}
+
 /// Saves the switch, then tells every thread to read it again (no session id).
 fn switch(dir: &Path, enabled: bool, emit: impl FnOnce(Value)) -> Result<()> {
     set_enabled(dir, enabled)?;
@@ -265,6 +293,26 @@ mod tests {
         Temp(dir)
     }
     const SID: &str = "task-1";
+
+    #[test]
+    fn a_request_is_built_in_the_checkout_that_has_the_cards() {
+        let t = temp();
+        let folder = |name: &str, identifier: Option<&str>, cards: bool| {
+            let dir = t.0.join(name);
+            fs::create_dir_all(dir.join("src-tauri/src")).unwrap();
+            if let Some(identifier) = identifier { fs::write(dir.join("src-tauri/tauri.conf.json"), json!({"identifier": identifier}).to_string()).unwrap(); }
+            if cards { fs::write(dir.join("src-tauri/src/feature_requests.rs"), "").unwrap(); }
+            dir
+        };
+        let shop = folder("shop", None, false);
+        let tauri_app = folder("other-app", Some("com.example.app"), true);
+        let old = folder("old-copy", Some("ai.pandacode.desktop"), false);
+        let ours = folder("ours", Some("ai.pandacode.desktop"), true);
+        let find = |list: &[(&str, &PathBuf)]| source_project(list.iter().map(|(id, path)| (*id, path.as_path())));
+        assert_eq!(find(&[("shop", &shop), ("app", &tauri_app), ("old", &old), ("ours", &ours)]).as_deref(), Some("ours"));
+        assert_eq!(find(&[("shop", &shop), ("old", &old)]).as_deref(), Some("old"));
+        assert_eq!(find(&[("shop", &shop), ("app", &tauri_app), ("gone", &t.0.join("gone"))]), None);
+    }
 
     #[test]
     fn adds_lists_per_task_and_persists() {

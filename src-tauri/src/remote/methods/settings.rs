@@ -398,6 +398,7 @@ mod tests {
         let tool = |id: &'static str, name: &'static str, installed: bool, version: &str| crate::token_saver::ToolInfo {
             id, name, installed, version: version.into(), install: format!("brew install {id}"), installable: true,
             path: if installed { format!("/Users/someone/.secret-dir/bin/{id}") } else { String::new() },
+            hooked: Vec::new(),
         };
         let reply = token_saver_reply(&[tool("rtk", "RTK", true, "0.37.1"), tool("other", "Other", false, "")]);
         assert_eq!(reply["rtk"], true);

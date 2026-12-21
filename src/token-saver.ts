@@ -13,6 +13,7 @@
  * Caveman's own rules. Savings figures are the projects' published benchmarks or estimates. */
 
 import { toolInfo, type ToolId, type Tools } from './saver-tools.ts';
+import type { TaskTokenUsage } from './types.ts';
 
 export type PackId = 'caveman' | 'lean-code' | 'quiet-tools' | 'rtk' | 'gortex' | 'pxpipe';
 export type Level = 'lite' | 'full' | 'ultra';
@@ -49,7 +50,9 @@ export type Pack = {
   setting?: { label: string; default: boolean };
 };
 
-export type ThreadSaver = { packs: PackId[]; level: Level; sentKey?: string; turns?: number; /** When the current configuration was last sent, for measured usage. */ changedAt?: number };
+export type ThreadSaver = { packs: PackId[]; level: Level; sentKey?: string; turns?: number; /** When the current configuration was last sent, for measured usage. */ changedAt?: number; /** The thread's totals when the current configuration went out. */ base?: Totals; /** What the configuration before it used. */ before?: Totals };
+/** Token totals from the harness's own logs, with the model replies they come from. */
+export type Totals = Pick<TaskTokenUsage, 'replies' | 'input' | 'cacheRead' | 'cacheWrite' | 'output'>;
 type Store = { defaults: ThreadSaver | null; threads: Record<string, ThreadSaver>; prefs: Record<string, boolean> };
 
 const CAVEMAN: Record<Level, string> = {
@@ -81,6 +84,9 @@ export const PACKS: Pack[] = [
   { id: 'quiet-tools', title: 'Quiet tools', summary: 'Targeted searches, line ranges, quiet flags, no re-reading files.', saves: '~20–50% of tool input (est.)', source: 'context hygiene', share: 0.15, guidance: 'Keep tool output small. Search with targeted patterns (rg -n pattern path, rg -l) instead of listing or dumping trees. Read only the line ranges you need; do not re-read a file you already read unless it changed. Use quiet flags (git --no-pager, -q, --silent) and cap long output with head or tail. Run the tests closest to the change before the full suite.' },
   {
     id: 'rtk', title: 'RTK compression', summary: 'Runs commands through rtk, which compresses their output before the agent reads it.', saves: '60–90% of command output', source: 'rtk-ai/rtk', needs: 'rtk', share: 0.2,
+    // With the hook in place the output is compressed already: the note would cost tokens and save none.
+    eligible: context => !hookRunsRtk(context),
+    blockedReason: 'Your own hook already runs this agent’s commands through rtk, so PandaCode adds nothing.',
     guidance: 'rtk is installed and compresses command output. Prefix shell commands with rtk: rtk git status, rtk git diff, rtk git log, rtk ls, rtk read <file>, rtk grep <pattern>, rtk find, and test runners such as rtk npm test or rtk cargo test. If rtk rejects a command, run it plainly.',
   },
   {
@@ -102,6 +108,9 @@ export const PACKS: Pack[] = [
     ].join('\n') : 'pxpipe is installed. Only workers with supported models (Fable, Gemini 4 or Gemini 3.6–3.8 Flash) should use it. For bulky reads assigned to them, tell those workers to run `pxpipe export <path>`, read factsheet.txt and then read the page-*.png images. Read source text directly for your own work and for other workers.',
   },
 ];
+
+/** Whether the thread's harness has its own hook that sends commands through rtk. */
+export const hookRunsRtk = (context: PackContext): boolean => Boolean(context.model && toolInfo(context.tools, 'rtk')?.hooked?.includes(context.model.provider));
 
 const supportsPxpipe = (model: PackContext['model']): boolean => Boolean(model && readsImagePages(model.provider, model.model));
 
@@ -185,15 +194,20 @@ export function guidance(packs: PackId[], context: PackContext): string {
   return `${HEADER}, applies to this whole thread until changed; reader pays per token):\n${lines.join('\n\n')}`;
 }
 
+/** Names the packs and level a message carries; '' when none apply. */
+export function configurationKey(saver: ThreadSaver, context: PackContext): string {
+  const active = availablePacks(saver.packs, context);
+  const delegatedPxpipe = active.includes('pxpipe') && !supportsPxpipe(context.model);
+  return active.length ? `${active.join(',')}:${saver.level}${delegatedPxpipe ? ':workers' : ''}` : '';
+}
+
 /**
  * The block to append to an outgoing message, or '' when nothing needs saying: guidance
  * goes out when it changes, on a thread's first message, and every REMIND_EVERY messages.
  */
 export function contextFor(sessionId: string, context: PackContext): string {
   const saver = threadSaver(sessionId);
-  const active = availablePacks(saver.packs, context);
-  const delegatedPxpipe = active.includes('pxpipe') && !supportsPxpipe(context.model);
-  const key = active.length ? `${active.join(',')}:${saver.level}${delegatedPxpipe ? ':workers' : ''}` : '';
+  const key = configurationKey(saver, context);
   const turns = (saver.turns ?? 0) + 1;
   const changed = key !== (saver.sentKey ?? '');
   const due = Boolean(key) && (changed || turns >= REMIND_EVERY);
@@ -203,7 +217,35 @@ export function contextFor(sessionId: string, context: PackContext): string {
   return `\n\n${guidance(saver.packs, { ...context, level: saver.level })}`;
 }
 
-/** Rough combined share of tokens saved, for the meter: savings compound, they don't add. */
+const TOTALS = ['replies', 'input', 'cacheRead', 'cacheWrite', 'output'] as const;
+/** What was used between two readings; null when a log is gone and the totals went down. */
+export function usedSince(now: Totals, base: Totals | undefined): Totals | null {
+  const used = Object.fromEntries(TOTALS.map(key => [key, now[key] - (base?.[key] ?? 0)])) as Totals;
+  return TOTALS.every(key => used[key] >= 0) ? used : null;
+}
+
+/** Keeps the reading taken as a configuration went out: what came before it belongs to the previous one. */
+export function noteUsage(sessionId: string, changedAt: number, totals: Totals | null): void {
+  const saver = threadSaver(sessionId);
+  if (saver.changedAt !== changedAt) return;
+  const base = totals ? Object.fromEntries(TOTALS.map(key => [key, totals[key]])) as Totals : { replies: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+  const store = read();
+  write({ ...store, threads: { ...store.threads, [sessionId]: { ...saver, base, before: usedSince(base, saver.base) ?? undefined } } });
+}
+
+/** Fewer replies than this on either side say nothing about a configuration. */
+export const COMPARE_MIN_REPLIES = 10;
+export type PerReply = { replies: number; output: number; fresh: number };
+/** Average tokens per model reply: written, and read for the first time (cache reads left out). */
+const perReply = (used: Totals): PerReply => ({ replies: used.replies, output: used.output / used.replies, fresh: (used.input + used.cacheWrite) / used.replies });
+/** Usage per reply before and after the packs changed, or null while either side is too short to compare. */
+export function comparison(before: Totals | null | undefined, now: Totals | null | undefined): { before: PerReply; now: PerReply; outputChange: number } | null {
+  if (!before || !now || before.replies < COMPARE_MIN_REPLIES || now.replies < COMPARE_MIN_REPLIES || !before.output) return null;
+  const was = perReply(before), is = perReply(now);
+  return { before: was, now: is, outputChange: Math.round((is.output / was.output - 1) * 100) };
+}
+
+/** Rough combined share of tokens saved, from published figures, never measured here: savings compound, they don't add. */
 export function estimate(packs: PackId[], context: PackContext): number {
   const kept = availablePacks(packs, context).reduce((left, id) => {
     const pack = PACKS.find(item => item.id === id)!;

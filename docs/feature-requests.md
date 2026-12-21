@@ -19,9 +19,13 @@ that link.
   Ctrl+Enter that repeat while it works are ignored, so one draft opens. If the browser
   does not open, a toast offers Copy text and the card stays.
 - Choosing a card from the queue moves focus to that card's title.
-- **Do it myself** creates a pending task with `create_board_task` in the open task's project,
-  with that task's agent and model, and hides the card. Without a project (a chat) the button is
-  `aria-disabled` with a reason.
+- **Do it myself** creates a task with `create_board_task` in the project that holds PandaCode's own
+  source, whichever project the thread is in, with that thread's agent and model, hides the card,
+  opens the new task and starts it (`startBoardTask`), so the description is its first message.
+  The project comes from `feature_request_project`: the folder whose `src-tauri/tauri.conf.json`
+  has PandaCode's identifier, preferring one that contains `feature_requests.rs`. Without such a
+  project the button is `aria-disabled` with a reason. A task that was created but did not start
+  stays on the board, and the toast says why and offers Open.
 - **Edit** turns the title and text into fields (120 and 4,000 characters). Send request and Do
   it myself act on the edited text, saving it first (`feature_request_update`). Esc discards the
   edit. An empty field names itself (`Add a title`) instead of disabling a button.
@@ -39,7 +43,7 @@ that link.
 ## Pieces
 
 - Native (`src-tauri/src/feature_requests.rs`): storage in `feature-requests.json`, the tool,
-  the commands `feature_requests_list`, `feature_request_update`, `feature_request_dismiss`,
+  the commands `feature_requests_list`, `feature_request_project`, `feature_request_update`, `feature_request_dismiss`,
   `feature_requests_enabled`, `feature_requests_set_enabled`, and the event
   `feature-requests-changed` (`{ sessionId }`; `{}` after the switch changes, so every thread
   reads it again). Deleting a task deletes its requests.

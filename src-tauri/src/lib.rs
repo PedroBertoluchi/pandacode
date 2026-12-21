@@ -15026,6 +15026,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         progress::progress_thumb,
         progress::progress_clear,
         feature_requests::feature_requests_list,
+        feature_requests::feature_request_project,
         feature_requests::feature_request_update,
         feature_requests::feature_request_dismiss,
         feature_requests::feature_requests_enabled,

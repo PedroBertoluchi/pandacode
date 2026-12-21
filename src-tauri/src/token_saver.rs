@@ -1,6 +1,7 @@
 //! Token saver: detects optional local tools the per-thread saver can lean on.
 //! The saver itself is prompt guidance assembled by the window; nothing here runs an agent.
 use serde::Serialize;
+use serde_json::Value;
 use std::{path::{Path, PathBuf}, process::Command, sync::atomic::{AtomicBool, Ordering}, time::Duration};
 
 use crate::workspace::{checked, run_process};
@@ -66,6 +67,8 @@ pub struct ToolInfo {
     pub installable: bool,
     /// The detected executable, for guidance that names it. Never sent over Connect.
     pub path: String,
+    /// Harnesses whose own hook already runs shell commands through this tool.
+    pub hooked: Vec<&'static str>,
 }
 
 #[derive(Debug, Serialize, Default)]
@@ -116,9 +119,42 @@ fn detect() -> Tools {
             install: spec.install.command(),
             installable: spec.install.installable(),
             path: found.map(|(path, _)| path.to_string_lossy().into_owned()).unwrap_or_default(),
+            hooked: if spec.id == "rtk" && claude_rewrites_with_rtk() { CLAUDE_CODE.to_vec() } else { Vec::new() },
         }
     }).collect();
     Tools { tools }
+}
+
+/// The harnesses that run Claude Code, and so its user hooks.
+const CLAUDE_CODE: &[&str] = &["claude", "glm", "mimo", "alibaba"];
+
+/// Whether the user's Claude Code settings already rewrite shell commands through rtk.
+fn claude_rewrites_with_rtk() -> bool {
+    let env = crate::account_config::environment("claude", &[]);
+    crate::account_config::config_dir("claude", &env)
+        .and_then(|dir| std::fs::read(dir.join("settings.json")).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .is_some_and(|settings| has_rtk_hook(&settings))
+}
+
+/// A `PreToolUse` hook on Bash that runs `rtk hook …`, or the `rtk-rewrite` script older rtk versions install.
+fn has_rtk_hook(settings: &Value) -> bool {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    settings["disableAllHooks"] != true && list(&settings["hooks"]["PreToolUse"]).iter()
+        .filter(|group| match group["matcher"].as_str().unwrap_or_default() {
+            "" | "*" => true,
+            matcher => regex::Regex::new(&format!("^(?:{matcher})$")).is_ok_and(|matcher| matcher.is_match("Bash")),
+        })
+        .flat_map(|group| list(&group["hooks"]))
+        .any(|hook| {
+            let args = list(&hook["args"]);
+            let names: Vec<&str> = hook["command"].as_str().unwrap_or_default().split_whitespace()
+                .chain(args.iter().filter_map(Value::as_str))
+                .map(|word| word.trim_matches(['"', '\'']).rsplit(['/', '\\']).next().unwrap_or_default())
+                .collect();
+            names.iter().any(|name| name.starts_with("rtk-rewrite"))
+                || names.iter().any(|name| matches!(*name, "rtk" | "rtk.exe")) && names.contains(&"hook")
+        })
 }
 
 fn installed(tools: &Tools, id: &str) -> bool {
@@ -218,6 +254,22 @@ mod tests {
         for spec in TOOLS.iter().filter(|spec| spec.install.installable()) {
             assert!(matches!(spec.install, Install::Brew(_) | Install::Npm(_)), "{}", spec.id);
         }
+    }
+
+    #[test]
+    fn an_rtk_hook_on_bash_is_recognised() {
+        let with = |matcher: &str, hook: Value| serde_json::json!({"hooks": {"PreToolUse": [{"matcher": "Edit", "hooks": []}, {"matcher": matcher, "hooks": [hook]}]}});
+        let command = |text: &str| serde_json::json!({"type": "command", "command": text});
+        let split = serde_json::json!({"type": "command", "command": "C:/Users/me/.local/bin/rtk.exe", "args": ["hook", "claude"]});
+        for (matcher, hook) in [("Bash", split.clone()), ("Bash", command("rtk hook claude")), ("Edit|Bash", command("rtk hook claude")), ("", command("\"C:\\Tools\\rtk.exe\" hook claude")), ("*", command("~/.claude/hooks/rtk-rewrite.sh"))] {
+            assert!(has_rtk_hook(&with(matcher, hook.clone())), "{matcher} {hook}");
+        }
+        for (matcher, hook) in [("Edit", split.clone()), ("Bash", command("node guard.mjs")), ("Bash", command("rtk gain")), ("Bash", command("node hook rtk-notes.md"))] {
+            assert!(!has_rtk_hook(&with(matcher, hook.clone())), "{matcher} {hook}");
+        }
+        let mut off = with("Bash", split);
+        off["disableAllHooks"] = true.into();
+        assert!(!has_rtk_hook(&off) && !has_rtk_hook(&Value::Null));
     }
 
     #[test]

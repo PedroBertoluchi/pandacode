@@ -1811,15 +1811,15 @@ pub async fn architect_lead_teams(state: State<'_, AppState>) -> Result<LeadTeam
     for id in &ids {
         if let Some(team) = load(&store, id)? { teams.push(team); }
     }
-    let contexts = worker_contexts(&store, &ids)?.into_iter().map(|(session_id, used_tokens, context_window)| WorkerContext { session_id, used_tokens, context_window }).collect();
+    let contexts = worker_contexts(&store, &ids)?.into_iter().map(|(session_id, used_tokens, context_window)| WorkerWindow { session_id, used_tokens, context_window }).collect();
     Ok(LeadTeams { teams, contexts })
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WorkerContext { session_id: String, used_tokens: i64, context_window: Option<i64> }
+pub struct WorkerWindow { session_id: String, used_tokens: i64, context_window: Option<i64> }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LeadTeams { teams: Vec<TeamSnapshot>, contexts: Vec<WorkerContext> }
+pub struct LeadTeams { teams: Vec<TeamSnapshot>, contexts: Vec<WorkerWindow> }
 #[tauri::command]
 pub async fn architect_get(
     app: tauri::AppHandle,

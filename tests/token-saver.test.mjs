@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 const memory = new Map();
 globalThis.localStorage = { getItem: key => memory.get(key) ?? null, setItem: (key, value) => memory.set(key, String(value)), removeItem: key => memory.delete(key) };
-const { PACKS, REMIND_EVERY, contextFor, defaults, estimate, guidance, packAvailable, packEnabled, readsImagePages, savedPrefs, setDefaults, setPackEnabled, suggestion, threadSaver, updateThread } = await import('../src/token-saver.ts');
+const { COMPARE_MIN_REPLIES, PACKS, REMIND_EVERY, comparison, contextFor, defaults, estimate, guidance, hookRunsRtk, noteUsage, packAvailable, packEnabled, readsImagePages, savedPrefs, setDefaults, setPackEnabled, suggestion, threadSaver, updateThread, usedSince } = await import('../src/token-saver.ts');
 const { TOOL_IDS } = await import('../src/saver-tools.ts');
 
 /** Every known tool, with the named ones present and versioned. */
@@ -182,4 +182,53 @@ test('pxpipe changes prompt guidance when only workers can read its pages', () =
   assert.match(direct, /Before reading a large file.*run/);
   assert.match(contextFor('mixed-pxpipe', mixed), /only workers with supported models/i);
   assert.match(contextFor('mixed-pxpipe', { ...mixed, workerModels: [unsupported] }), /: off\./);
+});
+
+const totals = (replies, output, input = 0, cacheWrite = 0, cacheRead = 0) => ({ replies, input, cacheRead, cacheWrite, output });
+
+test('a hook that already runs commands through rtk keeps its guidance and its estimate out', () => {
+  memory.clear();
+  const claude = { model: { provider: 'claude', model: 'opus' } };
+  const hooked = context(['rtk'], claude);
+  hooked.tools.tools.find(tool => tool.id === 'rtk').hooked = ['claude'];
+  assert.equal(hookRunsRtk(hooked), true);
+  updateThread('hooked', { packs: ['rtk', 'quiet-tools'] });
+  const block = contextFor('hooked', hooked);
+  assert.match(block, /rg -n pattern path/);
+  assert.doesNotMatch(block, /Prefix shell commands with rtk/);
+  assert.equal(estimate(['rtk'], hooked), 0, 'nothing is saved twice');
+  assert.equal(packAvailable('rtk', { ...hooked, model: { provider: 'codex', model: 'gpt' } }), true, 'the hook belongs to one harness');
+  assert.equal(packAvailable('rtk', context(['rtk'], claude)), true, 'installed without a hook still needs the guidance');
+});
+
+test('usage is split where the packs changed, and compared per reply', () => {
+  memory.clear();
+  updateThread('m', { packs: ['quiet-tools'] });
+  contextFor('m', noRtk);
+  noteUsage('m', threadSaver('m').changedAt, null);
+  assert.equal(threadSaver('m').before.replies, 0, 'a new thread has nothing before');
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 60000;
+    updateThread('m', { packs: ['quiet-tools', 'caveman'] });
+    contextFor('m', noRtk);
+  } finally { Date.now = realNow; }
+  const at = threadSaver('m').changedAt;
+  noteUsage('m', at - 1, totals(5, 5));
+  assert.equal(threadSaver('m').base.replies, 0, 'a reading for an older change is dropped');
+  noteUsage('m', at, totals(100, 21200, 25800, 100000, 9e6));
+  const saver = threadSaver('m');
+  const now = usedSince(totals(150, 31000, 33200, 150000, 12e6), saver.base);
+  assert.deepEqual(now, totals(50, 9800, 7400, 50000, 3e6));
+  assert.deepEqual(comparison(saver.before, now), { before: { replies: 100, output: 212, fresh: 1258 }, now: { replies: 50, output: 196, fresh: 1148 }, outputChange: -8 });
+});
+
+test('no comparison without enough replies on both sides or once a log is gone', () => {
+  const enough = totals(COMPARE_MIN_REPLIES, 1000), few = totals(COMPARE_MIN_REPLIES - 1, 1000);
+  assert.equal(comparison(enough, few), null);
+  assert.equal(comparison(few, enough), null);
+  assert.equal(comparison(undefined, enough), null);
+  assert.equal(comparison(enough, null), null);
+  assert.equal(comparison(enough, totals(COMPARE_MIN_REPLIES, 1200)).outputChange, 20, 'a rise is reported as a rise');
+  assert.equal(usedSince(totals(5, 10), totals(9, 100)), null);
 });

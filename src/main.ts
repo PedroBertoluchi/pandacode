@@ -5485,19 +5485,19 @@ function renderApprovalBar(): void {
   if (!count) approvalGroupsOpen.delete(sessionId);
   if (appeared) settleUnfolded(host);
 }
-/** The project a feature request becomes a task in: the open task's own, else the open project. A chat has none. */
-function featureRequestProject(): Project | undefined {
-  const task = session(), own = task ? state.projects.find(p => p.id === task.projectId) : undefined;
-  if (task) return own && userProjects().includes(own) ? own : undefined;
-  return userProjects().find(p => p.id === state.projectId) ?? userProjects()[0];
-}
+/** The project holding PandaCode's own source: a feature request is about the app, whichever project its thread is in. */
+let pandacodeProjectId: string | null = null;
+const featureRequestProject = (): Project | undefined => userProjects().find(p => p.id === pandacodeProjectId);
 async function createFeatureRequestTask(title: string, description: string): Promise<{ id: string; project: string }> {
   const owner = featureRequestProject();
-  if (!owner) throw new Error('Open a project to create a task.');
-  const task = session(), same = task && task.projectId === owner.id ? task : undefined;
+  if (!owner) throw new Error('Add the PandaCode source folder as a project');
+  const task = session(), same = task && localTask(task) ? task : undefined;
+  // Read before the await: the real list may land while the task is being created.
+  const provisional = !same && !providersKnown;
   const provider = same?.provider ?? pickHarness(await providersForChoice())?.id;
   if (!provider) throw new Error('Open Settings to check your installed agents.');
   const saved = await call<Session>('create_board_task', { projectId: owner.id, provider, model: same?.model || rememberedModel(provider), mode: same?.mode ?? 'full', title, description });
+  noteProvisional(saved, provisional);
   if (!state.sessions.some(s => s.id === saved.id)) state.sessions.unshift(saved);
   renderNavigation(); renderBoardView();
   return { id: saved.id, project: owner.name };
@@ -5508,6 +5508,8 @@ const loadFeatureRequests = lazyModule(() => import('./feature-requests').then((
   featureRequests = mountFeatureRequests({
     call, listen: callback => subscribe('feature-requests-changed', callback),
     sessionId: () => state.sessionId, canCreateTask: () => Boolean(featureRequestProject()), createTask: createFeatureRequestTask,
+    findProject: async () => { pandacodeProjectId = await call<string | null>('feature_request_project').catch(error => { report(error); return pandacodeProjectId; }); },
+    startTask: async id => { await startBoardTask(id); return taskOf(id)?.lastPromptAt != null; },
     openTask: id => run(selectSession(id, true)), openUrl: url => openExternalUrl(url), openSettings: () => run(showSettings('agents')),
     notify: (text, actions) => notify(text, actions), copy: text => navigator.clipboard.writeText(text),
     focusComposer: () => document.querySelector<HTMLTextAreaElement>('#prompt')?.focus({ preventScroll: true }),
@@ -12235,7 +12237,7 @@ async function action(name: string, element: HTMLElement): Promise<void> {
   if (name.startsWith('limit-')) { await limitAction(name, element); return; }
   switch (name) {
     case 'support': await openSupport(); break;
-    case 'feedback': (await loadFeatureRequests()).feedback(); break;
+    case 'feedback': await (await loadFeatureRequests()).feedback(); break;
     case 'new-task': if (state.view === 'board') showBoardTaskForm(); else await createTask(); break;
     case 'new-chat': if (state.view !== 'conversation') setWorkspaceView('conversation'); await newChat(); break;
     case 'board-view': setWorkspaceView('board'); break;

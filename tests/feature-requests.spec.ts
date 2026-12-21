@@ -11,15 +11,15 @@ test.beforeEach(() => { test.slow(); });
 const TITLE = 'Pin a thread to the top of the sidebar';
 
 /** Opens the preview with a seeded card; every IPC call and every window.open is recorded. */
-async function open(page: Page, query = '?featurerequest', options: { openFails?: boolean } = {}): Promise<void> {
-  await page.addInitScript(({ openFails }) => {
+async function open(page: Page, query = '?featurerequest', options: { openFails?: boolean; noSource?: boolean } = {}): Promise<void> {
+  await page.addInitScript(({ openFails, noSource }) => {
     const w = window as any;
     w.__calls = []; w.__opened = [];
     w.__clipboard = '';
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { w.__clipboard = text; } }, configurable: true });
     w.open = (...args: unknown[]) => { w.__opened.push(args[0]); return null; };
-    w.__openFails = openFails;
-  }, { openFails: Boolean(options.openFails) });
+    w.__openFails = openFails; w.__noSource = noSource;
+  }, { openFails: Boolean(options.openFails), noSource: Boolean(options.noSource) });
   await page.route('**/src/preview.ts*', async route => {
     const response = await route.fetch();
     const source = await response.text();
@@ -29,6 +29,8 @@ async function open(page: Page, query = '?featurerequest', options: { openFails?
       (window).__calls.push({ command, args: JSON.parse(JSON.stringify(args ?? {})) });
       if (command === 'open_external_url' && (window).__openFails) throw new Error('No browser');
       if (command === 'create_board_task' && (window).__createFails) throw new Error('Project not found.');
+      if (command === 'start_task' && (window).__startFails) throw new Error('Agent not found.');
+      if (command === 'feature_request_project' && (window).__noSource) return null;
       switch (command) {
     `) });
   });
@@ -125,18 +127,42 @@ test('feature request Send request keeps the card and offers the text when the b
   await expect.poll(() => page.evaluate(() => (window as any).__clipboard)).toContain(TITLE);
 });
 
-test('feature request Do it myself creates a task with the same agent and hides the card', async ({ page }) => {
+test('feature request Do it myself starts the task in the PandaCode project, not the open one, and shows it', async ({ page }) => {
   await open(page);
   await card(page).getByRole('button', { name: 'Do it myself', exact: true }).click();
-  await expect(toast(page)).toContainText('Task created in orbit');
+  await expect(toast(page)).toContainText('Task started in pandacode');
   await expect(card(page)).toHaveCount(0);
   const [created] = await calls(page, 'create_board_task') as Record<string, string>[];
-  expect(created).toMatchObject({ projectId: 'project-1', provider: 'claude', title: TITLE });
+  expect(created).toMatchObject({ projectId: 'project-2', provider: 'claude', title: TITLE });
   expect(created.description).toContain('While working on several tasks');
+  const started = await calls(page, 'start_task') as { sessionId: string }[];
+  expect(started).toHaveLength(1);
+  expect(started[0].sessionId).not.toBe('session-1');
+  // The new thread is the one on screen, with the description as its first message.
+  await expect(page.locator('.user-message .message-content')).toHaveText([created.description]);
+  if (process.env.FR_PNG_DIR) await page.screenshot({ path: `${process.env.FR_PNG_DIR}/started.png` });
   expect(await calls(page, 'feature_request_dismiss')).toEqual([{ id: 'feature-request-1' }]);
   expect(await opened(page)).toEqual([]);
   await expect(page.locator('.task-item .task-title', { hasText: TITLE })).toHaveCount(1);
-  await expect(prompt(page)).toBeFocused();
+});
+
+test('feature request Do it myself says so when the task was created but did not start', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => { (window as any).__startFails = true; });
+  await card(page).getByRole('button', { name: 'Do it myself', exact: true }).click();
+  await expect(toast(page)).toContainText('Task created in pandacode, but it did not start: Agent not found.');
+  await expect(toast(page).getByRole('button', { name: 'Open' })).toBeVisible();
+  await expect(card(page)).toHaveCount(0);
+  expect(await calls(page, 'create_board_task')).toHaveLength(1);
+});
+
+test('feature request Do it myself is off, with the reason, when no project holds PandaCode\'s source', async ({ page }) => {
+  await open(page, '?featurerequest', { noSource: true });
+  const button = card(page).getByRole('button', { name: 'Do it myself', exact: true });
+  await expect(button).toHaveAttribute('aria-disabled', 'true');
+  await expect(button).toHaveAccessibleDescription('Add the PandaCode source folder as a project to do this yourself.');
+  await button.click({ force: true });
+  expect(await calls(page, 'create_board_task')).toEqual([]);
 });
 
 test('feature request Do it myself shows the reason and keeps the card when it fails', async ({ page }) => {
@@ -295,9 +321,10 @@ test('feature request Feedback opens an empty dialog and sends or cancels it', a
   await details.fill('Do it myself from the dialog.');
   await dialog.getByRole('button', { name: 'Do it myself', exact: true }).click();
   await expect(dialog).toBeHidden();
-  await expect(toast(page)).toContainText('Task created in orbit');
+  await expect(toast(page)).toContainText('Task started in pandacode');
   const [created] = await calls(page, 'create_board_task') as Record<string, string>[];
-  expect(created).toMatchObject({ title: 'Make it a task', description: 'Do it myself from the dialog.' });
+  expect(created).toMatchObject({ projectId: 'project-2', title: 'Make it a task', description: 'Do it myself from the dialog.' });
+  expect(await calls(page, 'start_task')).toHaveLength(1);
   expect(await calls(page, 'feature_request_dismiss')).toEqual([]);
 });
 
