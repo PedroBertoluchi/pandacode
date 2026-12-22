@@ -385,13 +385,21 @@ fn merge_preference(current: Option<Value>, delta: &Value) -> Result<Value> {
 }
 
 // Reserve the task across a remote mutation without holding a mutex across await.
-struct TaskLease {
+pub(crate) struct TaskLease {
     agents: Agents,
     sid: String,
     run_id: String,
 }
 impl TaskLease {
     fn acquire(state: &AppState, sid: &str) -> Result<Self> {
+        Self::claim(state, sid, false)
+    }
+
+    pub(crate) fn acquire_console(state: &AppState, sid: &str) -> Result<Self> {
+        Self::claim(state, sid, true)
+    }
+
+    fn claim(state: &AppState, sid: &str, console: bool) -> Result<Self> {
         let mut agents = crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?;
         crate::agent_updates::ensure_not_installing()?;
         if state.shutdown.load(Ordering::SeqCst) != 0 {
@@ -407,6 +415,12 @@ impl TaskLease {
         {
             let store = state.store.lock().map_err(|e| e.to_string())?;
             crate::architect::check_manual(&store, sid)?;
+            if console {
+                let task = store.session(sid)?;
+                if task.worktree_path.is_none() {
+                    crate::remote::check_folder_start(&task.project_id, None)?;
+                }
+            }
         }
         let (tx, _rx) = unbounded_channel();
         let agent = RunningAgent::new(tx, Arc::new(AtomicBool::new(false)));
@@ -948,7 +962,7 @@ pub(super) async fn start_harness_terminal_as(
 /// The console's opening checks. A team worker's session is refused (by the task lease and
 /// explicitly here): its console would run the harness in the worker's full access.
 fn console_task(state: &AppState, session_id: &str) -> Result<(TaskLease, Session, PathBuf)> {
-    let lease = TaskLease::acquire(state, session_id)?;
+    let lease = TaskLease::acquire_console(state, session_id)?;
     let db = state.store.lock().map_err(|error| error.to_string())?;
     crate::architect::refuse_worker(&db, session_id)?;
     let task = db.session(session_id)?;

@@ -4737,6 +4737,7 @@ fn relink_project_in(
     if terminal::project_has_live_harness(&store, project_id)? {
         return Err("Close the harness consoles on this project before relinking it.".into());
     }
+    remote::check_folder_start(project_id, None)?;
     refuse_project_worktree_ops(&store, project_id)?;
     let updated = store.in_transaction_immediate(|| {
         let worktrees = store.project_worktrees(project_id)?;
@@ -7625,6 +7626,9 @@ fn prepare_task_run_locked(
     check_pandaos_install_run(store, &session)?;
     if admission.cloud_attach {
         return prepare_cloud_attach(store, agents, session, cwd, tx, stopped);
+    }
+    if session.worktree_path.is_none() && session.remote_device.is_none() && session.cloud.is_none() {
+        remote::check_folder_start(&session.project_id, Some(&session_id))?;
     }
     if admission.goal.is_some() && session.provider != "codex" {
         return Err(

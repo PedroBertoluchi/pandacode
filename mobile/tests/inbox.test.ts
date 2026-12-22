@@ -1,9 +1,17 @@
 /// <reference types="node" />
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { TaskSummary } from '../src/connect/types.ts';
 import { activeSnoozes, approvalSummary, isSettledTask, offersSettle, offersUnarchive, restoreTask, botOf, botRows, elapsedLabel, filterBots, filterRows, glanceOf, inboxItems, inboxSections, pendingApproval, reopenTask, settleTask, SETTLED_MS, stalledFor, STALL_MS, tomorrowMorning, type InboxInput } from '../src/store/inbox.ts';
 import { idleLive } from '../src/store/reduce.ts';
+
+test('Android inbox rows keep all actions available without a horizontal gesture', () => {
+  const source = readFileSync(new URL('../src/ui/InboxRow.tsx', import.meta.url), 'utf8');
+  assert.match(source, /const android = Platform\.OS === 'android'/);
+  assert.match(source, /android \? link : \(\s*<Swipeable/);
+  assert.match(source, /<Menu[^>]+label=\{\x60Actions for \$\{title\}\x60\} items=\{menu\}/);
+});
 
 const NOW = 1_800_000_000_000;
 const task = (sessionId: string, extra: Partial<TaskSummary> = {}): TaskSummary => ({

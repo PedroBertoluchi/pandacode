@@ -29,6 +29,7 @@ mod setup_commands;
 mod setup_login;
 mod socket;
 mod start;
+pub(crate) use start::check_folder_start;
 pub(crate) mod tunnel;
 #[cfg(all(test, unix))]
 mod relay_live_tests;

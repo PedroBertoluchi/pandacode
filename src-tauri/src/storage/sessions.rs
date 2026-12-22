@@ -248,15 +248,19 @@ impl Store {
         Ok(())
     }
     pub fn sessions(&self) -> Result<Vec<Session>> {
+        let mut sessions = self.session_cards()?;
+        self.attach_links(&mut sessions)?;
+        Ok(sessions)
+    }
+
+    pub(crate) fn session_cards(&self) -> Result<Vec<Session>> {
         // Lists only need a card preview. Full details remain in SQLite and are
         // fetched for the selected task or directly for an agent's Start prompt.
         let mut stmt = self.db.prepare_cached(SESSIONS_SQL).map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], display::session)
             .map_err(|e| e.to_string())?;
-        let mut sessions = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
-        self.attach_links(&mut sessions)?;
-        Ok(sessions)
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
     }
     /// Operational callers must never use a display fallback to route work or change saved state.
     pub fn session(&self, sid: &str) -> Result<Session> {

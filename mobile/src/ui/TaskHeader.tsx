@@ -242,6 +242,7 @@ function useTools(deviceId: string, sessionId: string): Tool[] {
     { label: 'Progress', ios: 'photo.on.rectangle', android: 'photo_library', gate: gate('progress.list'), onPress: () => router.push({ pathname: '/progress', params: withProject }) },
     { label: 'Files', ios: 'folder', android: 'folder', gate: gate('files.list'), project: true, onPress: () => router.push({ pathname: '/files', params: withProject }) },
     { label: 'Search', ios: 'magnifyingglass', android: 'search', gate: gate('files.search'), project: true, onPress: () => router.push({ pathname: '/search', params: withProject }) },
+    { label: 'Recipes', ios: 'list.bullet.rectangle', android: 'checklist', gate: gate('recipes.list'), project: true, onPress: () => router.push({ pathname: '/recipes', params: withProject }) },
     { label: 'By the way', ios: 'bubble.left.and.text.bubble.right', android: 'forum', gate: gate('btw.ask'), onPress: () => router.push({ pathname: '/btw', params: thread }) },
     { label: 'Queue', ios: 'list.number', android: 'queue', gate: gate('queue.list'), onPress: () => router.push({ pathname: '/queue', params: thread }) },
   ];

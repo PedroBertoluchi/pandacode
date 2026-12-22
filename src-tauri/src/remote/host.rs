@@ -3490,7 +3490,7 @@ fn tasks_list(state: &AppState, limit: usize) -> Result<Value> {
     let (sessions, project_rows, bots_by_project) = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let bots = crate::bots::list(&store)?.into_iter().map(|bot| (bot.project_id, (bot.id, bot.name))).collect::<HashMap<_, _>>();
-        (store.sessions()?, store.projects()?, bots)
+        (store.session_cards()?, store.projects()?, bots)
     };
     let bot_projects: HashSet<String> = bots_by_project.keys().cloned().collect();
 
@@ -3919,16 +3919,15 @@ fn page_attachments(db: &rusqlite::Connection, session_id: &str, rows: &[Value])
 /// Fits read rows to `budget`. Each message is cut and measured once; a packed page is packed at
 /// the socket's level and, when too big, refitted once by the ratio seen, else held to
 /// [`PAGE_BUDGET`] plain, which always fits a frame.
-pub(crate) fn fit_page(rows: PageRows, budget: usize) -> Value {
-    let messages: Vec<(Value, usize)> = rows
-        .rows
-        .iter()
-        .map(|message| {
-            let mut message = message.clone();
-            if message.to_string().len() > MAX_MESSAGE {
+pub(crate) fn fit_page(mut rows: PageRows, budget: usize) -> Value {
+    let messages: Vec<(Value, usize)> = std::mem::take(&mut rows.rows)
+        .into_iter()
+        .map(|mut message| {
+            let mut size = message.to_string().len();
+            if size > MAX_MESSAGE {
                 fit_message(&mut message);
+                size = message.to_string().len();
             }
-            let size = message.to_string().len();
             (message, size)
         })
         .collect();
@@ -3988,7 +3987,7 @@ fn fit_page_in(rows: &PageRows, messages: &[(Value, usize)], budget: usize) -> V
     // Ids only grow, so older (newer) rows exist exactly when the session's lowest (highest) id is past the page's.
     let has_older = matches!((first_id, page_first), (Some(low), Some(id)) if *low < id);
     let has_more = match *page {
-        MessagePaging::After { limit, .. } => kept.len() < rows.rows.len() || rows.rows.len() as i64 == limit,
+        MessagePaging::After { limit, .. } => kept.len() < messages.len() || messages.len() as i64 == limit,
         MessagePaging::Tail { .. } => false,
         MessagePaging::Before { .. } => matches!((last_id, page_last), (Some(high), Some(id)) if *high > id),
     };

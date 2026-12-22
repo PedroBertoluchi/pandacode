@@ -535,15 +535,40 @@ fn worktree_note(reason: &str) -> String {
 
 /// Projects whose main checkout a remote start has claimed and not yet launched in.
 static IN_PLACE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static FOLDER_STARTS: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
 
 /// A remote start's claim on a project's main checkout, from the busy check until its agent
 /// is registered (then [`busy_in_place`] sees the agent itself); dropping it releases it.
-pub(crate) struct Reservation(String);
+pub(crate) enum Reservation {
+    Git(String),
+    Folder(String),
+}
+
+impl Reservation {
+    fn permit(&self, session_id: &str) -> Result<()> {
+        if let Self::Folder(project_id) = self {
+            let mut pending = FOLDER_STARTS.lock().map_err(|e| e.to_string())?;
+            let (_, owner) = pending.iter_mut().find(|(id, _)| id.as_str() == project_id.as_str())
+                .ok_or("The project is no longer reserved for this start.")?;
+            *owner = Some(session_id.to_owned());
+        }
+        Ok(())
+    }
+}
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        if let Ok(mut held) = IN_PLACE.lock() {
-            held.retain(|id| *id != self.0);
+        match self {
+            Self::Git(project_id) => {
+                if let Ok(mut held) = IN_PLACE.lock() {
+                    held.retain(|id| id.as_str() != project_id.as_str());
+                }
+            }
+            Self::Folder(project_id) => {
+                if let Ok(mut pending) = FOLDER_STARTS.lock() {
+                    pending.retain(|(id, _)| id.as_str() != project_id.as_str());
+                }
+            }
         }
     }
 }
@@ -556,7 +581,32 @@ fn reserve_in_place(project_id: &str, busy: impl FnOnce() -> Result<bool>) -> Re
         return Ok(None);
     }
     held.push(project_id.to_owned());
-    Ok(Some(Reservation(project_id.to_owned())))
+    Ok(Some(Reservation::Git(project_id.to_owned())))
+}
+
+fn reserve_folder_start(state: &AppState, project: &Project) -> Result<Reservation> {
+    let (agents, _mode_gate) = crate::lock_agents_with_mode_gate(&state.agents)?;
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    if store.project(&project.id)?.path != project.path {
+        return Err("The project folder changed before the task started. Try again.".into());
+    }
+    if crate::terminal::project_has_live_harness(&store, &project.id)? {
+        return Err("Close this project's harness consoles before starting it from the phone.".into());
+    }
+    let mut pending = FOLDER_STARTS.lock().map_err(|e| e.to_string())?;
+    if pending.iter().any(|(id, _)| id == &project.id) || busy_in_place_locked(&agents, &store, &project.id)? {
+        return Err(folder_busy(project));
+    }
+    pending.push((project.id.clone(), None));
+    Ok(Reservation::Folder(project.id.clone()))
+}
+
+pub(crate) fn check_folder_start(project_id: &str, session_id: Option<&str>) -> Result<()> {
+    let pending = FOLDER_STARTS.lock().map_err(|e| e.to_string())?;
+    if pending.iter().any(|(id, owner)| id == project_id && (session_id.is_none() || owner.as_deref() != session_id)) {
+        return Err("A task is starting from the phone in this project. Try again once it starts.".into());
+    }
+    Ok(())
 }
 
 /// `busy_in_place`'s refusal when a running agent's saved checkout cannot be read: it may be
@@ -569,8 +619,12 @@ pub(super) const UNREADABLE_RUNNING_CHECKOUT: &str = "Another running task's sav
 fn busy_in_place(state: &AppState, project_id: &str) -> Result<bool> {
     let agents = crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?;
     let store = state.store.lock().map_err(|e| e.to_string())?;
+    busy_in_place_locked(&agents, &store, project_id)
+}
+
+fn busy_in_place_locked(agents: &std::collections::HashMap<String, crate::RunningAgent>, store: &crate::storage::Store, project_id: &str) -> Result<bool> {
     for id in agents.keys() {
-        let task = super::host::task_reads::checkout(&store, id).map_err(|error| {
+        let task = super::host::task_reads::checkout(store, id).map_err(|error| {
             eprintln!("PandaCode Connect: a running task's saved checkout could not be read: {error}");
             UNREADABLE_RUNNING_CHECKOUT.to_string()
         })?;
@@ -699,10 +753,16 @@ pub(crate) async fn run_cancellable(app: &tauri::AppHandle, from: &str, mut star
 /// An untrusted phone (Full access off) is refused before the first Git call when the
 /// checkout's own config could run a program ([`workspace::refuse_untrusted_programs`]).
 #[allow(clippy::too_many_arguments)]
-fn prepare(state: &AppState, project: &Project, cloned: bool, worktree: bool, wanted: Option<&str>, progress: &Progress, cancel: &Cancel, trust: workspace::Trust) -> Result<Prepared> {
+fn prepare(state: &AppState, project: &Project, target: &Target, cloned: bool, worktree: bool, wanted: Option<&str>, cancel: &Cancel, trust: workspace::Trust) -> Result<Prepared> {
     check(cancel)?;
-    progress.report("preparing", None, None);
     let root = PathBuf::from(&project.path);
+    if matches!(target, Target::ProjectId(_)) && plain_folder(&root)? {
+        if worktree || wanted.is_some() {
+            return Err("New worktrees and branch selection require a Git repository.".into());
+        }
+        let reservation = reserve_folder_start(state, project)?;
+        return Ok((None, None, None, Some(reservation)));
+    }
     workspace::refuse_untrusted_programs_for(&root, trust, "start a task")?;
     let branch = pick_branch_as(&root, wanted, !cloned, trust)?;
     check(cancel)?;
@@ -717,18 +777,36 @@ fn prepare(state: &AppState, project: &Project, cloned: bool, worktree: bool, wa
             let project_name = project_display_name(project);
             if let Some(reason) = ready_in_place(&root, project_name, &branch, reserved.is_none(), trust)? {
                 let made = remote_worktree(&root, &branch, trust)?;
-                return Ok((branch, Some(made), Some(worktree_note(&reason)), None));
+                return Ok((Some(branch), Some(made), Some(worktree_note(&reason)), None));
             }
-            return Ok((branch, None, None, reserved));
+            return Ok((Some(branch), None, None, reserved));
         }
         (true, false) => None,
     };
-    Ok((branch, made, None, None))
+    Ok((Some(branch), made, None, None))
+}
+
+fn plain_folder(root: &Path) -> Result<bool> {
+    if !std::fs::metadata(root).map_err(|e| format!("Could not open the project folder: {e}"))?.is_dir() {
+        return Err("The project path is not a folder.".into());
+    }
+    for dir in root.ancestors() {
+        match std::fs::symlink_metadata(dir.join(".git")) {
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Could not check the project folder for Git: {e}")),
+        }
+    }
+    Ok(true)
+}
+
+fn folder_busy(project: &Project) -> String {
+    format!("{} has an agent working in {}.", super::config::device_name(), project_display_name(project))
 }
 
 /// The branch, any worktree already made, a fallback note, and the main checkout's
 /// reservation for an in-place start (see [`prepare`]).
-type Prepared = (String, Option<workspace::Worktree>, Option<String>, Option<Reservation>);
+type Prepared = (Option<String>, Option<workspace::Worktree>, Option<String>, Option<Reservation>);
 
 /// A worktree made for a start, removed when dropped unless [`Made::keep`] took it: every
 /// failure, panic or cancel between making it and the task owning it cleans it up.
@@ -830,7 +908,8 @@ async fn start_claimed(app: &tauri::AppHandle, from: &str, start: Start, progres
         let state = handle.state::<AppState>();
         // A worktree start never uses the clone's own checkout, so a fresh clone defers it.
         let (project, cloned) = project_for(&state, &target, &reporter, worktree, &flag, trust)?;
-        let prepared = prepare(&state, &project, cloned, worktree, wanted.as_deref(), &reporter, &flag, trust);
+        reporter.report("preparing", None, None);
+        let prepared = prepare(&state, &project, &target, cloned, worktree, wanted.as_deref(), &flag, trust);
         if cloned && worktree && prepared.is_err() {
             let _ = restore_checkout(Path::new(&project.path), trust);
         }
@@ -840,19 +919,18 @@ async fn start_claimed(app: &tauri::AppHandle, from: &str, start: Start, progres
     .map_err(|e| e.to_string())??;
     let root = PathBuf::from(&project.path);
     let made = Made(root.clone(), made, trust);
+    let state = app.state::<AppState>();
     // From here the task is made, so a cancel arriving now is answered "too late".
     cancel.commit()?;
-    let state = app.state::<AppState>();
     let task = create_host_task(&state.store, &project.id, &start)?;
     let project_name = project_display_name(&project);
     // A local run may have started in the main checkout since the reservation was taken.
     // ponytail: local runs don't consult the reservation, so a run starting between this check
     // and `send_message` registering the agent still shares it; gate local admission if it bites.
-    if reserved.is_some() && busy_in_place(&state, &project.id).unwrap_or(true) {
+    if branch.is_some() && reserved.is_some() && busy_in_place(&state, &project.id).unwrap_or(true) {
         note = Some(worktree_note(&in_place_refusal(&super::config::device_name(), project_name, "", "", false, true).unwrap_or_default()));
     }
-    let worktree = worktree || made.1.is_some() || note.is_some();
-    if worktree {
+    if let Some(branch) = branch.filter(|_| worktree || made.1.is_some() || note.is_some()) {
         let store = state.store.clone();
         let id = task.id.clone();
         let made = made.keep();
@@ -865,7 +943,10 @@ async fn start_claimed(app: &tauri::AppHandle, from: &str, start: Start, progres
     progress.report("starting", None, note.as_deref());
     // The caller mirrors the task from its first event.
     super::host::follow(app, from, &task.id);
-    let sent = crate::send_prompt(app.clone(), state, task.id.clone(), start.prompt, Some(start.image_ids), crate::turn_origin::Origin::Unattended).await;
+    let sent = match reserved.as_ref().map(|held| held.permit(&task.id)).transpose() {
+        Ok(_) => crate::send_prompt(app.clone(), state, task.id.clone(), start.prompt, Some(start.image_ids), crate::turn_origin::Origin::Unattended).await,
+        Err(error) => Err(error),
+    };
     use tauri::Emitter;
     let _ = app.emit("sessions-changed", ());
     let mut reply = match sent {
@@ -1066,6 +1147,76 @@ mod tests {
         let base = std::env::temp_dir().join(format!("pandacode-start-{label}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&base).unwrap();
         base.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn registered_folders_and_git_checkouts_can_start_from_a_phone() {
+        let (state, _) = crate::concurrent_task_tests::test_state();
+        let fixture = temp_base("registered");
+        let plain = fixture.join("plain");
+        let origin = fixture.join("origin");
+        let repo = fixture.join("repo");
+        std::fs::create_dir(&plain).unwrap();
+        std::fs::create_dir(&origin).unwrap();
+        git_in(&origin, &["init", "-q", "-b", "main"]);
+        git_in(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git_in(&fixture, &["clone", "-q", "origin", "repo"]);
+        for (folder, expected_branch) in [(&plain, None), (&repo, Some("main"))] {
+            let trust = workspace::Trust::phone(expected_branch.is_some());
+            let project = state.store.lock().unwrap().add_project(folder).unwrap();
+            let start = parse(&json!({
+                "projectId": project.id, "worktree": false, "prompt": "hello",
+                "provider": "codex", "model": "default", "mode": "ask",
+            })).unwrap();
+            let cancel = Cancel::default();
+            if expected_branch.is_none() {
+                let console_task = state.store.lock().unwrap().create_session(&project.id, "codex", "default", "ask").unwrap();
+                let _console = crate::terminal::register_test_harness(&console_task.id, "ask", folder);
+                let error = reserve_folder_start(&state, &project).err().unwrap();
+                assert!(error.contains("Close this project's harness consoles"), "{error}");
+            }
+            let (branch, worktree, note, reservation) =
+                prepare(&state, &project, &start.target, false, start.worktree, start.branch.as_deref(), &cancel, trust).unwrap();
+            assert_eq!(branch.as_deref(), expected_branch);
+            assert!(worktree.is_none() && note.is_none());
+            let reservation = reservation.unwrap();
+            let session = create_host_task(&state.store, &project.id, &start).unwrap();
+            assert_eq!(session.project_id, project.id);
+            assert!(session.worktree_path.is_none());
+            let checkout = state.store.lock().unwrap().task_checkout(&session.id).unwrap();
+            assert_eq!(checkout.canonicalize().unwrap(), folder.canonicalize().unwrap());
+            if expected_branch.is_none() {
+                for (worktree, branch) in [(true, None), (false, Some("main"))] {
+                    let error = prepare(&state, &project, &start.target, false, worktree, branch, &cancel, trust).err().unwrap();
+                    assert!(error.contains("require a Git repository"), "{error}");
+                }
+                let error = prepare(&state, &project, &start.target, false, false, None, &cancel, trust).err().unwrap();
+                assert!(error.contains("has an agent working in"), "{error}");
+                let error = crate::relink_project_in(&state.store, &state.agents, &project.id, &repo).err().unwrap();
+                assert!(error.contains("starting from the phone"), "{error}");
+                let desktop = state.store.lock().unwrap().create_session(&project.id, "codex", "default", "ask").unwrap();
+                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let error = crate::prepare_send_from(&state, &desktop.id, "desktop", false, tx, stopped, crate::turn_origin::Origin::Attended).err().unwrap();
+                assert!(error.contains("starting from the phone"), "{error}");
+            }
+            reservation.permit(&session.id).unwrap();
+            if expected_branch.is_none() {
+                let error = crate::task_controls::TaskLease::acquire_console(&state, &session.id).err().unwrap();
+                assert!(error.contains("starting from the phone"), "{error}");
+            }
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            assert!(matches!(crate::prepare_send_in(&state, &session.id, &start.prompt, false, tx, stopped), Ok(crate::PreparedSend::Local(_))));
+            let store = state.store.lock().unwrap();
+            let messages = super::super::host::messages_page(&store.db, &session.id, 0).unwrap();
+            assert_eq!(messages["messages"][0]["content"], "hello");
+        }
+        let nested = repo.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        assert!(!plain_folder(&nested).unwrap());
+        assert!(plain_folder(&fixture.join("missing")).is_err());
+        std::fs::remove_dir_all(&fixture).unwrap();
     }
 
     #[test]
