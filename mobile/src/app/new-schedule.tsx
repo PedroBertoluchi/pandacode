@@ -98,7 +98,7 @@ function AgentRows({ device, title, target, optional, onChange }: { device: stri
       )}
       {!!target && (levels.length > 0 || !!target.effort) && (
         <Row leading={<Glyph icon={{ ios: 'speedometer', android: 'speed' }} />} title="Reasoning"
-          trailing={<Choice label={`${title} reasoning`} value={target.effort ?? ''} options={withSaved([DEFAULT_EFFORT, ...levels], target.effort, target.effort)} onChange={effort => onChange({ ...target, effort: effort || null })} />} />
+          trailing={<Choice label={`${title} reasoning`} value={target.effort ?? ''} options={withSaved([DEFAULT_EFFORT, ...levels], target.effort, target.effort && target.effort[0].toUpperCase() + target.effort.slice(1))} onChange={effort => onChange({ ...target, effort: effort || null })} />} />
       )}
       {!!error && <Row title="Couldn’t load the agents" subtitle={error} trailing={<Button label="Retry" size="small" variant="plain" onPress={retry} />} />}
     </>
