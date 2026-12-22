@@ -59,7 +59,7 @@ export interface TaskSchedule {
   agentProvider: ProviderId | null;
   agentModel: string | null;
   agentEffort: string | null;
-  /** Ordered fallback chain on quota/rate limits. Null inherits the project default; [] opts out. */
+  /** Tried in order when the agent cannot serve the run (limit, sign-in, outage). Null inherits the project default; [] opts out. */
   fallbackChain: AgentFallback[] | null;
   createdAt: number;
   updatedAt: number;

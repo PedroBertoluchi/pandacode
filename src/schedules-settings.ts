@@ -103,7 +103,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
       <div class="setting-row"><div><strong>Windows schedules file</strong><span class="sr-only">Full path of the JSON list of Windows scheduled tasks. Empty hides the Windows tab of the Schedules panel.</span></div><input type="text" class="schedules-windows-path" maxlength="520" autocomplete="off" spellcheck="false" placeholder="Empty hides the Windows tab" aria-label="Windows schedules file">${infoMark('Full path of the JSON list of Windows scheduled tasks. Empty hides the Windows tab of the Schedules panel.', 'About Windows schedules file')}</div>
     </div>
     <section class="schedules-card schedules-project-defaults" aria-label="Default fallback chains" hidden>
-      <div class="schedules-defaults-head"><strong>Project default fallback chains</strong><small class="schedules-hint">Used when a schedule hits a quota or rate limit and has no custom chain.</small></div>
+      <div class="schedules-defaults-head"><strong>Project default fallback chains</strong><small class="schedules-hint">Tried in order when a schedule's agent hits a limit, is signed out or is down. A schedule's own chain wins.</small></div>
       ${field('Project', '<select class="schedules-default-project" aria-label="Default fallback project"></select>')}
       <ol class="schedules-fallback-list schedules-default-fallback-list" aria-label="Project fallback steps"></ol>
       <div class="schedules-fallback-actions"><button type="button" class="secondary-button schedules-default-add-fallback">${icon('plus')}Add fallback</button><button type="button" class="primary-button schedules-default-save-fallback">Save default</button></div>
@@ -266,7 +266,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
         <select class="schedules-fallback-model" data-fb-field="model" aria-label="Fallback ${index + 1} model">${modelOptions}</select>
         <select class="schedules-fallback-effort" data-fb-field="effort" aria-label="Fallback ${index + 1} reasoning effort">${effortOptions}</select>
         <span class="schedules-fallback-row-actions">
-          <button type="button" class="icon-button" data-fb-move="up" aria-label="Move fallback ${index + 1} up" title="Move up" ${index === 0 ? 'disabled' : ''}>${icon('up')}</button>
+          <button type="button" class="icon-button" data-fb-move="up" aria-label="Move fallback ${index + 1} up" title="Move up" ${index === 0 ? 'disabled' : ''}>${icon('down', 'schedules-move-up')}</button>
           <button type="button" class="icon-button" data-fb-move="down" aria-label="Move fallback ${index + 1} down" title="Move down" ${index === items.length - 1 ? 'disabled' : ''}>${icon('down')}</button>
           <button type="button" class="icon-button" data-fb-remove aria-label="Remove fallback ${index + 1}" title="Remove">${icon('close')}</button>
         </span>
@@ -313,8 +313,10 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     defaultFallbacks = saved.map(entry => ({ ...entry }));
     renderProjectDefaults();
   }
-  async function defaultFallbackEntry(): Promise<AgentFallback | null> {
-    const candidate = fallbackChoices()[0] ?? agents[0];
+  /** The first installed agent the chain does not use yet. */
+  async function defaultFallbackEntry(used: readonly string[]): Promise<AgentFallback | null> {
+    const choices = fallbackChoices();
+    const candidate = choices.find(choice => !used.includes(choice.id)) ?? choices[0] ?? agents[0];
     if (!candidate) return null;
     const models = await loadModelsFor(candidate.id);
     const model = models[0]?.id ?? 'default';
@@ -841,7 +843,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
       return;
     }
     if (target.closest('.schedules-add-fallback')) {
-      void defaultFallbackEntry().then(entry => {
+      void defaultFallbackEntry([agent.value, ...editorFallbacks.map(entry => entry.provider)]).then(entry => {
         if (!entry || disposed || editorFallbacks.length >= FALLBACKS_MAX) return;
         editorFallbacks.push(entry);
         renderEditorFallbacks();
@@ -850,7 +852,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
       return;
     }
     if (target.closest('.schedules-default-add-fallback')) {
-      void defaultFallbackEntry().then(entry => {
+      void defaultFallbackEntry(defaultFallbacks.map(entry => entry.provider)).then(entry => {
         if (!entry || disposed || defaultFallbacks.length >= FALLBACKS_MAX) return;
         defaultFallbacks.push(entry);
         renderProjectDefaults();

@@ -179,3 +179,5 @@ span.schedule-run-chip .schedule-chip-title{color:inherit}
   .schedule-meta>:is(.schedule-thread,.schedule-target){flex:1 1 100%;min-width:0}
   .schedule-meta>:is(.schedule-thread,.schedule-target)+*::before{content:none}
 }
+.schedules-move-up { transform: rotate(180deg); }
+.schedules-defaults-head .schedules-hint { white-space: normal; }

@@ -9,8 +9,8 @@ Agents and the user can schedule wake-ups and timed messages for any task (threa
 
 ## Tables (schema 35)
 
-- `task_schedules`: one row per schedule. `session_id` is the receiving task and `watch_session_id` the watched task for `after`; both cascade on task deletion. `created_by` is `user` or `agent`, and `created_by_session` (set to null when that task is deleted) is the agent's thread. Also `kind`, `interval_minutes`, `time_of_day` (HH:MM local), `days` (JSON, 0 = Sunday), `only_on_success`, `next_run_at`, `last_run_at`, `enabled`, `run_count`, `max_runs`, `consecutive_failures`, `trigger_ok` (the pending `after` trigger's result), `workflow_id` (indexed; groups a workflow's steps), `chain_from_id` (a workflow step's predecessor), `new_task` (added at every open when missing, default 0) `last_task_id` (added at every open when missing; the task the latest new-task run started, set to null when that task is deleted), and `agent_provider` and `agent_model` (optional schedule leader).
-- `task_schedule_runs`: the run history. `schedule_id` has no foreign key, so history outlives a deleted schedule. Each run records an outcome (`started`, `queued`, `skipped` or `failed`), a detail, its sequence number and whether it was `manual` (Run now). A new-task run is recorded against the task it started, so deleting that task deletes the run. Only the newest 200 runs per task are kept.
+- `task_schedules`: one row per schedule. `session_id` is the receiving task and `watch_session_id` the watched task for `after`; both cascade on task deletion. `created_by` is `user` or `agent`, and `created_by_session` (set to null when that task is deleted) is the agent's thread. Also `kind`, `interval_minutes`, `time_of_day` (HH:MM local), `days` (JSON, 0 = Sunday), `only_on_success`, `next_run_at`, `last_run_at`, `enabled`, `run_count`, `max_runs`, `consecutive_failures`, `trigger_ok` (the pending `after` trigger's result), `workflow_id` (indexed; groups a workflow's steps), `chain_from_id` (a workflow step's predecessor), `new_task` (added at every open when missing, default 0) `last_task_id` (added at every open when missing; the task the latest new-task run started, set to null when that task is deleted), `agent_provider`, `agent_model` and `agent_effort` (optional schedule leader), and `agent_fallbacks` (JSON list of `{provider, model, effort?}`; NULL uses the project default, `[]` turns fallback off).
+- `task_schedule_runs`: the run history. `schedule_id` has no foreign key, so history outlives a deleted schedule. Each run records an outcome (`started`, `queued`, `skipped` or `failed`), a detail, its sequence number and whether it was `manual` (Run now), plus the `provider`, `model` and `effort` that ran and, on a fallback, the agent it replaced (`fallback_from`). A new-task run is recorded against the task it started, so deleting that task deletes the run. Only the newest 200 runs per task are kept.
 - `scheduler_settings`: one JSON row (`SchedulerSettings`).
 
 ## Commands
@@ -38,10 +38,21 @@ Validation rules:
 - `after` schedules: `schedules::run_finished` (called from `lib.rs` beside `bots::run_finished`, and from `remote/mirror.rs` when a mirror's turn ends unstopped) does not fire anything itself. It marks the watching schedules due (`next_run_at = now`, respecting enabled, onlyOnSuccess and maxRuns), and the loop fires them. So a pause holds triggers, and several quick finishes coalesce into one pending run. An `after` schedule runs at most once per 30 s.
 - Delivery uses `send_prompt` in `lib.rs`, the same routing as the composer: team tasks start their architect, mirrors go to their host, and anything else starts a turn here. When the thread's agent is running, or its team is active (architect `running`/`waiting` or any worker running), the message is queued instead (`message_queue::add` + `queue-changed`).
 - A schedule that names an agent switches the thread to it before its message starts: `Store::configure` (the same call the model picker makes, so it nulls the saved harness session, the goal and Codex settings, and queues a context handoff), then the thread's usage-limit state is cleared, because the old harness's limit says nothing about the new one and a set limit keeps the queue from draining. The run's detail names the switch (`Started a turn on codex · gpt-5.2-codex`).
-- That switch is refused where the thread's turns are not this computer's: a team (its architect leads), a mirror (its host owns the harness) and a cloud machine are recorded as `skipped` with the reason, and the issue's fallback-across-agents is left out for now. A busy thread keeps its current harness for the queued message, and the run detail says so; the pin applies from the next run.
+- That switch is refused where the thread's turns are not this computer's: a team (its architect leads), a mirror (its host owns the harness) and a cloud machine are recorded as `skipped` with the reason. A busy thread keeps its current harness for the queued message, and the run detail says so; the pin applies from the next run.
 - An open harness console with no agent run cannot take a message (the window's queue cannot send to it either), so that thread's due schedules are left due: not advanced, not counted as failures, no run recorded. They fire on the first tick after the console closes. Run now refuses with a message instead.
 - The loop reads due threads, checks consoles without holding the store lock, then advances; `advance` only succeeds if `run_count` is unchanged, so overlapping ticks never run a schedule twice.
 - Archived threads are recorded as `skipped` ("Thread is archived"). A delivery error is recorded as `failed`; after 3 failures in a row the schedule turns off, and the run detail says so.
+
+## Fallback agents
+
+A schedule can list up to 8 fallback agents, each with a model and an effort. A schedule without its own list uses the project's default list (`projectFallbackChains` in the settings), and an empty list turns fallback off. `src-tauri/src/schedules/fallback.rs` holds the chain.
+
+- The next agent is tried only when the current one cannot serve the run: a usage limit, a login that ran out, a provider outage or a harness that is not installed. A failure of the work itself, or a run the user stopped, never switches.
+- Before a run, an agent that cannot start is passed over. During a run, the turn that ended is matched by its message id, so a later message in the same thread never triggers the chain.
+- The switch happens in the same task, with the usual context handoff. The message opens with a note that names both agents, says why, and tells the next agent to check what is already done and never repeat a message, payment, publication or other external action.
+- Every attempt is a row in the run history. An `after` schedule waits for the last agent, not for the one that failed.
+- When the list runs out, the task ends with the last error.
+- `claude_reserve` (one Codex model for any chat) stays separate and is not used for a run that still has a fallback agent.
 
 ## New task each time
 
@@ -100,7 +111,7 @@ Limits and approvals:
 
 ## Settings
 
-`agentsMaySchedule` (default on), `askBeforeMessagingOtherTasks` (on), `paused` (off), `agentLimitPerTask` (10, 0 to 100), `windowsSchedulesPath` (empty; an absolute path to a `.json` file, edited in Settings → Schedules).
+`agentsMaySchedule` (default on), `askBeforeMessagingOtherTasks` (on), `paused` (off), `agentLimitPerTask` (10, 0 to 100), `projectFallbackChains` (empty; the default fallback agents per project id), `windowsSchedulesPath` (empty; an absolute path to a `.json` file, edited in Settings → Schedules).
 
 ## Schedules panel
 

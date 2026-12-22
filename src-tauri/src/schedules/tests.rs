@@ -183,7 +183,7 @@ fn opening_adds_the_agent_columns_to_an_older_database() {
     let store = Store::open(&path).unwrap();
     assert_eq!(store.db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), crate::storage::SCHEMA_VERSION);
     let schedule = list(&store, None).unwrap().remove(0);
-    assert_eq!((schedule.agent_provider, schedule.agent_model, schedule.agent_effort, schedule.fallback_chain), (None, None, None, None));
+    assert_eq!((&schedule.agent_provider, &schedule.agent_model, &schedule.agent_effort, &schedule.fallback_chain), (&None, &None, &None, &None));
     let run = record_run(&store, &schedule, NOW, "started", "ok", false).unwrap();
     assert_eq!((run.provider, run.model, run.effort, run.fallback_from), (None, None, None, None));
     drop(store);
@@ -278,16 +278,16 @@ fn mid_run_fallback_take_retry_triggers_only_on_rate_limit_or_quota() {
 
     // Non-limit error clears entry without retrying.
     fallback::register_pending("sched-fb-nonlimit", fallback::ActiveFallbackRun {
-        schedule: schedule.clone(), manual: false, at: NOW, prompt: "hi".into(),
+        schedule: schedule.clone(), manual: false, prompt: "hi".into(),
         current: primary.clone(), remaining: remaining.clone(), turn_message_id: None,
     });
     fallback::bind_turn("sched-fb-nonlimit", 10);
     assert!(fallback::take_retry("sched-fb-nonlimit", 10, false, false, false, Some("syntax error")).is_none());
-    assert!(!fallback::has_active_for_test("sched-fb-nonlimit"));
+    assert!(fallback::take_retry("sched-fb-nonlimit", 10, false, false, true, Some("429 Too Many Requests")).is_none(), "the entry is gone after the first end");
 
     // Limit error returns the next target with remaining queue intact.
     fallback::register_pending("sched-fb-limit", fallback::ActiveFallbackRun {
-        schedule: schedule.clone(), manual: false, at: NOW, prompt: "hi".into(),
+        schedule: schedule.clone(), manual: false, prompt: "hi".into(),
         current: primary.clone(), remaining: remaining.clone(), turn_message_id: None,
     });
     fallback::bind_turn("sched-fb-limit", 11);
@@ -297,7 +297,7 @@ fn mid_run_fallback_take_retry_triggers_only_on_rate_limit_or_quota() {
 
     // Stopped run never retries.
     fallback::register_pending("sched-fb-stop", fallback::ActiveFallbackRun {
-        schedule, manual: false, at: NOW, prompt: "hi".into(),
+        schedule, manual: false, prompt: "hi".into(),
         current: primary, remaining, turn_message_id: None,
     });
     fallback::bind_turn("sched-fb-stop", 12);

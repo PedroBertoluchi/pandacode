@@ -171,7 +171,7 @@ pub struct TaskSchedule {
     pub agent_model: Option<String>,
     /// Optional reasoning effort for the pinned agent.
     pub agent_effort: Option<String>,
-    /// Ordered fallback chain on quota/rate limits. `None` inherits the project default;
+    /// Tried in order when the agent cannot serve the run (limit, sign-in, outage). `None` inherits the project default;
     /// `Some(vec![])` explicitly disables fallback for this schedule.
     pub fallback_chain: Option<Vec<AgentFallback>>,
 }

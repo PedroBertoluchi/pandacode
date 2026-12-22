@@ -95,6 +95,7 @@ test('a schedule exposes reasoning effort and fallback chain selectors, and inhe
 
   await editor(page).getByRole('combobox', { name: 'Fallback mode', exact: true }).selectOption('custom');
   await editor(page).getByRole('button', { name: 'Add fallback', exact: true }).click();
+  await expect(editor(page).getByRole('combobox', { name: 'Fallback 1 provider', exact: true })).not.toHaveValue('claude');
   await editor(page).getByRole('combobox', { name: 'Fallback 1 provider', exact: true }).selectOption('codex');
   await editor(page).getByRole('combobox', { name: 'Fallback 1 reasoning effort', exact: true }).selectOption('medium');
   await expect(editor(page).locator('.schedules-preview')).toContainText('fallback: Codex');

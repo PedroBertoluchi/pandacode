@@ -128,7 +128,6 @@ pub(crate) fn is_target_currently_limited(
 pub(crate) struct ActiveFallbackRun {
     pub schedule: TaskSchedule,
     pub manual: bool,
-    pub at: i64,
     pub prompt: String,
     pub current: AgentTarget,
     pub remaining: VecDeque<AgentTarget>,
@@ -139,7 +138,6 @@ pub(crate) struct ActiveFallbackRun {
 pub(crate) struct FallbackRetry {
     pub schedule: TaskSchedule,
     pub manual: bool,
-    pub at: i64,
     pub prompt: String,
     pub failed: AgentTarget,
     pub error: String,
@@ -216,7 +214,6 @@ pub(crate) fn take_retry(
     Some(FallbackRetry {
         schedule: entry.schedule,
         manual: entry.manual,
-        at: entry.at,
         prompt: entry.prompt,
         failed: entry.current,
         error: reason,
@@ -284,7 +281,6 @@ pub(crate) fn launch(
             ActiveFallbackRun {
                 schedule: retry.schedule.clone(),
                 manual: retry.manual,
-                at: now,
                 prompt: retry.prompt.clone(),
                 current: next.clone(),
                 remaining: retry.remaining.clone(),
@@ -355,9 +351,72 @@ pub(crate) fn launch(
 }
 
 #[cfg(test)]
-pub(crate) fn has_active_for_test(session_id: &str) -> bool {
-    ACTIVE_RUNS
-        .lock()
-        .map(|map| map.contains_key(session_id))
-        .unwrap_or(false)
+mod tests {
+    use super::*;
+
+    fn target(provider: &str) -> AgentTarget {
+        AgentTarget::new(provider, "default", None)
+    }
+
+    fn pending(session_id: &str, turn: i64, schedule: TaskSchedule) {
+        register_pending(session_id, ActiveFallbackRun {
+            schedule,
+            manual: false,
+            prompt: "Check build".into(),
+            current: target("claude"),
+            remaining: VecDeque::from([target("codex"), target("antigravity")]),
+            turn_message_id: None,
+        });
+        bind_turn(session_id, turn);
+    }
+
+    #[test]
+    fn a_provider_that_cannot_serve_the_run_is_down_and_a_failure_of_the_work_is_not() {
+        for error in [
+            "You've hit your weekly limit · resets Dec 24",
+            "API Error: 429 Too Many Requests",
+            "Invalid API key · Please run /login",
+            "API Error: 529 Overloaded",
+            "Provider CLI is not installed or is not on PATH",
+            crate::providers::failure::login_command("codex").map(|_| "Codex is not signed in").unwrap(),
+        ] {
+            assert!(provider_is_down("claude", error), "{error}");
+        }
+        for error in ["", "The build failed: 3 tests are red", "Approval denied"] {
+            assert!(!provider_is_down("claude", error), "{error}");
+        }
+    }
+
+    #[test]
+    fn only_a_provider_failure_of_the_tracked_turn_retries_on_the_rest_of_the_chain() {
+        let (state, project) = crate::concurrent_task_tests::test_state();
+        let store = state.store.lock().unwrap();
+        let session = store.create_session(&project, "claude", "default", "ask").unwrap();
+        let schedule = super::super::create(&store, &super::super::ScheduleInput {
+            session_id: session.id.clone(),
+            prompt: "Check build".into(),
+            kind: "interval".into(),
+            interval_minutes: Some(5),
+            ..Default::default()
+        }, "user", None, crate::storage::now()).unwrap();
+        let sid = session.id.as_str();
+        let limit = Some("You've hit your weekly limit");
+
+        pending(sid, 7, schedule.clone());
+        assert!(take_retry(sid, 6, false, false, true, limit).is_none(), "another turn");
+        let retry = take_retry(sid, 7, false, false, true, limit).unwrap();
+        assert_eq!(retry.failed, target("claude"));
+        assert_eq!(retry.remaining, [target("codex"), target("antigravity")]);
+        assert!(take_retry(sid, 7, false, false, true, limit).is_none(), "taken once");
+
+        for (successful, stopped, limited, error) in [
+            (true, false, false, None),
+            (false, true, true, limit),
+            (false, false, false, Some("The build failed")),
+        ] {
+            pending(sid, 8, schedule.clone());
+            assert!(take_retry(sid, 8, successful, stopped, limited, error).is_none());
+            assert!(!ACTIVE_RUNS.lock().unwrap().contains_key(sid), "a finished turn is forgotten");
+        }
+    }
 }

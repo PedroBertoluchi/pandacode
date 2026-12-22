@@ -479,7 +479,6 @@ async fn deliver_message<F: Future<Output = Result<()>>>(
                 fallback::ActiveFallbackRun {
                     schedule: schedule.clone(),
                     manual,
-                    at: now,
                     prompt: base_prompt.clone(),
                     current: current.clone(),
                     remaining: remaining.clone(),
@@ -641,7 +640,6 @@ async fn start_new_task(app: &tauri::AppHandle, schedule: &TaskSchedule, manual:
                 fallback::ActiveFallbackRun {
                     schedule: schedule.clone(),
                     manual,
-                    at: now,
                     prompt: base_prompt.clone(),
                     current: current.clone(),
                     remaining: remaining.clone(),
@@ -1082,7 +1080,7 @@ mod tests {
                 // The manual send claims the idle thread after the scheduler's busy check.
                 let mut agents = crate::run_requests::lock_agents(&state.agents).unwrap();
                 assert!(agents
-                    .insert(schedule.session_id.clone(), crate::RunningAgent::new(tx, Default::default()))
+                    .insert(schedule.session_id.clone(), crate::RunningAgent::new(tx.clone(), Default::default()))
                     .is_none());
                 let admission = crate::check_run_available(&state, &agents, &schedule.session_id);
                 assert_eq!(admission.as_ref().err().map(String::as_str), Some(crate::ALREADY_RUNNING_ERROR));

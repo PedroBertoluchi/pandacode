@@ -8,8 +8,14 @@ for (const [expo, desktop] of Object.entries(ALIASES)) {
   if (!process.env[expo] && process.env[desktop]) process.env[expo] = process.env[desktop];
 }
 
+// A build outside EAS (an APK shared by link) names itself after the desktop release it goes with.
+const release = process.env.PANDACODE_MOBILE_VERSION;
+// `0.3.199-bertoluchi.2` comes before `0.3.199`, so a plain version takes the last slot.
+const [major = 0, minor = 0, patch = 0, rebuild = 99] = (release ?? '').match(/\d+/g)?.map(Number) ?? [];
+
 export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
+  ...(release && { version: release, android: { ...config.android, versionCode: ((major * 100 + minor) * 1000 + patch) * 100 + rebuild } }),
   name: config.name ?? 'PandaCode',
   slug: config.slug ?? 'pandacode',
   extra: {
