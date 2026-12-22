@@ -1,7 +1,7 @@
 import '../connect/polyfill.ts';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { useEffect, useMemo, type ReactElement, type ReactNode } from 'react';
-import { LogBox, Platform, StyleSheet, useColorScheme, View } from 'react-native';
+import { LogBox, Platform, StatusBar, StyleSheet, useColorScheme, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { connect } from '../connect/client.ts';
@@ -100,6 +100,8 @@ export default function RootLayout() {
   // One shape whether or not the app is ready, so the intro stays mounted when it becomes ready.
   return (
     <>
+    {/* iOS follows the scheme by itself; Android keeps white icons, unreadable on the light page. */}
+    {Platform.OS === 'android' && <StatusBar barStyle={colorScheme === 'dark' ? 'light-content' : 'dark-content'} />}
     {ready && <GestureHandlerRootView style={[styles.root, { backgroundColor: colors.background }]}>
       <KeyboardProvider>
       <ThemeProvider value={theme}>

@@ -4737,6 +4737,7 @@ fn relink_project_in(
     if terminal::project_has_live_harness(&store, project_id)? {
         return Err("Close the harness consoles on this project before relinking it.".into());
     }
+    remote::check_folder_start(project_id, None)?;
     refuse_project_worktree_ops(&store, project_id)?;
     let updated = store.in_transaction_immediate(|| {
         let worktrees = store.project_worktrees(project_id)?;
@@ -7626,6 +7627,9 @@ fn prepare_task_run_locked(
     if admission.cloud_attach {
         return prepare_cloud_attach(store, agents, session, cwd, tx, stopped);
     }
+    if session.worktree_path.is_none() && session.remote_device.is_none() && session.cloud.is_none() {
+        remote::check_folder_start(&session.project_id, Some(&session_id))?;
+    }
     if admission.goal.is_some() && session.provider != "codex" {
         return Err(
             "Goals require the Codex harness. The task provider changed before it started.".into(),
@@ -8384,6 +8388,8 @@ async fn start_prepared_run(
     } = prepared;
     let RunIo { rx, own_input, stopped } = io;
     let session_id = config.session_id.clone();
+    // Bind any pending scheduled fallback chain to this exact turn.
+    schedules::fallback::bind_turn(&session_id, turn_message_id, &attachment_text);
     // Admitted: an automatic follow-up of this run takes its origin.
     turn_origin::record_run(&session_id, origin);
     if !cloud_attach && turn_message_id > 0 && (!attachment_ids.is_empty() || attachment_text.contains("(moodboard ID: ")) {
@@ -8951,6 +8957,7 @@ async fn start_prepared_run(
         let mut children = subagents.lock().ok();
         let mut is_bot = false;
         let mut reserve = None;
+        let mut schedule_retry: Option<schedules::fallback::FallbackRetry> = None;
         if let Ok(db) = store.lock() {
             is_bot = bots::owner_of(&db, &session_id).ok().flatten().is_some();
             let child_status = if was_stopped || successful {
@@ -9047,7 +9054,21 @@ async fn start_prepared_run(
                     }
                 }
             }
-            if reserve_candidate && newly_limited.load(Ordering::SeqCst) && !is_bot && !was_stopped
+            schedule_retry = if !is_bot && unresolved.is_none()
+                && persistence_error.lock().is_ok_and(|error| error.is_none())
+            {
+                schedules::fallback::take_retry(
+                    &session_id,
+                    turn_message_id,
+                    successful,
+                    was_stopped,
+                    newly_limited.load(Ordering::SeqCst),
+                    provider_error.as_deref(),
+                )
+            } else {
+                None
+            };
+            if schedule_retry.is_none() && reserve_candidate && newly_limited.load(Ordering::SeqCst) && !is_bot && !was_stopped
                 && unresolved.is_none() && provider_error.as_ref().is_some_and(|error| claude_reserve::confirmed_limit(error))
                 && persistence_error.lock().is_ok_and(|error| error.is_none()) && registry.is_some()
             {
@@ -9105,7 +9126,11 @@ async fn start_prepared_run(
         // without the local window having seen the failure first.
         let outcome = if ended_stopped { "stopped" } else if successful { "successful" } else { "failed" };
         let mut end = event(&session_id, "done", done);
-        end.data = Some(serde_json::json!({ "outcome": outcome }));
+        end.data = Some(if schedule_retry.is_some() {
+            serde_json::json!({ "outcome": outcome, "retrying": true })
+        } else {
+            serde_json::json!({ "outcome": outcome })
+        });
         let _ = app.emit("agent-event", end);
         remote::run_finished(&app, &session_id, successful, ended_stopped, done);
         // A wake turn that never reached the agent gives its claim back (at-least-once).
@@ -9115,7 +9140,9 @@ async fn start_prepared_run(
         // Bot conversations reply on their channel and send their next queued message.
         if !was_stopped {
             bots::run_finished(&app, &session_id, successful);
-            schedules::run_finished(&app, &session_id, successful);
+            if schedule_retry.is_none() {
+                schedules::run_finished(&app, &session_id, successful);
+            }
         }
         // Serve has no window: link pull requests and send the next queued message natively
         // (unattended: nobody at this Mac runs serve's turns).
@@ -9162,13 +9189,15 @@ async fn start_prepared_run(
         drop(mode_gate);
         drop(registry);
         architect::refresh_design_after_completion(&app, team.as_ref());
-        Some((idle, agents, store, reserve, app, session_id))
+        Some((idle, agents, store, reserve, schedule_retry, app, session_id))
     });
     tauri::async_runtime::spawn(async move {
         // Await teardown so finish-side buffers are dropped before starting the trim.
         let finished = run.await;
-        if let Some((idle, agents, store, reserve, app, session_id)) = finished {
-            if let Some(retry) = reserve {
+        if let Some((idle, agents, store, reserve, schedule_retry, app, session_id)) = finished {
+            if let Some(retry) = schedule_retry {
+                schedules::fallback::launch(app, session_id, retry).await;
+            } else if let Some(retry) = reserve {
                 claude_reserve::launch(app, session_id, retry).await;
             }
             if idle {

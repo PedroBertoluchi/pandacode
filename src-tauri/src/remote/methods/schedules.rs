@@ -244,6 +244,8 @@ struct Names {
     workflow: bool,
     chain: bool,
     agent: bool,
+    effort: bool,
+    fallbacks: bool,
 }
 
 fn names(params: &Value) -> Names {
@@ -252,6 +254,8 @@ fn names(params: &Value) -> Names {
         workflow: input.get("workflowId").is_some(),
         chain: input.get("chainFromId").is_some(),
         agent: input.get("agentProvider").is_some() || input.get("agentModel").is_some(),
+        effort: input.get("agentEffort").is_some(),
+        fallbacks: input.get("fallbackChain").is_some(),
     }
 }
 
@@ -268,6 +272,13 @@ fn keep_chain(mut input: ScheduleInput, named: &Names, before: &desktop::TaskSch
     if !named.agent {
         input.agent_provider = before.agent_provider.clone();
         input.agent_model = before.agent_model.clone();
+    }
+    // An effort belongs to its agent: a device that changes the agent and does not know efforts drops it.
+    if !named.effort && input.agent_provider == before.agent_provider && input.agent_model == before.agent_model {
+        input.agent_effort = before.agent_effort.clone();
+    }
+    if !named.fallbacks {
+        input.fallback_chain = before.fallback_chain.clone();
     }
     input
 }
@@ -439,6 +450,7 @@ mod tests {
             next_run_at: None, last_run_at: None, enabled: true, created_by: "user".into(), created_by_session: None, run_count: 0, max_runs: None,
             workflow_id: Some("wf-1".into()), chain_from_id: Some("s0".into()), new_task: false, last_task_id: None, created_at: 0, updated_at: 0, created_by_title: None, trigger_ok: None,
             agent_provider: Some("codex".into()), agent_model: Some("gpt-5.2-codex".into()),
+            agent_effort: Some("medium".into()), fallback_chain: None,
         };
         let params = json!({"scheduleId": "s1", "input": {"sessionId": "t1", "prompt": "y", "kind": "after", "watchSessionId": "t2"}});
         let kept = keep_chain(input_param(&params).unwrap(), &names(&params), &before);
@@ -450,6 +462,10 @@ mod tests {
         let params = json!({"scheduleId": "s1", "input": {"sessionId": "t1", "prompt": "y", "kind": "after", "workflowId": "wf-2", "chainFromId": null}});
         let named = keep_chain(input_param(&params).unwrap(), &names(&params), &before);
         assert_eq!((named.workflow_id.as_deref(), named.chain_from_id), (Some("wf-2"), None));
+        // The saved effort stays with the agent it was picked for.
+        assert_eq!(kept.agent_effort.as_deref(), Some("medium"));
+        let params = json!({"scheduleId": "s1", "input": {"sessionId": "t1", "prompt": "y", "kind": "after", "agentProvider": "claude", "agentModel": "opus"}});
+        assert_eq!(keep_chain(input_param(&params).unwrap(), &names(&params), &before).agent_effort, None);
     }
 
     #[test]
@@ -462,7 +478,7 @@ mod tests {
             kind: "daily".into(), interval_minutes: None, time_of_day: Some("09:00".into()), days: vec![], watch_session_id: None, watch_session_title: None, only_on_success: false,
             next_run_at: None, last_run_at: None, enabled: true, created_by: "user".into(), created_by_session: None, run_count: 0, max_runs: None,
             workflow_id: None, chain_from_id: None, new_task: true, last_task_id: None, created_at: 0, updated_at: 0, created_by_title: None, trigger_ok: None,
-            agent_provider: None, agent_model: None,
+            agent_provider: None, agent_model: None, agent_effort: None, fallback_chain: None,
         };
         assert!(keep_chain(input, &names(&params), &before).new_task);
     }

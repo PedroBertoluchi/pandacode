@@ -9,6 +9,12 @@ export type ScheduleKind = 'once' | 'interval' | 'daily' | 'weekdays' | 'weekly'
 export type ScheduleOrigin = 'user' | 'agent';
 export type RunOutcome = 'started' | 'queued' | 'skipped' | 'failed';
 
+export interface AgentFallback {
+  provider: ProviderId;
+  model: string;
+  effort?: string | null;
+}
+
 export interface TaskSchedule {
   id: string;
   /** The thread that receives the message. */
@@ -52,6 +58,9 @@ export interface TaskSchedule {
    *  current agent. A pinned schedule is skipped on a team, mirror or cloud thread. */
   agentProvider: ProviderId | null;
   agentModel: string | null;
+  agentEffort: string | null;
+  /** Tried in order when the agent cannot serve the run (limit, sign-in, outage). Null inherits the project default; [] opts out. */
+  fallbackChain: AgentFallback[] | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -70,6 +79,10 @@ export interface ScheduleRun {
   sequence: number;
   /** True for Run now, false when the clock or a trigger fired it. */
   manual: boolean;
+  provider?: ProviderId | null;
+  model?: string | null;
+  effort?: string | null;
+  fallbackFrom?: string | null;
 }
 
 export interface ScheduleInput {
@@ -92,6 +105,8 @@ export interface ScheduleInput {
   /** A harness id with the model to run it on; both or neither. Null keeps the thread's agent. */
   agentProvider?: ProviderId | null;
   agentModel?: string | null;
+  agentEffort?: string | null;
+  fallbackChain?: AgentFallback[] | null;
 }
 
 export interface SchedulerSettings {
@@ -105,6 +120,8 @@ export interface SchedulerSettings {
   agentLimitPerTask: number;
   /** Absolute path of the JSON list of Windows scheduled tasks; empty hides the Windows tab. */
   windowsSchedulesPath: string;
+  /** Default ordered fallback chain per project ID when a schedule has no override. */
+  projectFallbackChains?: Record<string, AgentFallback[]>;
 }
 
 export interface WindowsTask {
@@ -145,6 +162,18 @@ export const schedulesApi = {
   setSettings: (settings: SchedulerSettings) => call<SchedulerSettings>('scheduler_set_settings', { settings }),
   windows: () => call<WindowsSchedules>('schedules_windows'),
 };
+
+/** Compact human label for a provider/model/effort tuple, e.g. "Claude Code · opus (high)". */
+export function formatAgentTarget(
+  target: { provider?: string | null; model?: string | null; effort?: string | null },
+  nameOf: (id: string) => string = id => id,
+): string {
+  if (!target.provider) return '';
+  const name = nameOf(target.provider);
+  const model = target.model ? ` · ${target.model}` : '';
+  const effort = target.effort ? ` (${target.effort})` : '';
+  return `${name}${model}${effort}`;
+}
 
 /** A one-off that ran, or a schedule that used all its runs: done, not paused. Resuming it is refused natively. */
 export function isFinished(s: Pick<TaskSchedule, 'enabled' | 'kind' | 'runCount' | 'maxRuns'>): boolean {

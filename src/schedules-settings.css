@@ -1,7 +1,7 @@
 /* Settings → Schedules: grouped cards of rows (title over a muted subtitle, origin chip, pill toggle, more). */
 .schedules{display:flex;flex-direction:column}
 .schedules .setting-row>div{display:flex;align-items:center;gap:6px}
-.schedules-limit,.schedules-field input:not([type=checkbox]),.schedules-field select,.schedules-field textarea{height:32px;padding-block:0;padding-inline-start:10px;border-radius:var(--ds-control-radius);border:0;background-color:var(--ds-card-inset);color:var(--text);font:inherit;font-size:var(--type-body);font-weight:var(--type-body-weight)}
+.schedules-limit,.schedules-field input:not([type=checkbox]),.schedules-field select,.schedules-fallback-row select,.schedules-field textarea{height:32px;padding-block:0;padding-inline-start:10px;border-radius:var(--ds-control-radius);border:0;background-color:var(--ds-card-inset);color:var(--text);font:inherit;font-size:var(--type-body);font-weight:var(--type-body-weight)}
 .schedules-limit,.schedules-field input:not([type=checkbox]),.schedules-field select:where([multiple],[size]:not([size="1"])),.schedules-field textarea{padding-inline-end:10px}
 .schedules .setting-row .schedules-limit{width:5rem;height:32px;accent-color:auto;font-variant-numeric:tabular-nums}
 .schedules .setting-row .schedules-windows-path{width:min(22rem,100%);height:32px;padding-inline-end:10px;font-variant-numeric:normal}
@@ -43,6 +43,27 @@
 .schedules-note{margin:-6px 0 0 calc(7.5rem + 12px);font-size:var(--type-meta);font-weight:var(--type-meta-weight);line-height:var(--type-meta-leading);color:var(--muted)}
 .schedules-new-task-field>span:first-child{width:auto}
 .schedules-new-task-field+.schedules-note{margin-left:0}
+.schedules-agent-model-field{display:flex;flex-direction:column;gap:12px}
+.schedules-agent-model-field[hidden]{display:none}
+.schedules-fallback-editor{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
+.schedules-fallback-summary{margin:0;color:var(--muted);font-size:var(--type-meta);font-weight:var(--type-meta-weight);line-height:var(--type-meta-leading)}
+.schedules-fallback-summary[hidden]{display:none}
+.schedules-fallback-list{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}
+.schedules-fallback-list[hidden]{display:none}
+.schedules-fallback-row{display:grid;grid-template-columns:1.5rem minmax(0,1fr) minmax(0,1.2fr) minmax(0,.8fr) auto;align-items:center;gap:6px}
+.schedules-fallback-num{display:grid;place-items:center;width:1.5rem;height:1.5rem;border-radius:50%;background:var(--ds-fill-hover);color:var(--text);font-size:var(--type-caption);font-weight:var(--weight-medium);line-height:var(--type-caption-leading);font-variant-numeric:tabular-nums}
+.schedules-fallback-row-actions{display:inline-flex;align-items:center;gap:2px}
+.schedules-fallback-row-actions .icon-button{width:26px;height:26px}
+.schedules-add-fallback{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 10px;font-size:var(--type-meta)}
+.schedules-add-fallback[hidden]{display:none}
+.schedules-project-defaults{margin-top:12px}
+.schedules-project-defaults[hidden]{display:none}
+.schedules-defaults-head{display:flex;flex-direction:column;gap:2px}
+.schedules-defaults-head>strong{font-size:var(--type-subheading);font-weight:var(--type-subheading-weight);line-height:var(--type-subheading-leading);letter-spacing:var(--tracking-none)}
+.schedules-fallback-actions{display:flex;justify-content:flex-end;gap:8px}
+.schedules-fallback-actions .secondary-button,.schedules-fallback-actions .primary-button{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 10px;font-size:var(--type-meta)}
+.schedule-fallback-chip{display:inline-flex;align-items:center;flex:none;min-height:22px;padding:0 8px;border-radius:var(--radius-chip);background:var(--ds-fill);box-shadow:inset 0 0 0 1px var(--ds-border);color:var(--muted);font-size:var(--type-caption);line-height:var(--type-caption-leading)}
+.schedule-fallback-tag{color:var(--ds-warn)}
 .schedules-when,.workflow-when{display:flex;flex-direction:column;gap:12px}
 :is(.schedules-when,.workflow-when,.schedules-segmented)[hidden]{display:none}
 .schedules-hint{color:var(--muted);font-size:var(--type-meta);font-weight:var(--type-meta-weight);white-space:nowrap}
@@ -141,7 +162,7 @@ span.schedule-run-chip .schedule-chip-title{color:inherit}
 
 @media(prefers-contrast:more){.schedules-template,.workflow-step{box-shadow:inset 0 0 0 1px var(--border)}}
 @media(prefers-reduced-motion:reduce){.schedule-row,.schedule-run,.schedule-run-chip,.schedules-template,.schedules-segmented>button{transition:none}}
-@media(max-width:560px){.schedules-field{flex-direction:column;align-items:stretch;gap:4px}.schedules-field>span:first-child{width:auto}.schedule-meta{flex-wrap:wrap}.schedules-note{margin-left:0}}
+@media(max-width:560px){.schedules-field{flex-direction:column;align-items:stretch;gap:4px}.schedules-field>span:first-child{width:auto}.schedules-fallback-row{grid-template-columns:1.5rem minmax(0,1fr)}.schedules-fallback-row>select,.schedules-fallback-row>.schedules-fallback-row-actions{grid-column:2}.schedule-meta{flex-wrap:wrap}.schedules-note{margin-left:0}}
 /* A narrow row keeps one subtitle line: every part may give way with an ellipsis, the thread name
    (a centred button by default, so it is pinned to its start) first. */
 .schedule-meta{overflow:hidden}
@@ -158,3 +179,5 @@ span.schedule-run-chip .schedule-chip-title{color:inherit}
   .schedule-meta>:is(.schedule-thread,.schedule-target){flex:1 1 100%;min-width:0}
   .schedule-meta>:is(.schedule-thread,.schedule-target)+*::before{content:none}
 }
+.schedules-move-up { transform: rotate(180deg); }
+.schedules-defaults-head .schedules-hint { white-space: normal; }

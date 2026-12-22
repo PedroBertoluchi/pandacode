@@ -7,11 +7,13 @@ import Animated from 'react-native-reanimated';
 import { useHostAllows } from '../connect/api/capabilities.ts';
 import { AccessNote } from '../ui/AccessNote.tsx';
 import { deleteSchedule, placeSchedule, refreshSchedules, runScheduleNow, scheduleRuns, setScheduleEnabled, snoozeSchedule, useSchedules } from '../connect/api/schedules.ts';
-import { cadence, isFinished, nextLine, OUTCOME_LABEL, SNOOZES, when, type ScheduleRun, type TaskSchedule } from '../store/schedules.ts';
+import { agentOf, cadence, isFinished, nextLine, OUTCOME_LABEL, SNOOZES, when, type ScheduleRun, type TaskSchedule } from '../store/schedules.ts';
 import { Banner, Button, CardSection, Chip, EmptyState, geometry, Group, haptic, Row, Skeleton, Toggle, type as text, type Tone, useStagger } from '../ui/ds/index.ts';
 import { Glyph } from '../ui/FormParts.tsx';
 import { showActions } from '../ui/Menu.tsx';
 import { PUSHED_HEADER, PushedScroll, usePushedScroll } from '../ui/PushedScroll.tsx';
+import { useModelOptions } from '../ui/models.ts';
+import { targetLabel } from '../ui/schedule-form.ts';
 import { useColors } from '../ui/theme.ts';
 import { HeaderActions } from '../ui/HeaderActions.tsx';
 import { useReloadOnReconnect } from '../ui/useReloadOnReconnect.ts';
@@ -21,13 +23,19 @@ const OUTCOME_TONE: Record<ScheduleRun['outcome'], Tone | undefined> = { started
 const openTask = (device: string, session: string) => router.push({ pathname: '/task/[device]/[session]', params: { device, session } });
 
 function Details({ device, schedule }: { device: string; schedule: TaskSchedule }) {
+  const { harnesses } = useModelOptions(device, '');
   const max = schedule.maxRuns === null ? '' : ` of ${schedule.maxRuns}`;
+  const agent = agentOf(schedule);
+  const chain = schedule.fallbackChain;
   return (
     <Group>
       <Row leading={<Glyph icon={{ ios: 'bubble.left', android: 'chat' }} />} title="Thread" trailing={<Meta>{schedule.sessionTitle}</Meta>} chevron onPress={() => openTask(device, schedule.sessionId)} />
       <Row leading={<Glyph icon={{ ios: 'repeat', android: 'repeat' }} />} title="When" trailing={<Meta>{cadence(schedule)}</Meta>} />
       <Row leading={<Glyph icon={{ ios: 'clock', android: 'schedule' }} />} title="Next run" trailing={<Meta>{nextLine(schedule) || '—'}</Meta>} />
       <Row leading={<Glyph icon={{ ios: 'number', android: 'tag' }} />} title="Runs" trailing={<Meta>{`${schedule.runCount}${max}${schedule.lastRunAt ? ` · last ${when(schedule.lastRunAt)}` : ''}`}</Meta>} />
+      {!!agent && <Row leading={<Glyph icon={{ ios: 'cpu', android: 'memory' }} />} title="Agent" trailing={<Meta>{targetLabel(agent, harnesses)}</Meta>} />}
+      {chain !== undefined && !chain?.length && <Row leading={<Glyph icon={{ ios: 'arrow.uturn.right', android: 'alt_route' }} />} title="Fallback" trailing={<Meta>{chain ? 'Off' : 'Project default'}</Meta>} />}
+      {chain?.map((target, i) => <Row key={i} leading={<Glyph icon={{ ios: 'arrow.uturn.right', android: 'alt_route' }} />} title={`Fallback ${i + 1}`} trailing={<Meta>{targetLabel(target, harnesses)}</Meta>} />)}
       {schedule.createdBy === 'agent' && <Row leading={<Glyph icon={{ ios: 'sparkles', android: 'auto_awesome' }} />} title="Set by an agent" />}
     </Group>
   );
@@ -40,6 +48,8 @@ function Meta({ children }: { children: string }) {
 
 function History({ device, runs, error, onRetry }: { device: string; runs: ScheduleRun[] | null; error: string; onRetry: () => void }) {
   const enter = useStagger(!!runs);
+  const { harnesses } = useModelOptions(device, '');
+  const ranOn = (run: ScheduleRun) => (run.provider ? targetLabel({ provider: run.provider, model: run.model ?? 'default', effort: run.effort }, harnesses) : '');
   if (!runs && error) return <CardSection title="Runs"><Row title="Couldn’t load the runs" subtitle={error} trailing={<Button label="Retry" size="small" variant="plain" onPress={onRetry} />} /></CardSection>;
   if (!runs) return <CardSection title="Runs"><View style={styles.loading}><Skeleton width="60%" /><Skeleton width="45%" /></View></CardSection>;
   if (!runs.length) return <CardSection title="Runs"><Row title="No runs yet" /></CardSection>;
@@ -47,7 +57,7 @@ function History({ device, runs, error, onRetry }: { device: string; runs: Sched
     <CardSection title="Runs">
       {runs.map((run, i) => (
         <Animated.View key={run.id} entering={enter(i)}>
-          <Row title={`Run ${run.sequence}${run.manual ? ' · Run now' : ''}`} subtitle={[when(run.at), run.detail].filter(Boolean).join(' · ')}
+          <Row title={`Run ${run.sequence}${run.manual ? ' · Run now' : ''}`} subtitle={[when(run.at), ranOn(run), run.detail].filter(Boolean).join(' · ')}
             trailing={<Chip label={OUTCOME_LABEL[run.outcome]} tone={OUTCOME_TONE[run.outcome]} />} chevron onPress={() => openTask(device, run.sessionId)} />
         </Animated.View>
       ))}

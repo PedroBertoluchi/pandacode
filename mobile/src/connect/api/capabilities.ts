@@ -77,6 +77,10 @@ export const useHostSupports = (deviceId: string, method: string): boolean =>
 export const useHostAllows = (deviceId: string, method: string): boolean =>
   useCapabilities(s => blockedBy(s[deviceId], method) === null);
 
+/** Whether `device` listed `feature` in its host.hello; false while unknown. */
+export const useHostFeature = (deviceId: string, feature: string): boolean =>
+  useCapabilities(s => { const caps = s[deviceId]; return caps?.kind === 'hello' && caps.features.has(feature); });
+
 /** Why this phone can't use `method` there, or null (also while unknown). */
 export const useHostBlock = (deviceId: string, method: string): Blocked | null =>
   useCapabilities(s => blockedBy(s[deviceId], method));

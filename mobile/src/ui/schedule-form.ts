@@ -1,7 +1,8 @@
 // Pure parts of the New/Edit schedule sheet (src/app/new-schedule.tsx): picker options that keep a
 // saved schedule's own thread, watched thread and one-off time when the recent lists don't hold them,
 // and whether an edit has its schedule yet. No React Native imports, so tests run under Node.
-import { watchable, type TaskSchedule } from '../store/schedules.ts';
+import { watchable, type AgentTarget, type TaskSchedule } from '../store/schedules.ts';
+import { modelLabel } from './model-label.ts';
 
 export interface PickOption { value: string; label: string }
 
@@ -45,6 +46,15 @@ export function onceChoice(presets: readonly OncePreset[], now: number, runAt: n
   }
   return { options, value: options[0]?.value ?? '' };
 }
+
+/** "Claude Code · Opus (high)"; `harnesses` name the ids the host listed. */
+export function targetLabel(target: AgentTarget, harnesses: readonly PickOption[]): string {
+  const name = harnesses.find(h => h.value === target.provider)?.label ?? modelLabel(target.provider);
+  return `${name}${target.model === 'default' ? '' : ` · ${modelLabel(target.model)}`}${target.effort ? ` (${target.effort})` : ''}`;
+}
+
+/** The model a newly picked harness starts on: every harness takes `default`. */
+export const DEFAULT_MODEL: PickOption = { value: 'default', label: 'Default' };
 
 /** An edit (`id` set) is `loading` until the schedule list arrives, then `ready` or `missing`. */
 export type EditState = 'new' | 'loading' | 'ready' | 'missing';

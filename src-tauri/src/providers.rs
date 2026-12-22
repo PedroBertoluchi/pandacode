@@ -67,7 +67,7 @@ pub(crate) mod concurrent_process_tests;
 mod cline;
 mod commandcode;
 mod extra_models;
-mod failure;
+pub(crate) mod failure;
 mod github_copilot;
 mod devin;
 mod cursor;

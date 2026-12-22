@@ -147,12 +147,6 @@ impl CheckoutDir {
         WindowsDir::final_path(file).map_err(std::io::Error::other)
     }
 
-    #[cfg(windows)]
-    pub(crate) fn windows_raw_handle(&self) -> *mut std::ffi::c_void {
-        use std::os::windows::io::AsRawHandle;
-        self.pin.file.as_raw_handle()
-    }
-
     #[cfg(unix)]
     pub(crate) fn child_cwd_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         use std::os::fd::AsFd;

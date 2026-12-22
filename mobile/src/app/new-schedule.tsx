@@ -9,16 +9,17 @@ import { Alert, Platform, StyleSheet, Text, TextInput, View } from 'react-native
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { FEATURE_SHEET_DETENTS, sheetKeyboardPadding } from '../ui/sheet-keyboard.ts';
 import { createSchedule, placeSchedule, refreshSchedules, updateSchedule, useSchedules } from '../connect/api/schedules.ts';
-import { useHostAllows } from '../connect/api/capabilities.ts';
+import { useHostAllows, useHostFeature } from '../connect/api/capabilities.ts';
 import { connect } from '../connect/client.ts';
 import { useTasks } from '../store/index.ts';
-import { DAY_NAMES, draftInput, draftOf, emptyDraft, INTERVALS, KINDS, timeOf, type ScheduleDraft, type ScheduleKind } from '../store/schedules.ts';
+import { DAY_NAMES, draftInput, draftOf, emptyDraft, INTERVALS, KINDS, MAX_FALLBACKS, SCHEDULE_AGENTS, timeOf, type AgentTarget, type ScheduleDraft, type ScheduleKind } from '../store/schedules.ts';
 import { AccessNote } from '../ui/AccessNote.tsx';
 import { Choice } from '../ui/Choice.tsx';
-import { Banner, Chip, EmptyState, geometry, Group, haptic, Row, Toggle, type as text } from '../ui/ds/index.ts';
+import { Banner, Button, Chip, EmptyState, geometry, Group, haptic, Row, Toggle, type as text } from '../ui/ds/index.ts';
 import { Glyph, Note, useSheetTop } from '../ui/FormParts.tsx';
 import { HeaderActions, type HeaderItem } from '../ui/HeaderActions.tsx';
-import { editState, onceChoice, threadOptions, watchOptions as watchChoices } from '../ui/schedule-form.ts';
+import { useModelOptions } from '../ui/models.ts';
+import { DEFAULT_MODEL, editState, onceChoice, threadOptions, watchOptions as watchChoices, withSaved } from '../ui/schedule-form.ts';
 import { useColors } from '../ui/theme.ts';
 import { useDiscardGuard } from '../ui/useDiscardGuard.ts';
 
@@ -76,6 +77,57 @@ function DaysField({ days, change }: { days: number[]; change: (patch: Partial<S
   );
 }
 
+const DEFAULT_EFFORT = { value: '', label: 'Default' };
+const THREAD_AGENT = { value: '', label: 'Thread’s own' };
+const FALLBACK_MODES = [{ value: 'project', label: 'Project default' }, { value: 'off', label: 'Off' }, { value: 'custom', label: 'Custom' }];
+
+/** Agent, model and reasoning rows. `optional` offers the thread's own agent, answered as null. */
+function AgentRows({ device, title, target, optional, onChange }: { device: string; title: string; target: AgentTarget | null; optional?: boolean; onChange: (target: AgentTarget | null) => void }) {
+  const provider = target?.provider ?? '';
+  const { harnesses, models, efforts, error, retry } = useModelOptions(device, provider);
+  const model = target?.model ?? DEFAULT_MODEL.value;
+  const levels = target ? efforts(model) : [];
+  const options = withSaved(harnesses, provider, provider);
+  return (
+    <>
+      <Row leading={<Glyph icon={{ ios: 'cpu', android: 'memory' }} />} title={title}
+        trailing={<Choice label={title} value={provider} options={optional ? [THREAD_AGENT, ...options] : options} onChange={id => onChange(id ? { provider: id, model: DEFAULT_MODEL.value, effort: null } : null)} />} />
+      {!!target && (
+        <Row leading={<Glyph icon={{ ios: 'sparkles', android: 'auto_awesome' }} />} title="Model"
+          trailing={<Choice label={`${title} model`} value={model} options={withSaved(models.some(m => m.value === DEFAULT_MODEL.value) ? models : [DEFAULT_MODEL, ...models], model, model)} onChange={id => onChange({ ...target, model: id, effort: null })} />} />
+      )}
+      {!!target && (levels.length > 0 || !!target.effort) && (
+        <Row leading={<Glyph icon={{ ios: 'speedometer', android: 'speed' }} />} title="Reasoning"
+          trailing={<Choice label={`${title} reasoning`} value={target.effort ?? ''} options={withSaved([DEFAULT_EFFORT, ...levels], target.effort, target.effort && target.effort[0].toUpperCase() + target.effort.slice(1))} onChange={effort => onChange({ ...target, effort: effort || null })} />} />
+      )}
+      {!!error && <Row title="Couldn’t load the agents" subtitle={error} trailing={<Button label="Retry" size="small" variant="plain" onPress={retry} />} />}
+    </>
+  );
+}
+
+function FallbackFields({ device, primary, list, change }: { device: string; primary?: string; list: AgentTarget[] | null; change: (patch: Partial<ScheduleDraft>) => void }) {
+  const { harnesses } = useModelOptions(device, '');
+  const mode = list === null ? 'project' : list.length ? 'custom' : 'off';
+  const add = () => {
+    const unused = harnesses.find(h => h.value !== primary && !list?.some(target => target.provider === h.value)) ?? harnesses[0];
+    if (unused) change({ fallbacks: [...(list ?? []), { provider: unused.value, model: DEFAULT_MODEL.value, effort: null }] });
+  };
+  return (
+    <>
+      <Group title="If that agent can’t run" footer={<Note>Tried in order when it hits a limit, is signed out or is down.</Note>}>
+        <Row leading={<Glyph icon={{ ios: 'arrow.uturn.right', android: 'alt_route' }} />} title="Fallback"
+          trailing={<Choice label="Fallback" value={mode} options={FALLBACK_MODES} onChange={next => (next === 'custom' ? add() : change({ fallbacks: next === 'off' ? [] : null }))} />} />
+        {mode === 'custom' && (list?.length ?? 0) < MAX_FALLBACKS && <Row leading={<Glyph icon={{ ios: 'plus', android: 'add' }} />} title="Add another" onPress={add} />}
+      </Group>
+      {(list ?? []).map((target, index) => (
+        <Group key={index} title={`Fallback ${index + 1}`} trailing={<Button label="Remove" size="small" variant="plain" onPress={() => change({ fallbacks: (list ?? []).filter((_, i) => i !== index) })} />}>
+          <AgentRows device={device} title="Agent" target={target} onChange={next => next && change({ fallbacks: (list ?? []).map((t, i) => (i === index ? next : t)) })} />
+        </Group>
+      ))}
+    </>
+  );
+}
+
 const CANCEL: HeaderItem = { label: 'Cancel', onPress: () => router.back() };
 
 export default function NewSchedule() {
@@ -103,6 +155,7 @@ export default function NewSchedule() {
   const seeded = !params.id || seededId !== null;
   const method = params.id ? 'schedules.update' : 'schedules.create';
   const allowed = useHostAllows(device, method);
+  const agents = useHostFeature(device, SCHEDULE_AGENTS);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const release = useDiscardGuard(JSON.stringify(draft) !== JSON.stringify(seed), { message: editing ? 'Your changes to this schedule aren’t saved.' : 'This schedule isn’t created yet.' });
@@ -115,7 +168,7 @@ export default function NewSchedule() {
   const threads = threadOptions(tasks, editing);
 
   const save = async () => {
-    const checked = draftInput({ ...draft, sessionId });
+    const checked = draftInput({ ...draft, sessionId }, Date.now(), agents);
     if ('error' in checked) {
       haptic('error');
       setError(checked.error);
@@ -182,6 +235,12 @@ export default function NewSchedule() {
             </>
           )}
         </Group>
+        {agents && (
+          <Group title="Runs on">
+            <AgentRows device={device} title="Agent" target={draft.agent} optional onChange={agent => change({ agent })} />
+          </Group>
+        )}
+        {agents && <FallbackFields device={device} primary={draft.agent?.provider} list={draft.fallbacks} change={change} />}
         {draft.kind !== 'once' && (
           <Group footer={<Note>Leave empty to run until removed.</Note>}>
             <Row leading={<Glyph icon={{ ios: 'number', android: 'tag' }} />} title="Max runs" trailing={(

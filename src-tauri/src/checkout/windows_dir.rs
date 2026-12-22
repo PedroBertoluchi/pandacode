@@ -219,7 +219,7 @@ pub(crate) fn rename_by_handle(
 ) -> Result<()> {
     use std::{
         mem::{offset_of, size_of},
-        os::windows::{ffi::OsStrExt, io::AsRawHandle},
+        os::windows::ffi::OsStrExt,
     };
     const FILE_RENAME_INFO: i32 = 3;
     #[repr(C)]
@@ -231,20 +231,20 @@ pub(crate) fn rename_by_handle(
     }
 
     filename_component(name)?;
+    // Some Windows builds refuse a name relative to a directory handle (error 87). The full path is
+    // as safe here: the pin holds the folder and its ancestors open without delete sharing.
     let mut info = Box::new(RenameInfo {
         replace_if_exists: u32::from(replace_if_exists),
-        root_directory: pin.file.as_raw_handle(),
+        root_directory: std::ptr::null_mut(),
         name_length: 0,
         name: [0; 32768],
     });
-    let mut length = 0;
-    for unit in std::ffi::OsStr::new(name).encode_wide() {
-        if length == info.name.len() - 1 {
-            return Err("Design publication path is too long.".into());
-        }
-        info.name[length] = unit;
-        length += 1;
+    let target: Vec<u16> = pin.canonical.join(name).as_os_str().encode_wide().collect();
+    let length = target.len();
+    if length >= info.name.len() {
+        return Err("Design publication path is too long.".into());
     }
+    info.name[..length].copy_from_slice(&target);
     info.name_length = (length * size_of::<u16>()) as u32;
     let size = offset_of!(RenameInfo, name) + (length + 1) * size_of::<u16>();
     set_file_information(

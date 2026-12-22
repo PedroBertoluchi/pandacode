@@ -28,7 +28,7 @@ function routes(dir: string): string[] {
 
 test('routes put header buttons and menus through HeaderActions, so Android draws them', () => {
   const offenders = routes(app)
-    .map(path => ({ name: relative(app, path), source: readFileSync(path, 'utf8') }))
+    .map(path => ({ name: relative(app, path).replaceAll('\\', '/'), source: readFileSync(path, 'utf8') }))
     .filter(({ name, source }) => TOOLBAR_ITEM.test(source) && !(name in ALLOWED))
     .map(({ name }) => name);
   assert.deepEqual(offenders, [], `Use HeaderActions (src/ui/HeaderActions.tsx) instead of Stack.Toolbar.Button/Menu in: ${offenders.join(', ')}`);

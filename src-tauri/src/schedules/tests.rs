@@ -138,9 +138,12 @@ fn the_agent_plan_skips_threads_this_computer_does_not_run() {
     let pinned = create(&store, &every(Some("codex"), Some("gpt-5.2-codex")), "user", None, NOW).unwrap();
     let plain = once(&store);
     assert_eq!(super::firing::agent_plan(&plain, crate::SendTarget::Local, false), super::firing::AgentPlan::Keep);
+    for (target, cloud) in [(crate::SendTarget::Team, false), (crate::SendTarget::Mirror, false), (crate::SendTarget::Local, true)] {
+        assert_eq!(super::firing::agent_plan(&plain, target, cloud), super::firing::AgentPlan::Elsewhere);
+    }
     assert_eq!(
         super::firing::agent_plan(&pinned, crate::SendTarget::Local, false),
-        super::firing::AgentPlan::Switch { provider: "codex".into(), model: "gpt-5.2-codex".into() }
+        super::firing::AgentPlan::Switch { provider: "codex".into(), model: "gpt-5.2-codex".into(), effort: None }
     );
     assert_eq!(super::firing::agent_plan(&pinned, crate::SendTarget::Team, false), super::firing::AgentPlan::Skip(super::firing::AGENT_TEAM_SKIP));
     assert_eq!(super::firing::agent_plan(&pinned, crate::SendTarget::Mirror, false), super::firing::AgentPlan::Skip(super::firing::AGENT_REMOTE_SKIP));
@@ -168,14 +171,104 @@ fn opening_adds_the_agent_columns_to_an_older_database() {
         let store = store_at(&path);
         once(&store);
         // Additive: dropping them leaves `user_version` at 37, and opening restores them.
-        store.db.execute_batch("ALTER TABLE task_schedules DROP COLUMN agent_provider; ALTER TABLE task_schedules DROP COLUMN agent_model; PRAGMA user_version=37;").unwrap();
+        store.db.execute_batch(
+            "ALTER TABLE task_schedules DROP COLUMN agent_provider;
+             ALTER TABLE task_schedules DROP COLUMN agent_model;
+             ALTER TABLE task_schedules DROP COLUMN agent_effort;
+             ALTER TABLE task_schedules DROP COLUMN agent_fallbacks;
+             ALTER TABLE task_schedule_runs DROP COLUMN provider;
+             ALTER TABLE task_schedule_runs DROP COLUMN model;
+             ALTER TABLE task_schedule_runs DROP COLUMN effort;
+             ALTER TABLE task_schedule_runs DROP COLUMN fallback_from;
+             PRAGMA user_version=37;",
+        ).unwrap();
     }
     let store = Store::open(&path).unwrap();
     assert_eq!(store.db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), crate::storage::SCHEMA_VERSION);
     let schedule = list(&store, None).unwrap().remove(0);
-    assert_eq!((schedule.agent_provider, schedule.agent_model), (None, None));
+    assert_eq!((&schedule.agent_provider, &schedule.agent_model, &schedule.agent_effort, &schedule.fallback_chain), (&None, &None, &None, &None));
+    let run = record_run(&store, &schedule, NOW, "started", "ok", false).unwrap();
+    assert_eq!((run.provider, run.model, run.effort, run.fallback_from), (None, None, None, None));
     drop(store);
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_schedule_validates_effort_and_fallback_chains() {
+    let store = store();
+    let effort_without_agent = create(&store, &ScheduleInput { agent_effort: Some("high".into()), ..every(None, None) }, "user", None, NOW);
+    assert_eq!(effort_without_agent.unwrap_err(), "Pick an agent and model to set its reasoning effort.");
+
+    let bad_effort = create(&store, &ScheduleInput { agent_effort: Some("turbo".into()), ..every(Some("claude"), Some("opus")) }, "user", None, NOW);
+    assert!(bad_effort.unwrap_err().contains("reasoning effort"));
+
+    let unknown_fb = create(&store, &ScheduleInput {
+        fallback_chain: Some(vec![AgentFallback { provider: "nope".into(), model: "x".into(), effort: None }]),
+        ..every(Some("claude"), Some("opus"))
+    }, "user", None, NOW);
+    assert!(unknown_fb.unwrap_err().contains("Unknown fallback agent"));
+
+    let too_many = (0..9)
+        .map(|i| AgentFallback { provider: "codex".into(), model: format!("m-{i}"), effort: Some("medium".into()) })
+        .collect::<Vec<_>>();
+    assert!(create(&store, &ScheduleInput { fallback_chain: Some(too_many), ..every(Some("claude"), Some("opus")) }, "user", None, NOW).is_err());
+
+    let chain = vec![
+        AgentFallback { provider: "codex".into(), model: "gpt-5.2-codex".into(), effort: Some("medium".into()) },
+        AgentFallback { provider: "codex".into(), model: "gpt-5.2-codex".into(), effort: Some("medium".into()) },
+        AgentFallback { provider: "antigravity".into(), model: "gemini-3-pro".into(), effort: Some("high".into()) },
+    ];
+    let saved = create(&store, &ScheduleInput {
+        agent_effort: Some("high".into()),
+        fallback_chain: Some(chain),
+        ..every(Some("claude"), Some("opus"))
+    }, "user", None, NOW).unwrap();
+    assert_eq!(saved.agent_effort.as_deref(), Some("high"));
+    // Duplicate entries are collapsed while preserving order.
+    let fb = saved.fallback_chain.as_ref().unwrap();
+    assert_eq!(fb.len(), 2);
+    assert_eq!((fb[0].provider.as_str(), fb[0].effort.as_deref()), ("codex", Some("medium")));
+    assert_eq!((fb[1].provider.as_str(), fb[1].effort.as_deref()), ("antigravity", Some("high")));
+
+    // Explicit empty chain opts out of project defaults.
+    let opted_out = update(&store, &saved.id, &ScheduleInput { fallback_chain: Some(vec![]), ..every(Some("claude"), Some("opus")) }, NOW).unwrap();
+    assert_eq!(opted_out.fallback_chain, Some(vec![]));
+}
+
+#[test]
+fn fallback_resolution_prefers_schedule_override_over_project_default() {
+    let store = store();
+    let project_chain = vec![AgentFallback { provider: "codex".into(), model: "gpt-5.2-codex".into(), effort: Some("medium".into()) }];
+    let mut cfg = settings(&store).unwrap();
+    cfg.project_fallback_chains.insert("p1".into(), project_chain);
+    set_settings(&store, &cfg).unwrap();
+
+    let inherited = create(&store, &every(Some("claude"), Some("opus")), "user", None, NOW).unwrap();
+    let resolved = fallback::resolve_chain(&store, &inherited);
+    assert_eq!(resolved, vec![AgentTarget::new("codex", "gpt-5.2-codex", Some("medium".into()))]);
+
+    let opted_out = create(&store, &ScheduleInput { fallback_chain: Some(vec![]), ..every(Some("claude"), Some("opus")) }, "user", None, NOW).unwrap();
+    assert!(fallback::resolve_chain(&store, &opted_out).is_empty());
+
+    let custom = create(&store, &ScheduleInput {
+        fallback_chain: Some(vec![AgentFallback { provider: "antigravity".into(), model: "gemini-3-pro".into(), effort: Some("high".into()) }]),
+        ..every(Some("claude"), Some("opus"))
+    }, "user", None, NOW).unwrap();
+    assert_eq!(fallback::resolve_chain(&store, &custom), vec![AgentTarget::new("antigravity", "gemini-3-pro", Some("high".into()))]);
+}
+
+#[test]
+fn run_history_logs_provider_model_effort_and_fallback_source() {
+    let store = store();
+    let schedule = once(&store);
+    let target = AgentTarget::new("codex", "gpt-5.2-codex", Some("medium".into()));
+    let logged = record_run_with_agent(&store, &schedule, NOW, "started", "Fallback turn", false, Some((&target, Some("claude · opus (high)")))).unwrap();
+    assert_eq!(logged.provider.as_deref(), Some("codex"));
+    assert_eq!(logged.model.as_deref(), Some("gpt-5.2-codex"));
+    assert_eq!(logged.effort.as_deref(), Some("medium"));
+    assert_eq!(logged.fallback_from.as_deref(), Some("claude · opus (high)"));
+    let fetched = runs(&store, None, Some(&schedule.id), 5).unwrap();
+    assert_eq!(fetched, vec![logged]);
 }
 
 #[test]
