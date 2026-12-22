@@ -6,7 +6,7 @@ use crate::{providers::failure::FailureClass, storage::Store};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 pub(crate) const MAX_FALLBACKS: usize = 8;
 const MAX_REASON_CHARS: usize = 240;
@@ -51,10 +51,13 @@ impl AgentTarget {
 
 /// Whether `error` means `provider` itself cannot serve the run: a usage limit, a login that
 /// ran out, a provider outage or a harness that is not installed. Any other failure belongs to
-/// the work and would fail the same way on every agent.
+/// the work (a missing folder included) and would fail the same way on every agent.
 pub(crate) fn provider_is_down(provider: &str, error: &str) -> bool {
-    crate::providers::failure::classify(provider, error) != FailureClass::Other
-        || error.to_ascii_lowercase().contains("not installed")
+    let lower = error.to_ascii_lowercase();
+    !lower.contains("folder is unavailable")
+        && (crate::providers::failure::classify(provider, error) != FailureClass::Other
+            || crate::claude_reserve::confirmed_limit(error)
+            || lower.contains("not installed"))
 }
 
 /// Returns the effective fallback chain for a schedule: its own override when
@@ -129,6 +132,8 @@ pub(crate) struct ActiveFallbackRun {
     pub schedule: TaskSchedule,
     pub manual: bool,
     pub prompt: String,
+    /// The exact message sent, which tells this run's turn from any other turn of the thread.
+    pub sent: String,
     pub current: AgentTarget,
     pub remaining: VecDeque<AgentTarget>,
     pub turn_message_id: Option<i64>,
@@ -156,24 +161,23 @@ pub(crate) fn register_pending(session_id: &str, run: ActiveFallbackRun) {
     }
 }
 
-pub(crate) fn bind_turn(session_id: &str, turn_message_id: i64) {
+/// Ties the pending chain to the turn that carries its message; another message admitted first
+/// (the user's, say) leaves it alone.
+pub(crate) fn bind_turn(session_id: &str, turn_message_id: i64, text: &str) {
     if turn_message_id <= 0 {
         return;
     }
     if let Ok(mut map) = ACTIVE_RUNS.lock() {
-        if let Some(entry) = map.get_mut(session_id) {
-            if entry.turn_message_id.is_none() {
-                entry.turn_message_id = Some(turn_message_id);
-            }
+        if let Some(entry) = map.get_mut(session_id).filter(|entry| entry.turn_message_id.is_none() && entry.sent == text) {
+            entry.turn_message_id = Some(turn_message_id);
         }
     }
 }
 
+/// Forgets the chain of a message that was not accepted.
 pub(crate) fn clear_pending(session_id: &str) {
     if let Ok(mut map) = ACTIVE_RUNS.lock() {
-        if map.get(session_id).is_some_and(|entry| entry.turn_message_id.is_none()) {
-            map.remove(session_id);
-        }
+        map.remove(session_id);
     }
 }
 
@@ -191,10 +195,7 @@ pub(crate) fn take_retry(
 ) -> Option<FallbackRetry> {
     let entry = {
         let mut map = ACTIVE_RUNS.lock().ok()?;
-        let matches = map
-            .get(session_id)
-            .is_some_and(|item| item.turn_message_id == Some(turn_message_id) || item.turn_message_id.is_none());
-        if !matches {
+        if map.get(session_id)?.turn_message_id != Some(turn_message_id) {
             return None;
         }
         map.remove(session_id)?
@@ -231,6 +232,33 @@ pub(super) fn switch_session(store: &Store, session_id: &str, next: &AgentTarget
     Ok(())
 }
 
+/// Why a run whose agent failed must not go on: its schedule was deleted or every schedule is paused.
+fn withdrawn(store: &Store, retry: &FallbackRetry) -> Option<&'static str> {
+    if retry.manual {
+        return None;
+    }
+    if super::get(store, &retry.schedule.id).is_err() {
+        return Some("the schedule was deleted");
+    }
+    settings(store).is_ok_and(|settings| settings.paused).then_some("schedules are paused")
+}
+
+/// Leaves the run in the thread's queue when the thread is not free for the next agent (another
+/// turn or a harness console has it, or PandaCode is closing): that is no failure of an agent.
+fn queue_retry(app: &tauri::AppHandle, store: &Mutex<Store>, session_id: &str, retry: &FallbackRetry, failed: &AgentTarget) {
+    if let Ok(store) = store.lock() {
+        let (outcome, detail) = match crate::message_queue::add(&store, session_id, &retry.prompt, &serde_json::json!([])) {
+            Ok(_) => ("queued", format!("{} could not finish the run. Queued: the thread was not free for a fallback", failed.label())),
+            Err(error) => ("failed", error),
+        };
+        let detail = super::note_outcome(&store, &retry.schedule, (outcome == "failed").then_some(detail.as_str())).ok().filter(|_| outcome == "failed").unwrap_or(detail);
+        let run_schedule = TaskSchedule { session_id: session_id.to_owned(), ..retry.schedule.clone() };
+        let _ = super::record_run_with_agent(&store, &run_schedule, crate::storage::now(), outcome, &detail, retry.manual, None);
+    }
+    let _ = app.emit("queue-changed", serde_json::json!({"sessionId": session_id}));
+    super::changed(app, Some(&retry.schedule.session_id));
+}
+
 /// Retries a rate-limited scheduled run on the next configured fallback target(s).
 /// Runs outside the run teardown locks (same pattern as `claude_reserve::launch`).
 pub(crate) fn launch(
@@ -245,18 +273,20 @@ pub(crate) fn launch(
 
     while let Some(next) = retry.remaining.pop_front() {
         let now = crate::storage::now();
-        let switch_res = {
+        if crate::run_requests::lock_agents(&state.agents).is_ok_and(|agents| agents.contains_key(&session_id)) {
+            return queue_retry(&app, &state.store, &session_id, &retry, &failed_target);
+        }
+        {
             let Ok(store) = state.store.lock() else {
                 last_error = "Could not lock store to apply fallback.".into();
                 break;
             };
-            if is_target_currently_limited(&store, &session_id, &next, now) {
-                last_error = format!("{} is already rate-limited", next.label());
-                failed_target = next;
-                continue;
+            if let Some(reason) = withdrawn(&store, &retry) {
+                last_error = reason.into();
+                break;
             }
-            if let Err(err) = switch_session(&store, &session_id, &next) {
-                last_error = format!("Could not switch to {}: {err}", next.label());
+            // A target passed over never ran: the note and the history keep naming the one that failed.
+            if is_target_currently_limited(&store, &session_id, &next, now) || switch_session(&store, &session_id, &next).is_err() {
                 continue;
             }
             let _ = store.message(
@@ -269,10 +299,6 @@ pub(crate) fn launch(
                     next.label()
                 ),
             );
-            Ok::<(), String>(())
-        };
-        if switch_res.is_err() {
-            continue;
         }
         let handoff = handoff_note(&failed_target, &next, &last_error);
         let text = format!("{handoff}\n\n{}", retry.prompt);
@@ -282,6 +308,7 @@ pub(crate) fn launch(
                 schedule: retry.schedule.clone(),
                 manual: retry.manual,
                 prompt: retry.prompt.clone(),
+                sent: text.clone(),
                 current: next.clone(),
                 remaining: retry.remaining.clone(),
                 turn_message_id: None,
@@ -298,6 +325,11 @@ pub(crate) fn launch(
         .await;
         match send_res {
             Ok(()) => {
+                // The failed turn held the thread's queue; the run goes on, so what waits there may too.
+                if let Some(seq) = crate::message_queue::clear_queue_hold_if(&session_id, &["limited", "reset", "failed"]) {
+                    let _ = app.emit("queue-changed", serde_json::json!({"sessionId": session_id, "held": false, "holdSeq": seq}));
+                    crate::headless::queue_changed(&app, &session_id);
+                }
                 if let Ok(store) = state.store.lock() {
                     let from_label = failed_target.label();
                     let detail = format!("Fallback to {} after {} failed", next.label(), from_label);
@@ -318,6 +350,10 @@ pub(crate) fn launch(
                 }
                 super::changed(&app, Some(&retry.schedule.session_id));
                 return;
+            }
+            Err(error) if matches!(error.as_str(), crate::ALREADY_RUNNING_ERROR | crate::CONSOLE_RUNNING_ERROR | crate::SHUTDOWN_ERROR) => {
+                clear_pending(&session_id);
+                return queue_retry(&app, &state.store, &session_id, &retry, &failed_target);
             }
             Err(error) => {
                 clear_pending(&session_id);
@@ -363,11 +399,13 @@ mod tests {
             schedule,
             manual: false,
             prompt: "Check build".into(),
+            sent: "Check build".into(),
             current: target("claude"),
             remaining: VecDeque::from([target("codex"), target("antigravity")]),
             turn_message_id: None,
         });
-        bind_turn(session_id, turn);
+        bind_turn(session_id, turn - 1, "A message of the user");
+        bind_turn(session_id, turn, "Check build");
     }
 
     #[test]
@@ -382,7 +420,7 @@ mod tests {
         ] {
             assert!(provider_is_down("claude", error), "{error}");
         }
-        for error in ["", "The build failed: 3 tests are red", "Approval denied"] {
+        for error in ["", "The build failed: 3 tests are red", "Approval denied", "Project folder is unavailable."] {
             assert!(!provider_is_down("claude", error), "{error}");
         }
     }
@@ -418,5 +456,9 @@ mod tests {
             assert!(take_retry(sid, 8, successful, stopped, limited, error).is_none());
             assert!(!ACTIVE_RUNS.lock().unwrap().contains_key(sid), "a finished turn is forgotten");
         }
+
+        pending(sid, 9, schedule);
+        clear_pending(sid);
+        assert!(take_retry(sid, 9, false, false, true, limit).is_none(), "a refused message leaves nothing behind");
     }
 }

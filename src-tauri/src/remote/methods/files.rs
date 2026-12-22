@@ -1264,29 +1264,28 @@ fn windows_rename_by_handle(
         name_length: u32,
         name: [u16; 32768],
     }
+    // Some Windows builds refuse a name relative to a directory handle (error 87). The full path is
+    // as safe here: the parent is held open without delete sharing, so it cannot be swapped.
     let mut info = Box::new(RenameInfo {
         replace_if_exists: u32::from(replace_if_exists),
-        root_directory: parent.windows_raw_handle(),
+        root_directory: std::ptr::null_mut(),
         name_length: 0,
         name: [0; 32768],
     });
-    let mut length = 0usize;
-    for unit in name.encode_wide() {
-        if matches!(unit, 0 | 47 | 58 | 92) || length == info.name.len() - 1 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "Invalid destination file name.",
-            ));
-        }
-        info.name[length] = unit;
-        length += 1;
-    }
-    if length == 0 || name == "." || name == ".." {
+    let target: Vec<u16> = parent.canonical_path().join(name).as_os_str().encode_wide().collect();
+    let length = target.len();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || length >= info.name.len()
+        || name.encode_wide().any(|unit| matches!(unit, 0 | 47 | 58 | 92))
+    {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "Invalid destination file name.",
         ));
     }
+    info.name[..length].copy_from_slice(&target);
     info.name_length = (length * size_of::<u16>()) as u32;
     let size = offset_of!(RenameInfo, name) + (length + 1) * size_of::<u16>();
     windows_set_file_information(

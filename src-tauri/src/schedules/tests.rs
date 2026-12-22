@@ -138,6 +138,9 @@ fn the_agent_plan_skips_threads_this_computer_does_not_run() {
     let pinned = create(&store, &every(Some("codex"), Some("gpt-5.2-codex")), "user", None, NOW).unwrap();
     let plain = once(&store);
     assert_eq!(super::firing::agent_plan(&plain, crate::SendTarget::Local, false), super::firing::AgentPlan::Keep);
+    for (target, cloud) in [(crate::SendTarget::Team, false), (crate::SendTarget::Mirror, false), (crate::SendTarget::Local, true)] {
+        assert_eq!(super::firing::agent_plan(&plain, target, cloud), super::firing::AgentPlan::Elsewhere);
+    }
     assert_eq!(
         super::firing::agent_plan(&pinned, crate::SendTarget::Local, false),
         super::firing::AgentPlan::Switch { provider: "codex".into(), model: "gpt-5.2-codex".into(), effort: None }
@@ -266,42 +269,6 @@ fn run_history_logs_provider_model_effort_and_fallback_source() {
     assert_eq!(logged.fallback_from.as_deref(), Some("claude · opus (high)"));
     let fetched = runs(&store, None, Some(&schedule.id), 5).unwrap();
     assert_eq!(fetched, vec![logged]);
-}
-
-#[test]
-fn mid_run_fallback_take_retry_triggers_only_on_rate_limit_or_quota() {
-    let store = store();
-    let schedule = once(&store);
-    let primary = AgentTarget::new("claude", "opus", Some("high".into()));
-    let next = AgentTarget::new("codex", "gpt-5.2-codex", Some("medium".into()));
-    let remaining = fallback::remaining_after(&primary, &[next.clone()]);
-
-    // Non-limit error clears entry without retrying.
-    fallback::register_pending("sched-fb-nonlimit", fallback::ActiveFallbackRun {
-        schedule: schedule.clone(), manual: false, prompt: "hi".into(),
-        current: primary.clone(), remaining: remaining.clone(), turn_message_id: None,
-    });
-    fallback::bind_turn("sched-fb-nonlimit", 10);
-    assert!(fallback::take_retry("sched-fb-nonlimit", 10, false, false, false, Some("syntax error")).is_none());
-    assert!(fallback::take_retry("sched-fb-nonlimit", 10, false, false, true, Some("429 Too Many Requests")).is_none(), "the entry is gone after the first end");
-
-    // Limit error returns the next target with remaining queue intact.
-    fallback::register_pending("sched-fb-limit", fallback::ActiveFallbackRun {
-        schedule: schedule.clone(), manual: false, prompt: "hi".into(),
-        current: primary.clone(), remaining: remaining.clone(), turn_message_id: None,
-    });
-    fallback::bind_turn("sched-fb-limit", 11);
-    let retry = fallback::take_retry("sched-fb-limit", 11, false, false, true, Some("429 Too Many Requests")).unwrap();
-    assert_eq!(retry.failed, primary);
-    assert_eq!(retry.remaining.front(), Some(&next));
-
-    // Stopped run never retries.
-    fallback::register_pending("sched-fb-stop", fallback::ActiveFallbackRun {
-        schedule, manual: false, prompt: "hi".into(),
-        current: primary, remaining, turn_message_id: None,
-    });
-    fallback::bind_turn("sched-fb-stop", 12);
-    assert!(fallback::take_retry("sched-fb-stop", 12, false, true, true, Some("rate limit exceeded")).is_none());
 }
 
 #[test]

@@ -195,6 +195,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
   let repeat: 'next' | 'every' = 'next', confirming: string | null = null;
   let editorFallbackMode: FallbackMode = 'inherit', editorFallbacks: AgentFallback[] = [];
   let defaultFallbacks: AgentFallback[] = [];
+  let defaultSeed = '';
   let loaded = false, disposed = false, busy = false, intent = options.intent, menu: (() => void) | undefined;
   const unsubscribes: (() => void)[] = [];
 
@@ -310,6 +311,10 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
   function syncDefaultFallbacksFromSettings(): void {
     const projectId = defaultProject.value || projects[0]?.id || '';
     const saved = settings?.projectFallbackChains?.[projectId] ?? [];
+    // A refresh (a schedule fired) that brings the same saved chain keeps the edits not saved yet.
+    const seed = JSON.stringify([projectId, saved]);
+    if (seed === defaultSeed) { renderProjectDefaults(); return; }
+    defaultSeed = seed;
     defaultFallbacks = saved.map(entry => ({ ...entry }));
     renderProjectDefaults();
   }

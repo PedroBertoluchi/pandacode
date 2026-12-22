@@ -585,7 +585,7 @@ fn reserve_in_place(project_id: &str, busy: impl FnOnce() -> Result<bool>) -> Re
 }
 
 fn reserve_folder_start(state: &AppState, project: &Project) -> Result<Reservation> {
-    let (agents, _mode_gate) = crate::lock_agents_with_mode_gate(&state.agents)?;
+    let (_agents, _mode_gate) = crate::lock_agents_with_mode_gate(&state.agents)?;
     let store = state.store.lock().map_err(|e| e.to_string())?;
     if store.project(&project.id)?.path != project.path {
         return Err("The project folder changed before the task started. Try again.".into());
@@ -594,7 +594,9 @@ fn reserve_folder_start(state: &AppState, project: &Project) -> Result<Reservati
         return Err("Close this project's harness consoles before starting it from the phone.".into());
     }
     let mut pending = FOLDER_STARTS.lock().map_err(|e| e.to_string())?;
-    if pending.iter().any(|(id, _)| id == &project.id) || busy_in_place_locked(&agents, &store, &project.id)? {
+    // Agents already working there do not refuse it: a folder without Git has no worktree to offer
+    // instead, and the desktop starts another task there too.
+    if pending.iter().any(|(id, _)| id == &project.id) {
         return Err(folder_busy(project));
     }
     pending.push((project.id.clone(), None));
@@ -1174,9 +1176,15 @@ mod tests {
                 let _console = crate::terminal::register_test_harness(&console_task.id, "ask", folder);
                 let error = reserve_folder_start(&state, &project).err().unwrap();
                 assert!(error.contains("Close this project's harness consoles"), "{error}");
+                drop(_console);
+                // Another agent already working in the folder does not refuse the start.
+                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                let agent = crate::RunningAgent::new(tx, Arc::new(std::sync::atomic::AtomicBool::new(false)));
+                crate::run_requests::lock_agents(&state.agents).unwrap().insert(console_task.id.clone(), agent);
             }
             let (branch, worktree, note, reservation) =
                 prepare(&state, &project, &start.target, false, start.worktree, start.branch.as_deref(), &cancel, trust).unwrap();
+            crate::run_requests::lock_agents(&state.agents).unwrap().clear();
             assert_eq!(branch.as_deref(), expected_branch);
             assert!(worktree.is_none() && note.is_none());
             let reservation = reservation.unwrap();

@@ -8389,7 +8389,7 @@ async fn start_prepared_run(
     let RunIo { rx, own_input, stopped } = io;
     let session_id = config.session_id.clone();
     // Bind any pending scheduled fallback chain to this exact turn.
-    schedules::fallback::bind_turn(&session_id, turn_message_id);
+    schedules::fallback::bind_turn(&session_id, turn_message_id, &attachment_text);
     // Admitted: an automatic follow-up of this run takes its origin.
     turn_origin::record_run(&session_id, origin);
     if !cloud_attach && turn_message_id > 0 && (!attachment_ids.is_empty() || attachment_text.contains("(moodboard ID: ")) {

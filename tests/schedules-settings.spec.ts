@@ -79,6 +79,10 @@ test('a schedule exposes reasoning effort and fallback chain selectors, and inhe
   await defaults.getByRole('combobox', { name: 'Fallback 1 provider', exact: true }).selectOption('codex');
   await expect(defaults.getByRole('combobox', { name: 'Fallback 1 reasoning effort', exact: true })).toBeVisible();
   await defaults.getByRole('combobox', { name: 'Fallback 1 reasoning effort', exact: true }).selectOption('medium');
+  // A refresh (a run ending) keeps the edit that was not saved yet.
+  await row(page, 'Check the CI run').getByRole('checkbox', { name: 'Check the CI run', exact: true }).click();
+  await expect(row(page, 'Check the CI run').getByRole('checkbox', { name: 'Check the CI run', exact: true })).not.toBeChecked();
+  await expect(defaults.getByRole('combobox', { name: 'Fallback 1 provider', exact: true })).toHaveValue('codex');
   await defaults.getByRole('button', { name: 'Save default', exact: true }).click();
 
   await panel(page).getByRole('button', { name: 'New schedule', exact: true }).click();

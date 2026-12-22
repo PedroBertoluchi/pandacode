@@ -105,11 +105,11 @@ function AgentRows({ device, title, target, optional, onChange }: { device: stri
   );
 }
 
-function FallbackFields({ device, list, change }: { device: string; list: AgentTarget[] | null; change: (patch: Partial<ScheduleDraft>) => void }) {
+function FallbackFields({ device, primary, list, change }: { device: string; primary?: string; list: AgentTarget[] | null; change: (patch: Partial<ScheduleDraft>) => void }) {
   const { harnesses } = useModelOptions(device, '');
   const mode = list === null ? 'project' : list.length ? 'custom' : 'off';
   const add = () => {
-    const unused = harnesses.find(h => !list?.some(target => target.provider === h.value)) ?? harnesses[0];
+    const unused = harnesses.find(h => h.value !== primary && !list?.some(target => target.provider === h.value)) ?? harnesses[0];
     if (unused) change({ fallbacks: [...(list ?? []), { provider: unused.value, model: DEFAULT_MODEL.value, effort: null }] });
   };
   return (
@@ -240,7 +240,7 @@ export default function NewSchedule() {
             <AgentRows device={device} title="Agent" target={draft.agent} optional onChange={agent => change({ agent })} />
           </Group>
         )}
-        {agents && <FallbackFields device={device} list={draft.fallbacks} change={change} />}
+        {agents && <FallbackFields device={device} primary={draft.agent?.provider} list={draft.fallbacks} change={change} />}
         {draft.kind !== 'once' && (
           <Group footer={<Note>Leave empty to run until removed.</Note>}>
             <Row leading={<Glyph icon={{ ios: 'number', android: 'tag' }} />} title="Max runs" trailing={(

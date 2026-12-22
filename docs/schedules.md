@@ -53,6 +53,10 @@ A schedule can list up to 8 fallback agents, each with a model and an effort. A 
 - Every attempt is a row in the run history. An `after` schedule waits for the last agent, not for the one that failed.
 - When the list runs out, the task ends with the last error.
 - `claude_reserve` (one Codex model for any chat) stays separate and is not used for a run that still has a fallback agent.
+- A thread that belongs to a team, to another computer or to the cloud never uses the chain: a lost link there does not prove that the message was not taken.
+- A run queued behind other work, or held back because its thread got busy, showed a console or PandaCode was closing, goes through the message queue and has no fallback.
+- Deleting or pausing the schedule stops the chain before the next agent.
+- A schedule that does not name its own agent stays on the agent that took over; one that names it goes back to that agent on the next run.
 
 ## New task each time
 

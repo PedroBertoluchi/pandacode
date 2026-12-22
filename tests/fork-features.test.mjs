@@ -10,7 +10,7 @@ const FORK_MARKERS = {
   'src/context-status.ts': ['CACHE_TTL_MS = 60 * 60_000', 'COLD_HANDOFF_TOKENS = 100_000'],
   'src/context-control.ts': ['data-alert="${expired ? \'expired\' : \'none\'}"'],
   'src/settings-sections.ts': ['suggest right project open there'],
-  'src-tauri/src/lib.rs': ['PandaCode may keep the process open for your next message', 'lock_watchdog::watch(app.handle().clone());', 'auto_resume::start(app.handle().clone());', 'central::with_central(host,', 'feature_requests::with_feature_requests(host,', 'schedules::fallback::bind_turn(&session_id, turn_message_id);', 'schedules::fallback::launch(app, session_id, retry).await;'],
+  'src-tauri/src/lib.rs': ['PandaCode may keep the process open for your next message', 'lock_watchdog::watch(app.handle().clone());', 'auto_resume::start(app.handle().clone());', 'central::with_central(host,', 'feature_requests::with_feature_requests(host,', 'schedules::fallback::bind_turn(&session_id, turn_message_id, &attachment_text);', 'schedules::fallback::launch(app, session_id, retry).await;'],
   'src-tauri/src/schedules/firing.rs': ['if !new_task && console_held(&session_id)', '!schedule.new_task && console_only(&state, &schedule.session_id)'],
   'src-tauri/src/schedules/wording.rs': ['let own = !schedule.new_task && creator'],
   'src/app-updates.ts': ["let mode: UpdateMode = 'automatic';"],

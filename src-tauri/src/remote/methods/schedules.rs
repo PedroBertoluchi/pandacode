@@ -273,7 +273,8 @@ fn keep_chain(mut input: ScheduleInput, named: &Names, before: &desktop::TaskSch
         input.agent_provider = before.agent_provider.clone();
         input.agent_model = before.agent_model.clone();
     }
-    if !named.effort {
+    // An effort belongs to its agent: a device that changes the agent and does not know efforts drops it.
+    if !named.effort && input.agent_provider == before.agent_provider && input.agent_model == before.agent_model {
         input.agent_effort = before.agent_effort.clone();
     }
     if !named.fallbacks {
@@ -461,6 +462,10 @@ mod tests {
         let params = json!({"scheduleId": "s1", "input": {"sessionId": "t1", "prompt": "y", "kind": "after", "workflowId": "wf-2", "chainFromId": null}});
         let named = keep_chain(input_param(&params).unwrap(), &names(&params), &before);
         assert_eq!((named.workflow_id.as_deref(), named.chain_from_id), (Some("wf-2"), None));
+        // The saved effort stays with the agent it was picked for.
+        assert_eq!(kept.agent_effort.as_deref(), Some("medium"));
+        let params = json!({"scheduleId": "s1", "input": {"sessionId": "t1", "prompt": "y", "kind": "after", "agentProvider": "claude", "agentModel": "opus"}});
+        assert_eq!(keep_chain(input_param(&params).unwrap(), &names(&params), &before).agent_effort, None);
     }
 
     #[test]

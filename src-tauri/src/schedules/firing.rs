@@ -72,6 +72,9 @@ pub(super) async fn lock_schedule(id: &str) -> OwnedMutexGuard<()> {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum AgentPlan {
     Keep,
+    /// No pinned agent, and the turn runs on a team's lead, another computer or a cloud machine:
+    /// the message goes as it is, with no fallback, because this app does not pick that agent.
+    Elsewhere,
     Switch { provider: String, model: String, effort: Option<String> },
     Skip(&'static str),
 }
@@ -86,7 +89,7 @@ pub(crate) const AGENT_QUEUED: &str = "Queued behind the running turn; it runs o
 /// The switch a schedule asks for, refused on a thread another computer or a team owns.
 pub(super) fn agent_plan(schedule: &TaskSchedule, target: crate::SendTarget, cloud: bool) -> AgentPlan {
     let (Some(provider), Some(model)) = (schedule.agent_provider.as_deref(), schedule.agent_model.as_deref()) else {
-        return AgentPlan::Keep;
+        return if matches!(target, crate::SendTarget::Local) && !cloud { AgentPlan::Keep } else { AgentPlan::Elsewhere };
     };
     match target {
         crate::SendTarget::Local if !cloud => AgentPlan::Switch {
@@ -363,7 +366,7 @@ async fn deliver_message<F: Future<Output = Result<()>>>(
                 .map(|s| AgentTarget::new(&s.provider, &s.model, s.reasoning_effort.clone()))
                 .unwrap_or_else(|| AgentTarget::new("", "", None)),
         };
-        let remaining = if !primary.provider.is_empty() && !busy && !matches!(plan, AgentPlan::Skip(_)) && !team {
+        let remaining = if !primary.provider.is_empty() && !busy && matches!(plan, AgentPlan::Keep | AgentPlan::Switch { .. }) {
             fallback::remaining_after(&primary, &chain)
         } else {
             Default::default()
@@ -480,6 +483,7 @@ async fn deliver_message<F: Future<Output = Result<()>>>(
                     schedule: schedule.clone(),
                     manual,
                     prompt: base_prompt.clone(),
+                    sent: outbound.clone(),
                     current: current.clone(),
                     remaining: remaining.clone(),
                     turn_message_id: None,
@@ -641,6 +645,7 @@ async fn start_new_task(app: &tauri::AppHandle, schedule: &TaskSchedule, manual:
                     schedule: schedule.clone(),
                     manual,
                     prompt: base_prompt.clone(),
+                    sent: outbound.clone(),
                     current: current.clone(),
                     remaining: remaining.clone(),
                     turn_message_id: None,
@@ -1508,6 +1513,33 @@ mod tests {
         assert_eq!(session.provider, "codex");
         assert_eq!(session.model, "gpt-5.2-codex");
         assert_eq!(session.reasoning_effort.as_deref(), Some("medium"));
+    }
+
+    /// The other computer may have taken the message before the link dropped: sending it again on
+    /// a fallback would run the schedule twice there.
+    #[tokio::test]
+    async fn a_thread_that_runs_elsewhere_gets_one_send_and_no_fallback() {
+        let (state, project) = crate::concurrent_task_tests::test_state();
+        let now = crate::storage::now();
+        let schedule = {
+            let store = state.store.lock().unwrap();
+            let session = store.create_session(&project, "claude", "opus", "ask").unwrap();
+            create(&store, &ScheduleInput {
+                session_id: session.id,
+                prompt: "Check build".into(),
+                kind: "interval".into(),
+                interval_minutes: Some(5),
+                fallback_chain: Some(vec![crate::schedules::AgentFallback { provider: "codex".into(), model: "default".into(), effort: None }]),
+                ..Default::default()
+            }, "user", None, now).unwrap()
+        };
+        let mut sent = 0;
+        let run = deliver_message(&state, &schedule, false, now, false, AgentPlan::Elsewhere, |_| {
+            sent += 1;
+            std::future::ready(Err("The connection to the relay was lost.".to_owned()))
+        }, || {}).await.unwrap().unwrap();
+        assert_eq!((sent, run.outcome.as_str()), (1, "failed"));
+        assert_eq!(state.store.lock().unwrap().session(&schedule.session_id).unwrap().provider, "claude");
     }
 
     #[tokio::test]
