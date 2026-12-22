@@ -79,7 +79,7 @@ pub(super) enum AgentPlan {
 pub(crate) const AGENT_TEAM_SKIP: &str = "Skipped: this schedule picks an agent, and its thread leads a team, whose turns run on the team's own lead. Clear the schedule's agent to send to the team.";
 pub(crate) const AGENT_REMOTE_SKIP: &str = "Skipped: this schedule picks an agent, and its thread runs on another computer, which has its own agents. Clear the schedule's agent to send there.";
 pub(crate) const AGENT_CLOUD_SKIP: &str = "Skipped: this schedule picks an agent, and its thread runs on a cloud machine, which has its own agents. Clear the schedule's agent to send there.";
-/// A pinned schedule that fires while its thread busy queues as a schedule without a pin does;
+/// A pinned schedule that fires while its thread is busy queues as a schedule without a pin does;
 /// the queue delivers on the thread's current agent, so say so rather than pretend.
 pub(crate) const AGENT_QUEUED: &str = "Queued behind the running turn; it runs on the thread's current agent, and the schedule's agent applies from its next run";
 
@@ -520,7 +520,7 @@ async fn deliver_message<F: Future<Output = Result<()>>>(
             }
             Err(error) => {
                 fallback::clear_pending(&schedule.session_id);
-                if fallback::is_limit_error(&error) {
+                if fallback::provider_is_down(&current.provider, &error) {
                     let mut switched_next = None;
                     if let Ok(store) = state.store.lock() {
                         while let Some(next) = remaining.pop_front() {
@@ -532,7 +532,7 @@ async fn deliver_message<F: Future<Output = Result<()>>>(
                                     &schedule.session_id,
                                     "system",
                                     &format!(
-                                        "Schedule “{}” hit a limit on {}. Retrying on {}.",
+                                        "Schedule “{}”: {} could not finish the run. Retrying on {}.",
                                         schedule.title,
                                         current.label(),
                                         next.label()
@@ -653,7 +653,7 @@ async fn start_new_task(app: &tauri::AppHandle, schedule: &TaskSchedule, manual:
             Ok(()) => break Ok(task_id.clone()),
             Err(error) => {
                 fallback::clear_pending(&task_id);
-                if fallback::is_limit_error(&error) {
+                if fallback::provider_is_down(&current.provider, &error) {
                     let mut next_target = None;
                     if let Ok(store) = state.store.lock() {
                         while let Some(next) = remaining.pop_front() {
@@ -1498,8 +1498,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(sent.len(), 2);
-        assert!(sent[1].contains("[Scheduled run fallback: claude · opus (high) hit a quota or rate limit"));
-        assert!(sent[1].contains("Continue this scheduled run on codex · gpt-5.2-codex (medium)."));
+        assert!(sent[1].contains("[Scheduled run fallback: claude · opus (high) could not finish this run (API Error: 429 Too Many Requests)."));
+        assert!(sent[1].contains("Continue it on codex · gpt-5.2-codex (medium)."));
         assert_eq!(run.outcome, "started");
         assert_eq!(run.provider.as_deref(), Some("codex"));
         assert_eq!(run.model.as_deref(), Some("gpt-5.2-codex"));

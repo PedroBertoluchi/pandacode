@@ -23,12 +23,12 @@ function seed(s: ConnectState, deviceId: string, now: number): DemoSchedules {
       id, sessionId, sessionTitle: target.title, projectId: target.projectId, projectName: target.projectName, title, prompt,
       kind: 'daily', intervalMinutes: null, timeOfDay: null, days: [], watchSessionId: null, watchSessionTitle: null, onlyOnSuccess: false,
       nextRunAt: null, lastRunAt: null, enabled: true, createdBy: 'user', createdBySession: null, runCount: 0, maxRuns: null,
-      workflowId: null, chainFromId: null, createdAt: now - 6 * 24 * HOUR, updatedAt: now - HOUR, ...fields,
+      workflowId: null, chainFromId: null, agentProvider: null, agentModel: null, agentEffort: null, fallbackChain: null, createdAt: now - 6 * 24 * HOUR, updatedAt: now - HOUR, ...fields,
     };
   };
   const schedules = [
     make('sch-ci', 'flaky', 'Check the upload test', 'Run the upload test 20 times and tell me if it still flakes.', { kind: 'interval', intervalMinutes: 120, nextRunAt: now + 47 * MIN, lastRunAt: now - 73 * MIN, runCount: 9 }),
-    make('sch-standup', 'docs', 'Morning summary', 'Summarize what changed in the relay docs since yesterday.', { kind: 'weekdays', timeOfDay: '09:00', nextRunAt: now + 15 * HOUR, lastRunAt: now - 9 * HOUR, runCount: 14 }),
+    make('sch-standup', 'docs', 'Morning summary', 'Summarize what changed in the relay docs since yesterday.', { kind: 'weekdays', timeOfDay: '09:00', nextRunAt: now + 15 * HOUR, lastRunAt: now - 9 * HOUR, runCount: 14, agentProvider: 'claude', agentModel: 'opus', agentEffort: 'high', fallbackChain: [{ provider: 'codex', model: 'default', effort: 'medium' }] }),
     make('sch-after', 'readme', 'Refresh screenshots after the perf work', 'The sidebar perf work finished: retake the README screenshots.', { kind: 'after', watchSessionId: 'perf', watchSessionTitle: task('perf')?.title ?? 'a thread', onlyOnSuccess: true, createdBy: 'agent', createdBySession: 'perf' }),
     make('sch-weekly', 'lint', 'Dependency audit', 'Run `npm audit` and open an issue for anything high.', { kind: 'weekly', timeOfDay: '18:30', days: [1, 4], enabled: false, nextRunAt: now + 2 * 24 * HOUR, runCount: 3 }),
   ].filter((x): x is TaskSchedule => x !== null);
@@ -93,6 +93,10 @@ function fromInput(ctx: DemoContext, input: ScheduleInput, before?: TaskSchedule
     // As the host: an edit that leaves the workflow fields out keeps the schedule's own.
     workflowId: input.workflowId !== undefined ? input.workflowId : before?.workflowId ?? null,
     chainFromId: input.chainFromId !== undefined ? input.chainFromId : before?.chainFromId ?? null,
+    agentProvider: input.agentProvider !== undefined ? input.agentProvider : before?.agentProvider ?? null,
+    agentModel: input.agentModel !== undefined ? input.agentModel : before?.agentModel ?? null,
+    agentEffort: input.agentEffort !== undefined ? input.agentEffort : before?.agentEffort ?? null,
+    fallbackChain: input.fallbackChain !== undefined ? input.fallbackChain : before?.fallbackChain ?? null,
     createdAt: before?.createdAt ?? now, updatedAt: now,
   };
 }

@@ -272,8 +272,9 @@ impl Run for Hello {
 /// (hosts with only `actionSendId` would run a retried one twice).
 /// `backgroundSendId`: so did `btw.ask`, `vm.start`, `vm.stop` and `moodboards.add`, and a
 /// background call still queued past [`background_timeout`] is refused unrun.
-const BASE_FEATURES: [&str; 11] =
-    ["packedFrames", "replayAfterSeq", "pagedMessages", "imageUpload", "teams", "startId", "sendId", "actionSendId", "forkSendId", "backgroundSendId", "prevSeq"];
+/// `scheduleAgents`: a schedule takes `agentEffort` and `fallbackChain`.
+const BASE_FEATURES: [&str; 12] =
+    ["packedFrames", "replayAfterSeq", "pagedMessages", "imageUpload", "teams", "startId", "sendId", "actionSendId", "forkSendId", "backgroundSendId", "prevSeq", "scheduleAgents"];
 
 /// Methods that also need the host's "Full access for remote tasks" switch (each one checks
 /// `terminal::require_full_access*` or `ctx.full_access` itself), so a phone can explain why
@@ -346,7 +347,7 @@ mod tests {
         assert!(reply["limits"]["maxFrame"].as_u64().unwrap() > PAGE_BUDGET as u64);
         let features = reply["features"].as_array().unwrap();
         assert!(features.contains(&json!("packedFrames")));
-        for flag in ["startId", "sendId", "actionSendId", "forkSendId", "backgroundSendId", "prevSeq"] {
+        for flag in ["startId", "sendId", "actionSendId", "forkSendId", "backgroundSendId", "prevSeq", "scheduleAgents"] {
             assert!(features.contains(&json!(flag)), "{flag}");
         }
         assert!(!features.contains(&json!("remoteFullAccess")));

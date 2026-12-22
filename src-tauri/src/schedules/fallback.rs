@@ -1,5 +1,5 @@
-//! Automatic provider fallback chains for scheduled runs when a primary provider
-//! hits a quota or rate limit before or during a run.
+//! Automatic provider fallback chains for scheduled runs when a provider cannot serve
+//! the run (usage limit, expired login, outage), before or during it.
 
 use super::{settings, TaskSchedule};
 use crate::{providers::failure::FailureClass, storage::Store};
@@ -49,10 +49,12 @@ impl AgentTarget {
     }
 }
 
-/// Whether `error` represents a provider quota, credit, or rate-limit failure.
-/// Reuses the canonical classifier in `providers::failure`.
-pub(crate) fn is_limit_error(error: &str) -> bool {
-    crate::providers::failure::classify("", error) == FailureClass::Limit
+/// Whether `error` means `provider` itself cannot serve the run: a usage limit, a login that
+/// ran out, a provider outage or a harness that is not installed. Any other failure belongs to
+/// the work and would fail the same way on every agent.
+pub(crate) fn provider_is_down(provider: &str, error: &str) -> bool {
+    crate::providers::failure::classify(provider, error) != FailureClass::Other
+        || error.to_ascii_lowercase().contains("not installed")
 }
 
 /// Returns the effective fallback chain for a schedule: its own override when
@@ -90,19 +92,12 @@ pub(crate) fn handoff_note(from: &AgentTarget, to: &AgentTarget, reason: &str) -
     let clean = reason.split_whitespace().collect::<Vec<_>>().join(" ");
     let clipped: String = clean.chars().take(MAX_REASON_CHARS).collect();
     let suffix = if clean.chars().count() > MAX_REASON_CHARS { "…" } else { "" };
-    if clipped.is_empty() {
-        format!(
-            "[Scheduled run fallback: {} hit a quota or rate limit. Continue this scheduled run on {}.]",
-            from.label(),
-            to.label()
-        )
-    } else {
-        format!(
-            "[Scheduled run fallback: {} hit a quota or rate limit ({clipped}{suffix}). Continue this scheduled run on {}.]",
-            from.label(),
-            to.label()
-        )
-    }
+    let why = if clipped.is_empty() { String::new() } else { format!(" ({clipped}{suffix})") };
+    format!(
+        "[Scheduled run fallback: {} could not finish this run{why}. Continue it on {}. Part of the work may already be done: check the conversation, files and external systems first, and never repeat a message, payment, publication or other external action that already happened.]",
+        from.label(),
+        to.label()
+    )
 }
 
 /// Whether `session_id` is already held by a rate/quota limit on `target.provider`
@@ -186,8 +181,8 @@ pub(crate) fn clear_pending(session_id: &str) {
 
 /// Checks whether a finished run belongs to a tracked scheduled run with remaining
 /// fallback candidates. Always removes the entry for `turn_message_id` when finished.
-/// Returns `Some(FallbackRetry)` only when the run failed due to a quota/rate limit
-/// and at least one fallback candidate remains.
+/// Returns `Some(FallbackRetry)` only when the provider could not serve the run and at
+/// least one fallback candidate remains.
 pub(crate) fn take_retry(
     session_id: &str,
     turn_message_id: i64,
@@ -210,7 +205,7 @@ pub(crate) fn take_retry(
         return None;
     }
     let error_text = error.unwrap_or_default();
-    if !limited && !is_limit_error(error_text) {
+    if !limited && !provider_is_down(&entry.current.provider, error_text) {
         return None;
     }
     let reason = if !error_text.trim().is_empty() {
@@ -271,7 +266,7 @@ pub(crate) fn launch(
                 &session_id,
                 "system",
                 &format!(
-                    "Schedule “{}” hit a limit on {}. Retrying on {}.",
+                    "Schedule “{}”: {} could not finish the run. Retrying on {}.",
                     retry.schedule.title,
                     failed_target.label(),
                     next.label()
@@ -309,7 +304,7 @@ pub(crate) fn launch(
             Ok(()) => {
                 if let Ok(store) = state.store.lock() {
                     let from_label = failed_target.label();
-                    let detail = format!("Fallback to {} after {} hit a limit", next.label(), from_label);
+                    let detail = format!("Fallback to {} after {} failed", next.label(), from_label);
                     let _ = super::note_outcome(&store, &retry.schedule, None);
                     let run_schedule = TaskSchedule {
                         session_id: session_id.clone(),
@@ -330,18 +325,13 @@ pub(crate) fn launch(
             }
             Err(error) => {
                 clear_pending(&session_id);
-                last_error = error.clone();
-                if is_limit_error(&error) {
-                    failed_target = next;
-                    continue;
-                }
-                // Non-limit failure: try nothing else and record the real error.
-                break;
+                last_error = error;
+                failed_target = next;
             }
         }
     }
 
-    // All fallback candidates were exhausted or a non-limit error stopped the chain.
+    // Every fallback candidate was tried.
     if let Ok(store) = state.store.lock() {
         let error_detail = format!("Fallback chain exhausted after {}: {last_error}", failed_target.label());
         let detail = super::note_outcome(&store, &retry.schedule, Some(&error_detail)).unwrap_or(error_detail);

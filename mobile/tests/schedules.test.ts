@@ -6,6 +6,8 @@ import type { DemoHost } from '../src/demo-host.ts';
 import type { ConnectState } from '../src/store/index.ts';
 import { cadence, draftInput, draftOf, emptyDraft, INTERVALS, isFinished, MAX_INTERVAL, MIN_INTERVAL, nextLine, sortSchedules, watchable, when, type ScheduleDraft, type TaskSchedule } from '../src/store/schedules.ts';
 
+import { targetLabel } from '../src/ui/schedule-form.ts';
+
 const NOW = new Date(2026, 10, 9, 14, 0).getTime();
 const MIN = 60_000;
 const clock = (at: number) => { const d = new Date(at); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
@@ -28,6 +30,27 @@ test('cadence reads like the desktop', () => {
   assert.equal(cadence(schedule({ kind: 'weekly', days: [4, 1], timeOfDay: '18:30' }), clock), 'Weekly on Mon, Thu at 18:30');
   assert.equal(cadence(schedule({ kind: 'after', watchSessionTitle: 'Build', onlyOnSuccess: true })), 'After “Build” succeeds');
   assert.equal(cadence(schedule({ kind: 'after' })), 'After “a thread” finishes');
+});
+
+test('a draft sends its agent and fallbacks only to a host that takes them', () => {
+  const agent = { provider: 'claude', model: 'opus', effort: 'high' };
+  const fallbacks = [{ provider: 'codex', model: 'default', effort: 'medium' }, { provider: 'antigravity', model: 'default', effort: null }];
+  const saved = draftOf(schedule({ agentProvider: 'claude', agentModel: 'opus', agentEffort: 'high', fallbackChain: fallbacks }), NOW);
+  assert.deepEqual([saved.agent, saved.fallbacks], [agent, fallbacks]);
+  const newer = draftInput(saved, NOW, true);
+  assert.ok('input' in newer);
+  assert.deepEqual([newer.input.agentProvider, newer.input.agentModel, newer.input.agentEffort, newer.input.fallbackChain], ['claude', 'opus', 'high', fallbacks]);
+  const older = draftInput(saved, NOW);
+  assert.ok('input' in older && !('agentProvider' in older.input) && !('fallbackChain' in older.input));
+  const cleared = draftInput({ ...saved, agent: null, fallbacks: null }, NOW, true);
+  assert.ok('input' in cleared);
+  assert.deepEqual([cleared.input.agentProvider, cleared.input.agentEffort, cleared.input.fallbackChain], [null, null, null]);
+});
+
+test('a target reads as harness, model and effort', () => {
+  const harnesses = [{ value: 'claude', label: 'Claude Code' }];
+  assert.equal(targetLabel({ provider: 'claude', model: 'opus', effort: 'high' }, harnesses), 'Claude Code · Opus (high)');
+  assert.equal(targetLabel({ provider: 'antigravity', model: 'default' }, harnesses), 'Antigravity');
 });
 
 test('when says how far off a run is', () => {

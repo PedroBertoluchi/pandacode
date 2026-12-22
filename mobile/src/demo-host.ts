@@ -303,6 +303,6 @@ export function demoHello(access: Access = 'full', remoteFullAccess = true) {
     protocol: 2, appVersion: 'demo', access,
     methodAccess: Object.fromEntries(methods.map(method => [method, demoMethodAccess(method)])),
     fullAccessSwitch: [...SWITCH_METHODS],
-    methods, limits: {}, features: ['demo', ...(remoteFullAccess ? ['remoteFullAccess'] : [])],
+    methods, limits: {}, features: ['demo', 'scheduleAgents', ...(remoteFullAccess ? ['remoteFullAccess'] : [])],
   };
 }

@@ -9,17 +9,26 @@ import { draftStartId, type DraftStart } from '../connect/start-retry.ts';
 export type ScheduleKind = 'once' | 'interval' | 'daily' | 'weekdays' | 'weekly' | 'after';
 export type RunOutcome = 'started' | 'queued' | 'skipped' | 'failed';
 
+/** An agent a schedule runs on: a harness id, its model and an optional reasoning effort. */
+export interface AgentTarget { provider: string; model: string; effort?: string | null }
+
+/** The hello feature of hosts that take a schedule's effort and fallback chain. */
+export const SCHEDULE_AGENTS = 'scheduleAgents';
+
 export interface TaskSchedule {
   id: string; sessionId: string; sessionTitle: string; projectId: string; projectName: string;
   title: string; prompt: string; kind: ScheduleKind; intervalMinutes: number | null; timeOfDay: string | null; days: number[];
   watchSessionId: string | null; watchSessionTitle: string | null; onlyOnSuccess: boolean;
   nextRunAt: number | null; lastRunAt: number | null; enabled: boolean; createdBy: 'user' | 'agent'; createdBySession: string | null;
   runCount: number; maxRuns: number | null; workflowId: string | null; chainFromId: string | null; createdAt: number; updatedAt: number;
+  agentProvider?: string | null; agentModel?: string | null; agentEffort?: string | null;
+  /** Tried in order when the agent can't run. Null uses the project's default; [] turns it off. */
+  fallbackChain?: AgentTarget[] | null;
   /** The host's own cadence words (24-hour); the phone writes its own with `cadence`. */
   cadence?: string;
 }
 
-export interface ScheduleRun { id: string; scheduleId: string; sessionId: string; title: string; at: number; outcome: RunOutcome; detail: string; sequence: number; manual: boolean }
+export interface ScheduleRun { id: string; scheduleId: string; sessionId: string; title: string; at: number; outcome: RunOutcome; detail: string; sequence: number; manual: boolean; provider?: string | null; model?: string | null; effort?: string | null; fallbackFrom?: string | null }
 
 export interface ScheduleInput {
   sessionId: string; title: string; prompt: string; kind: ScheduleKind;
@@ -27,6 +36,7 @@ export interface ScheduleInput {
   watchSessionId?: string | null; onlyOnSuccess?: boolean; maxRuns?: number | null;
   /** Left out, an edit keeps the schedule's own workflow and chain (the host's `keep_chain`). */
   workflowId?: string | null; chainFromId?: string | null;
+  agentProvider?: string | null; agentModel?: string | null; agentEffort?: string | null; fallbackChain?: AgentTarget[] | null;
 }
 
 export const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -123,11 +133,19 @@ export function sortSchedules(list: readonly TaskSchedule[]): TaskSchedule[] {
 
 export const OUTCOME_LABEL: Record<RunOutcome, string> = { started: 'Sent', queued: 'Queued', skipped: 'Skipped', failed: 'Failed' };
 
+/** The host's limit (MAX_FALLBACKS). */
+export const MAX_FALLBACKS = 8;
+
+/** The agent a schedule is pinned to, or null for its thread's own. */
+export const agentOf = (s: Pick<TaskSchedule, 'agentProvider' | 'agentModel' | 'agentEffort'>): AgentTarget | null =>
+  (s.agentProvider && s.agentModel ? { provider: s.agentProvider, model: s.agentModel, effort: s.agentEffort ?? null } : null);
+
 /** What the New schedule sheet holds. */
 export interface ScheduleDraft {
   sessionId: string; title: string; prompt: string; kind: ScheduleKind;
   intervalMinutes: number; timeOfDay: string; days: number[]; runAt: number;
   watchSessionId: string; onlyOnSuccess: boolean; maxRuns: string;
+  agent: AgentTarget | null; fallbacks: AgentTarget[] | null;
 }
 
 export function emptyDraft(now = Date.now(), sessionId = ''): ScheduleDraft {
@@ -135,13 +153,14 @@ export function emptyDraft(now = Date.now(), sessionId = ''): ScheduleDraft {
   const next = new Date(now);
   next.setMinutes(0, 0, 0);
   next.setHours(next.getHours() + 1);
-  return { sessionId, title: '', prompt: '', kind: 'daily', intervalMinutes: 60, timeOfDay: '09:00', days: [1], runAt: next.getTime(), watchSessionId: '', onlyOnSuccess: false, maxRuns: '' };
+  return { sessionId, title: '', prompt: '', kind: 'daily', intervalMinutes: 60, timeOfDay: '09:00', days: [1], runAt: next.getTime(), watchSessionId: '', onlyOnSuccess: false, maxRuns: '', agent: null, fallbacks: null };
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 
-/** The host's input for a draft, or the reason it would be refused (same words as the host where they overlap). */
-export function draftInput(d: ScheduleDraft, now = Date.now()): { input: ScheduleInput } | { error: string } {
+/** The host's input for a draft, or the reason it would be refused (same words as the host where they overlap).
+ * `agents`: the host has `SCHEDULE_AGENTS`; left out otherwise, so an edit keeps what an older host holds. */
+export function draftInput(d: ScheduleDraft, now = Date.now(), agents = false): { input: ScheduleInput } | { error: string } {
   if (!d.sessionId) return { error: 'Pick the thread to send it to.' };
   const prompt = d.prompt.trim();
   if (!prompt) return { error: 'Write the message the thread should be sent.' };
@@ -155,7 +174,10 @@ export function draftInput(d: ScheduleDraft, now = Date.now()): { input: Schedul
   }
   // No workflowId/chainFromId: the phone can't change them, and left out an edit keeps the
   // schedule's own (the host's `keep_chain`), so a stale copy never undoes a desktop edit.
-  const base = { sessionId: d.sessionId, title, prompt, kind: d.kind, maxRuns };
+  const base = {
+    sessionId: d.sessionId, title, prompt, kind: d.kind, maxRuns,
+    ...(agents && { agentProvider: d.agent?.provider ?? null, agentModel: d.agent?.model ?? null, agentEffort: d.agent?.effort ?? null, fallbackChain: d.fallbacks }),
+  };
   switch (d.kind) {
     case 'once':
       if (d.runAt < now - MINUTE) return { error: 'That time has already passed.' };
@@ -189,6 +211,7 @@ export function draftOf(s: TaskSchedule, now = Date.now()): ScheduleDraft {
     intervalMinutes: s.intervalMinutes ?? empty.intervalMinutes, timeOfDay: s.timeOfDay ?? empty.timeOfDay,
     days: s.days.length ? s.days : empty.days, runAt: s.kind === 'once' && s.nextRunAt !== null ? s.nextRunAt : empty.runAt,
     watchSessionId: s.watchSessionId ?? '', onlyOnSuccess: s.onlyOnSuccess, maxRuns: s.maxRuns === null ? '' : String(s.maxRuns),
+    agent: agentOf(s), fallbacks: s.fallbackChain ?? null,
   };
 }
 
