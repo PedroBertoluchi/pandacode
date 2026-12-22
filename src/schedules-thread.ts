@@ -2,7 +2,7 @@
  *  `/wake` and the sidebar glyph. Data comes from `schedules-api.ts`; main.ts passes callbacks in. */
 import { subscribe } from './bridge';
 import { escape, icon, isImeKey, morph } from './dom';
-import { cadence, clockAt, schedulesApi, TRACE_HEADER, when, type ScheduleInput, type ScheduleRun, type SchedulerSettings, type TaskSchedule, isFinished } from './schedules-api';
+import { cadence, clockAt, formatAgentTarget, schedulesApi, TRACE_HEADER, when, type ScheduleInput, type ScheduleRun, type SchedulerSettings, type TaskSchedule, isFinished } from './schedules-api';
 
 export interface WakeHost {
   sessionId(): string;
@@ -106,7 +106,11 @@ function stripInner(sessionId: string): string {
   const line = `<div class="wake-line ds-status-row"><button type="button" class="wake-toggle" data-wake="expand" aria-expanded="${expanded}" aria-controls="wake-body">${icon('clock')}<span class="wake-summary">${summary}</span>${count}${icon('down', 'wake-chevron')}</button>${hold}<button type="button" class="icon-button wake-add" data-wake="add" aria-label="Wake this thread later" title="Wake this thread later" aria-haspopup="dialog">${icon('plus')}</button></div>`;
   if (!expanded) return line;
   const list = mine.length ? `<ul class="wake-list">${mine.map(row).join('')}</ul>` : '';
-  const trace = history.length ? `<section class="wake-history" aria-label="Wake-up history"><h4>History</h4><ol>${history.map(run => `<li class="wake-run"><span class="wake-dot" data-outcome="${run.outcome}" role="img" aria-label="${OUTCOME[run.outcome]}" title="${OUTCOME[run.outcome]}"></span><span class="wake-run-title">${escape(run.title)}</span><span class="wake-run-detail">${escape(run.detail)}${run.manual ? ' · Run now' : ''}</span><time>${escape(when(run.at))}</time></li>`).join('')}</ol></section>` : '';
+  const trace = history.length ? `<section class="wake-history" aria-label="Wake-up history"><h4>History</h4><ol>${history.map(run => {
+    const ranBy = run.provider ? formatAgentTarget({ provider: run.provider, model: run.model, effort: run.effort }) : '';
+    const detail = [run.detail, ranBy, run.fallbackFrom ? `fallback from ${run.fallbackFrom}` : '', run.manual ? 'Run now' : ''].filter(Boolean).join(' · ');
+    return `<li class="wake-run"><span class="wake-dot" data-outcome="${run.outcome}" role="img" aria-label="${OUTCOME[run.outcome]}" title="${OUTCOME[run.outcome]}"></span><span class="wake-run-title">${escape(run.title)}</span><span class="wake-run-detail">${escape(detail)}</span><time>${escape(when(run.at))}</time></li>`;
+  }).join('')}</ol></section>` : '';
   return `${line}<div id="wake-body" class="wake-body">${list}${trace}</div>`;
 }
 

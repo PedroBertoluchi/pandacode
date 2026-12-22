@@ -4,6 +4,7 @@
 //! after a restart fire once, not once per missed slot; a paused scheduler leaves
 //! due runs due.
 
+pub(crate) mod fallback;
 mod firing;
 mod wording;
 pub(crate) mod tools;
@@ -13,6 +14,7 @@ mod tests;
 
 use crate::bots::schedule::{local_offset_ms, next_run_zoned};
 use crate::{storage::Store, AppState, Result};
+pub(crate) use fallback::{AgentFallback, AgentTarget};
 #[cfg(test)]
 pub(crate) use firing::GLOBAL_CLAIM_CLEANUP_TEST_LOCK;
 pub(crate) use firing::{claim_cleanup, run_finished, wait_for_claim_cleanup, ClaimCleanup};
@@ -20,6 +22,7 @@ pub(crate) use wording::{cadence, message};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{atomic::{AtomicU8, Ordering}, Mutex};
 use std::time::Duration;
@@ -62,7 +65,7 @@ CREATE TABLE IF NOT EXISTS task_schedules(id TEXT PRIMARY KEY,
   run_count INTEGER NOT NULL DEFAULT 0, max_runs INTEGER, consecutive_failures INTEGER NOT NULL DEFAULT 0,
   trigger_ok INTEGER, workflow_id TEXT, chain_from_id TEXT, saved_remotely INTEGER NOT NULL DEFAULT 0,
   new_task INTEGER NOT NULL DEFAULT 0, last_task_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
-  agent_provider TEXT, agent_model TEXT,
+  agent_provider TEXT, agent_model TEXT, agent_effort TEXT, agent_fallbacks TEXT,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS task_schedules_due ON task_schedules(enabled,next_run_at);
 CREATE INDEX IF NOT EXISTS task_schedules_session ON task_schedules(session_id);
@@ -74,27 +77,35 @@ CREATE INDEX IF NOT EXISTS task_schedules_creator ON task_schedules(created_by_s
 CREATE TABLE IF NOT EXISTS task_schedule_runs(id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL,
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, title TEXT NOT NULL, at INTEGER NOT NULL,
   outcome TEXT NOT NULL CHECK(outcome IN ('started','queued','skipped','failed')), detail TEXT NOT NULL DEFAULT '',
-  sequence INTEGER NOT NULL, manual INTEGER NOT NULL DEFAULT 0);
+  sequence INTEGER NOT NULL, manual INTEGER NOT NULL DEFAULT 0,
+  provider TEXT, model TEXT, effort TEXT, fallback_from TEXT);
 CREATE INDEX IF NOT EXISTS task_schedule_runs_session ON task_schedule_runs(session_id,at DESC);
 CREATE INDEX IF NOT EXISTS task_schedule_runs_schedule ON task_schedule_runs(schedule_id,at DESC);
 CREATE TABLE IF NOT EXISTS scheduler_settings(id INTEGER PRIMARY KEY CHECK(id=1), content TEXT NOT NULL CHECK(json_valid(content)));";
 
-/// The columns a schedule's agent pin (#496) needs. Both nullable: no pin keeps the
-/// thread's current agent.
-const AGENT_COLUMNS: [(&str, &str); 2] = [("agent_provider", "TEXT"), ("agent_model", "TEXT")];
+/// The additive columns a schedule's agent pin, reasoning effort, fallback chain and
+/// run-history provider columns need. All nullable: `user_version` stays at 37 so older
+/// PandaCode releases can still open the database, and every read-write open adds any
+/// missing column. A database with all columns takes no write lock.
+const AGENT_COLUMNS: [(&str, &str, &str); 8] = [
+    ("task_schedules", "agent_provider", "TEXT"),
+    ("task_schedules", "agent_model", "TEXT"),
+    ("task_schedules", "agent_effort", "TEXT"),
+    ("task_schedules", "agent_fallbacks", "TEXT"),
+    ("task_schedule_runs", "provider", "TEXT"),
+    ("task_schedule_runs", "model", "TEXT"),
+    ("task_schedule_runs", "effort", "TEXT"),
+    ("task_schedule_runs", "fallback_from", "TEXT"),
+];
 
-/// Adds the agent-pin columns a database created before them lacks. They are additive, like
-/// the version 38 objects and the PandaOS install-lock columns: `user_version` stays at 37 so
-/// older PandaCode releases can still open the database, and every read-write open adds any
-/// missing column. A database with both columns takes no write lock.
 pub(crate) fn ensure_agent_columns(db: &mut Connection) -> std::result::Result<(), String> {
     let mut missing = Vec::new();
-    for (name, definition) in AGENT_COLUMNS {
+    for (table, name, definition) in AGENT_COLUMNS {
         let exists: bool = db
-            .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_schedules') WHERE name=?1)", [name], |row| row.get(0))
+            .query_row(&format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name=?1)"), [name], |row| row.get(0))
             .map_err(|e| e.to_string())?;
         if !exists {
-            missing.push((name, definition));
+            missing.push((table, name, definition));
         }
     }
     if missing.is_empty() {
@@ -102,12 +113,12 @@ pub(crate) fn ensure_agent_columns(db: &mut Connection) -> std::result::Result<(
     }
     let upgrade = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
     // Another app instance may have added them while this one waited.
-    for (name, definition) in missing {
+    for (table, name, definition) in missing {
         let exists: bool = upgrade
-            .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_schedules') WHERE name=?1)", [name], |row| row.get(0))
+            .query_row(&format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name=?1)"), [name], |row| row.get(0))
             .map_err(|e| e.to_string())?;
         if !exists {
-            upgrade.execute_batch(&format!("ALTER TABLE task_schedules ADD COLUMN {name} {definition};")).map_err(|e| e.to_string())?;
+            upgrade.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {name} {definition};")).map_err(|e| e.to_string())?;
         }
     }
     upgrade.commit().map_err(|e| e.to_string())
@@ -158,6 +169,11 @@ pub struct TaskSchedule {
     /// thread's current agent (#496).
     pub agent_provider: Option<String>,
     pub agent_model: Option<String>,
+    /// Optional reasoning effort for the pinned agent.
+    pub agent_effort: Option<String>,
+    /// Ordered fallback chain on quota/rate limits. `None` inherits the project default;
+    /// `Some(vec![])` explicitly disables fallback for this schedule.
+    pub fallback_chain: Option<Vec<AgentFallback>>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -172,6 +188,10 @@ pub struct ScheduleRun {
     pub detail: String,
     pub sequence: i64,
     pub manual: bool,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub fallback_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -194,6 +214,8 @@ pub struct ScheduleInput {
     /// A harness id from the known list, with the model to run it on. Both or neither.
     pub agent_provider: Option<String>,
     pub agent_model: Option<String>,
+    pub agent_effort: Option<String>,
+    pub fallback_chain: Option<Vec<AgentFallback>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -204,11 +226,12 @@ pub struct SchedulerSettings {
     pub paused: bool,
     pub agent_limit_per_task: i64,
     pub windows_schedules_path: String,
+    pub project_fallback_chains: BTreeMap<String, Vec<AgentFallback>>,
 }
 
 impl Default for SchedulerSettings {
     fn default() -> Self {
-        Self { agents_may_schedule: true, ask_before_messaging_other_tasks: true, paused: false, agent_limit_per_task: 10, windows_schedules_path: String::new() }
+        Self { agents_may_schedule: true, ask_before_messaging_other_tasks: true, paused: false, agent_limit_per_task: 10, windows_schedules_path: String::new(), project_fallback_chains: BTreeMap::new() }
     }
 }
 
@@ -221,7 +244,18 @@ pub(crate) fn set_settings(store: &Store, settings: &SchedulerSettings) -> Resul
     if !(0..=100).contains(&settings.agent_limit_per_task) {
         return Err("The per-thread agent limit must be 0 to 100.".into());
     }
-    let settings = SchedulerSettings { windows_schedules_path: windows_tasks::validate_path(&settings.windows_schedules_path)?, ..settings.clone() };
+    let mut project_fallback_chains = BTreeMap::new();
+    for (project_id, chain) in &settings.project_fallback_chains {
+        let project_id = project_id.trim();
+        if project_id.is_empty() {
+            continue;
+        }
+        let normalized = validate_fallback_list(chain)?;
+        if !normalized.is_empty() {
+            project_fallback_chains.insert(project_id.to_owned(), normalized);
+        }
+    }
+    let settings = SchedulerSettings { windows_schedules_path: windows_tasks::validate_path(&settings.windows_schedules_path)?, project_fallback_chains, ..settings.clone() };
     let content = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
     store.db.execute("INSERT INTO scheduler_settings(id,content) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET content=excluded.content", [content]).map_err(|e| e.to_string())?;
     self::settings(store)
@@ -253,10 +287,11 @@ pub(crate) fn remote_team_gate(store: &Store, schedule: &TaskSchedule, remote_fu
     Ok(leads_team.then_some(REMOTE_TEAM_SKIP))
 }
 
-const COLUMNS: &str = "t.id,t.session_id,s.title,s.project_id,COALESCE(p.display_name,p.name),t.title,t.prompt,t.kind,t.interval_minutes,t.time_of_day,t.days,t.watch_session_id,w.title,t.only_on_success,t.next_run_at,t.last_run_at,t.enabled,t.created_by,t.created_by_session,t.run_count,t.max_runs,t.created_at,t.updated_at,c.title,t.trigger_ok,t.workflow_id,t.chain_from_id,t.new_task,t.last_task_id,t.agent_provider,t.agent_model";
+const COLUMNS: &str = "t.id,t.session_id,s.title,s.project_id,COALESCE(p.display_name,p.name),t.title,t.prompt,t.kind,t.interval_minutes,t.time_of_day,t.days,t.watch_session_id,w.title,t.only_on_success,t.next_run_at,t.last_run_at,t.enabled,t.created_by,t.created_by_session,t.run_count,t.max_runs,t.created_at,t.updated_at,c.title,t.trigger_ok,t.workflow_id,t.chain_from_id,t.new_task,t.last_task_id,t.agent_provider,t.agent_model,t.agent_effort,t.agent_fallbacks";
 const FROM: &str = "FROM task_schedules t JOIN sessions s ON s.id=t.session_id JOIN projects p ON p.id=s.project_id LEFT JOIN sessions w ON w.id=t.watch_session_id LEFT JOIN sessions c ON c.id=t.created_by_session";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSchedule> {
+    let raw_fallbacks: Option<String> = r.get(32)?;
     Ok(TaskSchedule {
         id: r.get(0)?,
         session_id: r.get(1)?,
@@ -289,6 +324,8 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSchedule> {
         last_task_id: r.get(28)?,
         agent_provider: r.get(29)?,
         agent_model: r.get(30)?,
+        agent_effort: r.get(31)?,
+        fallback_chain: raw_fallbacks.and_then(|json| serde_json::from_str(&json).ok()),
     })
 }
 
@@ -372,7 +409,11 @@ fn validate(store: &Store, input: &ScheduleInput, existing: Option<&str>, now: i
     if input.max_runs.is_some_and(|runs| !(1..=1000).contains(&runs)) {
         return Err("Max runs must be 1 to 1000, or empty to run until removed.".into());
     }
-    let (agent_provider, agent_model) = agent_pair(input)?;
+    let (agent_provider, agent_model, agent_effort) = agent_pair(input)?;
+    let fallback_chain = match input.fallback_chain.as_deref() {
+        None => None,
+        Some(list) => Some(validate_fallback_list(list)?),
+    };
     if input.new_task && input.kind == "after" {
         return Err(NEW_TASK_NEEDS_CLOCK.into());
     }
@@ -442,16 +483,51 @@ fn validate(store: &Store, input: &ScheduleInput, existing: Option<&str>, now: i
     };
     plan.agent_provider = agent_provider;
     plan.agent_model = agent_model;
+    plan.agent_effort = agent_effort;
+    plan.fallback_chain = fallback_chain;
     Ok(Plan { input: plan, next_run_at })
 }
 
-/// The schedule's pinned harness and model, or neither. A schedule that names one harness but
-/// not the model to run it on cannot work, so it is refused with the reason.
-fn agent_pair(input: &ScheduleInput) -> Result<(Option<String>, Option<String>)> {
+/// Validates and normalizes an ordered list of fallback agent targets.
+pub(crate) fn validate_fallback_list(list: &[AgentFallback]) -> Result<Vec<AgentFallback>> {
+    if list.len() > fallback::MAX_FALLBACKS {
+        return Err(format!("Keep the fallback chain to at most {} entries.", fallback::MAX_FALLBACKS));
+    }
+    let mut normalized = Vec::with_capacity(list.len());
+    for entry in list {
+        let provider = entry.provider.trim();
+        let model = entry.model.trim();
+        let effort = entry.effort.as_deref().map(str::trim).filter(|value| !value.is_empty());
+        if provider.is_empty() || model.is_empty() {
+            return Err("Each fallback needs both an agent and a model.".into());
+        }
+        if !crate::providers::PROVIDERS.iter().any(|(id, _)| *id == provider) {
+            return Err(format!("Unknown fallback agent “{provider}”. Pick one from the list."));
+        }
+        if model.chars().count() > 200 {
+            return Err("A fallback model name is too long.".into());
+        }
+        crate::providers::validate_reasoning_effort(provider, effort)?;
+        let item = AgentFallback { provider: provider.to_owned(), model: model.to_owned(), effort: effort.map(str::to_owned) };
+        if !normalized.contains(&item) {
+            normalized.push(item);
+        }
+    }
+    Ok(normalized)
+}
+
+/// The schedule's pinned harness, model and optional reasoning effort, or neither.
+fn agent_pair(input: &ScheduleInput) -> Result<(Option<String>, Option<String>, Option<String>)> {
     let provider = input.agent_provider.as_deref().map(str::trim).filter(|id| !id.is_empty());
     let model = input.agent_model.as_deref().map(str::trim).filter(|id| !id.is_empty());
+    let effort = input.agent_effort.as_deref().map(str::trim).filter(|value| !value.is_empty());
     match (provider, model) {
-        (None, None) => Ok((None, None)),
+        (None, None) => {
+            if effort.is_some() {
+                return Err("Pick an agent and model to set its reasoning effort.".into());
+            }
+            Ok((None, None, None))
+        }
         (Some(provider), Some(model)) => {
             if !crate::providers::PROVIDERS.iter().any(|(id, _)| *id == provider) {
                 return Err("Unknown agent. Pick one from the list, or leave it on the thread's current agent.".into());
@@ -459,7 +535,8 @@ fn agent_pair(input: &ScheduleInput) -> Result<(Option<String>, Option<String>)>
             if model.chars().count() > 200 {
                 return Err("The agent's model name is too long.".into());
             }
-            Ok((Some(provider.to_owned()), Some(model.to_owned())))
+            crate::providers::validate_reasoning_effort(provider, effort)?;
+            Ok((Some(provider.to_owned()), Some(model.to_owned()), effort.map(str::to_owned)))
         }
         _ => Err("Pick both an agent and its model, or neither.".into()),
     }
@@ -487,12 +564,13 @@ fn chain_from(store: &Store, plan: &ScheduleInput, project_id: &str, id: &str, e
 pub(crate) fn create(store: &Store, input: &ScheduleInput, created_by: &str, created_by_session: Option<&str>, now: i64) -> Result<TaskSchedule> {
     let Plan { input, next_run_at } = validate(store, input, None, now)?;
     let id = crate::storage::id();
+    let fallbacks_json = input.fallback_chain.as_ref().map(serde_json::to_string).transpose().map_err(|e| e.to_string())?;
     store
         .db
         .execute(
-            "INSERT INTO task_schedules(id,session_id,title,prompt,kind,interval_minutes,time_of_day,days,watch_session_id,only_on_success,next_run_at,enabled,created_by,created_by_session,max_runs,created_at,updated_at,workflow_id,chain_from_id,new_task,agent_provider,agent_model)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,1,?12,?13,?14,?15,?15,?16,?17,?18,?19,?20)",
-            params![id, input.session_id, input.title, input.prompt, input.kind, input.interval_minutes, input.time_of_day, json!(input.days).to_string(), input.watch_session_id, input.only_on_success, next_run_at, created_by, created_by_session, input.max_runs, now, input.workflow_id, input.chain_from_id, input.new_task, input.agent_provider, input.agent_model],
+            "INSERT INTO task_schedules(id,session_id,title,prompt,kind,interval_minutes,time_of_day,days,watch_session_id,only_on_success,next_run_at,enabled,created_by,created_by_session,max_runs,created_at,updated_at,workflow_id,chain_from_id,new_task,agent_provider,agent_model,agent_effort,agent_fallbacks)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,1,?12,?13,?14,?15,?15,?16,?17,?18,?19,?20,?21,?22)",
+            params![id, input.session_id, input.title, input.prompt, input.kind, input.interval_minutes, input.time_of_day, json!(input.days).to_string(), input.watch_session_id, input.only_on_success, next_run_at, created_by, created_by_session, input.max_runs, now, input.workflow_id, input.chain_from_id, input.new_task, input.agent_provider, input.agent_model, input.agent_effort, fallbacks_json],
         )
         .map_err(|e| e.to_string())?;
     get(store, &id)
@@ -519,10 +597,11 @@ fn update_schedule(store: &Store, id: &str, input: &ScheduleInput, remote: Optio
         || before.only_on_success != input.only_on_success
         || before.chain_from_id != input.chain_from_id
         || (input.kind == "once" && before.next_run_at != next_run_at);
+    let fallbacks_json = input.fallback_chain.as_ref().map(serde_json::to_string).transpose().map_err(|e| e.to_string())?;
     transaction
         .execute(
-            "UPDATE task_schedules SET session_id=?2,title=?3,prompt=?4,kind=?5,interval_minutes=?6,time_of_day=?7,days=?8,watch_session_id=?9,only_on_success=?10,next_run_at=?11,max_runs=?12,updated_at=MAX(updated_at+1,?13),workflow_id=?14,chain_from_id=?15,trigger_ok=CASE WHEN ?16 THEN NULL ELSE trigger_ok END,new_task=?17,agent_provider=?18,agent_model=?19 WHERE id=?1",
-            params![id, input.session_id, input.title, input.prompt, input.kind, input.interval_minutes, input.time_of_day, json!(input.days).to_string(), input.watch_session_id, input.only_on_success, next_run_at, input.max_runs, now, input.workflow_id, input.chain_from_id, timing_changed, input.new_task, input.agent_provider, input.agent_model],
+            "UPDATE task_schedules SET session_id=?2,title=?3,prompt=?4,kind=?5,interval_minutes=?6,time_of_day=?7,days=?8,watch_session_id=?9,only_on_success=?10,next_run_at=?11,max_runs=?12,updated_at=MAX(updated_at+1,?13),workflow_id=?14,chain_from_id=?15,trigger_ok=CASE WHEN ?16 THEN NULL ELSE trigger_ok END,new_task=?17,agent_provider=?18,agent_model=?19,agent_effort=?20,agent_fallbacks=?21 WHERE id=?1",
+            params![id, input.session_id, input.title, input.prompt, input.kind, input.interval_minutes, input.time_of_day, json!(input.days).to_string(), input.watch_session_id, input.only_on_success, next_run_at, input.max_runs, now, input.workflow_id, input.chain_from_id, timing_changed, input.new_task, input.agent_provider, input.agent_model, input.agent_effort, fallbacks_json],
         )
         .map_err(|e| e.to_string())?;
     let schedule = get(store, id)?;
@@ -661,25 +740,56 @@ pub(super) fn set_last_task(store: &Store, id: &str, task_id: &str) -> Result<()
 }
 
 fn run_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRun> {
-    Ok(ScheduleRun { id: r.get(0)?, schedule_id: r.get(1)?, session_id: r.get(2)?, title: r.get(3)?, at: r.get(4)?, outcome: r.get(5)?, detail: r.get(6)?, sequence: r.get(7)?, manual: r.get(8)? })
+    Ok(ScheduleRun {
+        id: r.get(0)?,
+        schedule_id: r.get(1)?,
+        session_id: r.get(2)?,
+        title: r.get(3)?,
+        at: r.get(4)?,
+        outcome: r.get(5)?,
+        detail: r.get(6)?,
+        sequence: r.get(7)?,
+        manual: r.get(8)?,
+        provider: r.get(9)?,
+        model: r.get(10)?,
+        effort: r.get(11)?,
+        fallback_from: r.get(12)?,
+    })
 }
 
 /// Records a run and keeps the newest `RUNS_PER_SESSION` per thread.
 pub(crate) fn record_run(store: &Store, schedule: &TaskSchedule, at: i64, outcome: &str, detail: &str, manual: bool) -> Result<ScheduleRun> {
+    record_run_with_agent(store, schedule, at, outcome, detail, manual, None)
+}
+
+/// Records a run along with the provider/model/effort that ran and any fallback source.
+pub(crate) fn record_run_with_agent(
+    store: &Store,
+    schedule: &TaskSchedule,
+    at: i64,
+    outcome: &str,
+    detail: &str,
+    manual: bool,
+    run_agent: Option<(&AgentTarget, Option<&str>)>,
+) -> Result<ScheduleRun> {
     let id = crate::storage::id();
+    let (provider, model, effort, fallback_from) = match run_agent {
+        Some((target, from)) => (Some(target.provider.as_str()), Some(target.model.as_str()), target.effort.as_deref(), from),
+        None => (None, None, None, None),
+    };
     store.in_transaction(|| {
         let db = &store.db;
         db.prepare_cached(
-            "INSERT INTO task_schedule_runs(id,schedule_id,session_id,title,at,outcome,detail,sequence,manual) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            "INSERT INTO task_schedule_runs(id,schedule_id,session_id,title,at,outcome,detail,sequence,manual,provider,model,effort,fallback_from) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
         )
-        .and_then(|mut insert| insert.execute(params![id, schedule.id, schedule.session_id, schedule.title, at, outcome, detail, schedule.run_count, manual]))
+        .and_then(|mut insert| insert.execute(params![id, schedule.id, schedule.session_id, schedule.title, at, outcome, detail, schedule.run_count, manual, provider, model, effort, fallback_from]))
         .map_err(|e| e.to_string())?;
         db.prepare_cached(
             "DELETE FROM task_schedule_runs WHERE session_id=?1 AND id NOT IN (SELECT id FROM task_schedule_runs WHERE session_id=?1 ORDER BY at DESC, rowid DESC LIMIT ?2)",
         )
         .and_then(|mut delete| delete.execute(params![schedule.session_id, RUNS_PER_SESSION]))
         .map_err(|e| e.to_string())?;
-        db.prepare_cached("SELECT id,schedule_id,session_id,title,at,outcome,detail,sequence,manual FROM task_schedule_runs WHERE id=?1")
+        db.prepare_cached("SELECT id,schedule_id,session_id,title,at,outcome,detail,sequence,manual,provider,model,effort,fallback_from FROM task_schedule_runs WHERE id=?1")
             .and_then(|mut query| query.query_row([&id], run_row))
             .map_err(|e| e.to_string())
     })
@@ -696,7 +806,7 @@ pub(crate) fn runs(store: &Store, session_id: Option<&str>, schedule_id: Option<
     };
     let mut statement = store
         .db
-        .prepare_cached(&format!("SELECT id,schedule_id,session_id,title,at,outcome,detail,sequence,manual FROM task_schedule_runs WHERE {filter} ORDER BY at DESC, rowid DESC LIMIT ?3"))
+        .prepare_cached(&format!("SELECT id,schedule_id,session_id,title,at,outcome,detail,sequence,manual,provider,model,effort,fallback_from FROM task_schedule_runs WHERE {filter} ORDER BY at DESC, rowid DESC LIMIT ?3"))
         .map_err(|e| e.to_string())?;
     let rows = statement.query_map(params![session_id, schedule_id, limit.clamp(1, RUNS_PER_SESSION)], run_row).map_err(|e| e.to_string())?;
     rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())

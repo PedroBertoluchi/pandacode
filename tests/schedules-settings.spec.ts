@@ -70,6 +70,41 @@ test('a schedule can pin the agent and model that wake its thread', async ({ pag
   await expect(saved).toContainText('Weekdays at');
 });
 
+test('a schedule exposes reasoning effort and fallback chain selectors, and inherits project defaults', async ({ page }) => {
+  await open(page);
+  // Configure a project default fallback chain.
+  const defaults = panel(page).getByRole('region', { name: 'Default fallback chains', exact: true });
+  await expect(defaults).toBeVisible();
+  await defaults.getByRole('button', { name: 'Add fallback', exact: true }).click();
+  await defaults.getByRole('combobox', { name: 'Fallback 1 provider', exact: true }).selectOption('codex');
+  await expect(defaults.getByRole('combobox', { name: 'Fallback 1 reasoning effort', exact: true })).toBeVisible();
+  await defaults.getByRole('combobox', { name: 'Fallback 1 reasoning effort', exact: true }).selectOption('medium');
+  await defaults.getByRole('button', { name: 'Save default', exact: true }).click();
+
+  await panel(page).getByRole('button', { name: 'New schedule', exact: true }).click();
+  await editor(page).getByRole('textbox', { name: 'Message', exact: true }).fill('Run with fallback.');
+  await expect(editor(page).locator('.schedules-fallback-summary')).toContainText('Inherits: Codex');
+
+  await editor(page).getByRole('combobox', { name: 'Leader agent', exact: true }).selectOption('claude');
+  const model = editor(page).getByRole('combobox', { name: 'Agent model', exact: true });
+  const effort = editor(page).getByRole('combobox', { name: 'Reasoning effort', exact: true });
+  await model.selectOption('opus');
+  await expect(effort).toBeVisible();
+  await effort.selectOption('high');
+  await expect(editor(page).locator('.schedules-preview')).toContainText('on Claude Code (high)');
+
+  await editor(page).getByRole('combobox', { name: 'Fallback mode', exact: true }).selectOption('custom');
+  await editor(page).getByRole('button', { name: 'Add fallback', exact: true }).click();
+  await editor(page).getByRole('combobox', { name: 'Fallback 1 provider', exact: true }).selectOption('codex');
+  await editor(page).getByRole('combobox', { name: 'Fallback 1 reasoning effort', exact: true }).selectOption('medium');
+  await expect(editor(page).locator('.schedules-preview')).toContainText('fallback: Codex');
+  await editor(page).getByRole('button', { name: 'Save schedule', exact: true }).click();
+  await expect(editor(page)).toBeHidden();
+  const saved = row(page, 'Run with fallback.');
+  await expect(saved.locator('.schedule-agent')).toContainText('high');
+  await expect(saved.locator('.schedule-fallback-chip')).toHaveText('1 fallback');
+});
+
 test('schedules editor shows the interval hint, refuses two minutes and an empty message, and Escape closes it', async ({ page }) => {
   await open(page);
   await panel(page).getByRole('button', { name: 'New schedule', exact: true }).click();

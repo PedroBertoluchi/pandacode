@@ -1,7 +1,7 @@
 //! The clock loop and delivery: due schedules are advanced under the store lock, then
 //! their message is queued behind a busy thread or sent as a turn through `send_prompt`.
 
-use super::{advance, changed, due, local_stamp, message, new_task_title, note_outcome, record_run, select, set_last_task, settings, trigger, ScheduleRun, TaskSchedule};
+use super::{advance, changed, due, fallback, local_stamp, message, new_task_title, note_outcome, record_run, record_run_with_agent, select, set_last_task, settings, trigger, AgentTarget, ScheduleRun, TaskSchedule};
 use crate::{message_queue, storage::Store, AppState, Result};
 use serde_json::json;
 use std::collections::HashMap;
@@ -72,14 +72,14 @@ pub(super) async fn lock_schedule(id: &str) -> OwnedMutexGuard<()> {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum AgentPlan {
     Keep,
-    Switch { provider: String, model: String },
+    Switch { provider: String, model: String, effort: Option<String> },
     Skip(&'static str),
 }
 
 pub(crate) const AGENT_TEAM_SKIP: &str = "Skipped: this schedule picks an agent, and its thread leads a team, whose turns run on the team's own lead. Clear the schedule's agent to send to the team.";
 pub(crate) const AGENT_REMOTE_SKIP: &str = "Skipped: this schedule picks an agent, and its thread runs on another computer, which has its own agents. Clear the schedule's agent to send there.";
 pub(crate) const AGENT_CLOUD_SKIP: &str = "Skipped: this schedule picks an agent, and its thread runs on a cloud machine, which has its own agents. Clear the schedule's agent to send there.";
-/// A pinned schedule that fires while its thread is busy queues as a schedule without a pin does;
+/// A pinned schedule that fires while its thread busy queues as a schedule without a pin does;
 /// the queue delivers on the thread's current agent, so say so rather than pretend.
 pub(crate) const AGENT_QUEUED: &str = "Queued behind the running turn; it runs on the thread's current agent, and the schedule's agent applies from its next run";
 
@@ -89,7 +89,11 @@ pub(super) fn agent_plan(schedule: &TaskSchedule, target: crate::SendTarget, clo
         return AgentPlan::Keep;
     };
     match target {
-        crate::SendTarget::Local if !cloud => AgentPlan::Switch { provider: provider.to_owned(), model: model.to_owned() },
+        crate::SendTarget::Local if !cloud => AgentPlan::Switch {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            effort: schedule.agent_effort.clone(),
+        },
         crate::SendTarget::Local => AgentPlan::Skip(AGENT_CLOUD_SKIP),
         crate::SendTarget::Team => AgentPlan::Skip(AGENT_TEAM_SKIP),
         crate::SendTarget::Mirror => AgentPlan::Skip(AGENT_REMOTE_SKIP),
@@ -341,64 +345,227 @@ async fn deliver_message<F: Future<Output = Result<()>>>(
     now: i64,
     team: bool,
     plan: AgentPlan,
-    send: impl FnOnce(String) -> F,
+    mut send: impl FnMut(String) -> F,
     on_queued: impl FnOnce(),
 ) -> Result<Option<ScheduleRun>> {
-    let text = || message(schedule, manual, now);
+    let base_prompt = message(schedule, manual, now);
     let busy = team || crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?.contains_key(&schedule.session_id);
     // A busy thread keeps its current harness: the running turn owns it until it ends, so the
     // queued message cannot be switched (the detail says so).
-    let mut agent: Option<String> = None;
-    if let (AgentPlan::Switch { provider, model }, false) = (&plan, busy) {
-        // One guard for the whole switch: the store mutex is not reentrant, so locking it again
-        // while a `match` scrutinee still holds it would deadlock this fire.
+    let (primary, mut remaining, switched_pin, initial_skip_reason, initial_failed) = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
-        let previous = store.session(&schedule.session_id).ok().map(|session| session.provider);
-        match store.configure(&schedule.session_id, provider, model, None) {
-            Ok(_) => {
-                // The old harness's usage limit does not apply to the new one, and a set
-                // limit keeps the queue from draining. The same harness keeps its own limit.
-                if previous.as_deref() != Some(provider.as_str()) {
-                    store.clear_usage_limit(&schedule.session_id)?;
+        let chain = fallback::resolve_chain(&store, schedule);
+        let session = store.session(&schedule.session_id).ok();
+        let primary = match &plan {
+            AgentPlan::Switch { provider, model, effort } => AgentTarget::new(provider, model, effort.clone()),
+            _ => session
+                .as_ref()
+                .map(|s| AgentTarget::new(&s.provider, &s.model, s.reasoning_effort.clone()))
+                .unwrap_or_else(|| AgentTarget::new("", "", None)),
+        };
+        let remaining = if !primary.provider.is_empty() && !busy && !matches!(plan, AgentPlan::Skip(_)) && !team {
+            fallback::remaining_after(&primary, &chain)
+        } else {
+            Default::default()
+        };
+        let mut active = primary.clone();
+        let mut switched_pin = false;
+        let mut initial_skip_reason: Option<String> = None;
+        let mut initial_failed: Option<AgentTarget> = None;
+        let mut remaining_after_pre = remaining;
+        if !busy {
+            // If primary is already rate-limited and we have fallbacks, jump straight to the next ready target.
+            if !remaining_after_pre.is_empty() && fallback::is_target_currently_limited(&store, &schedule.session_id, &active, now) {
+                initial_failed = Some(primary.clone());
+                initial_skip_reason = Some(format!("{} is already rate-limited", active.label()));
+                let mut picked = false;
+                while let Some(candidate) = remaining_after_pre.pop_front() {
+                    if fallback::is_target_currently_limited(&store, &schedule.session_id, &candidate, now) {
+                        initial_skip_reason = Some(format!("{} is already rate-limited", candidate.label()));
+                        active = candidate;
+                        continue;
+                    }
+                    if let Err(err) = fallback::switch_session(&store, &schedule.session_id, &candidate) {
+                        initial_skip_reason = Some(format!("Could not switch to {}: {err}", candidate.label()));
+                        active = candidate;
+                        continue;
+                    }
+                    let _ = store.message(
+                        &schedule.session_id,
+                        "system",
+                        &format!(
+                            "Schedule “{}”: {} is rate-limited. Running on {} instead.",
+                            schedule.title,
+                            primary.label(),
+                            candidate.label()
+                        ),
+                    );
+                    active = candidate;
+                    switched_pin = true;
+                    picked = true;
+                    break;
                 }
-                agent = Some(format!("{provider} · {model}"));
-            }
-            Err(error) => {
-                let detail = format!("Skipped: could not switch this thread to {provider} · {model}: {error}");
-                let run = record_run(&store, schedule, now, "skipped", &detail, manual)?;
-                return Ok(Some(run));
+                if !picked {
+                    let detail = note_outcome(
+                        &store,
+                        schedule,
+                        Some(&format!("All providers in fallback chain are rate-limited (last: {})", active.label())),
+                    )?;
+                    let run = record_run_with_agent(&store, schedule, now, "failed", &detail, manual, Some((&active, Some(&primary.label()))))?;
+                    return Ok(Some(run));
+                }
+            } else if let AgentPlan::Switch { provider, model, effort } = &plan {
+                let target = AgentTarget::new(provider, model, effort.clone());
+                match fallback::switch_session(&store, &schedule.session_id, &target) {
+                    Ok(()) => {
+                        active = target;
+                        switched_pin = true;
+                    }
+                    Err(error) => {
+                        let detail = format!("Skipped: could not switch this thread to {}: {error}", target.label());
+                        let run = record_run(&store, schedule, now, "skipped", &detail, manual)?;
+                        return Ok(Some(run));
+                    }
+                }
             }
         }
+        (active, remaining_after_pre, switched_pin, initial_skip_reason, initial_failed)
+    };
+
+    if busy {
+        let queued_res = queue_behind_running(state, &schedule.session_id, &base_prompt, manual, on_queued);
+        let run = {
+            let store = state.store.lock().map_err(|e| e.to_string())?;
+            match queued_res {
+                Ok(Some(())) => {
+                    let detail = if matches!(plan, AgentPlan::Switch { .. }) {
+                        AGENT_QUEUED.to_owned()
+                    } else {
+                        "Queued behind the running turn".to_owned()
+                    };
+                    note_outcome(&store, schedule, None)?;
+                    record_run(&store, schedule, now, "queued", &detail, manual)?
+                }
+                Ok(None) => return Ok(None),
+                Err(error) => {
+                    let detail = note_outcome(&store, schedule, Some(&error))?;
+                    record_run(&store, schedule, now, "failed", &detail, manual)?
+                }
+            }
+        };
+        return Ok(Some(run));
     }
-    let admission = if busy {
-        None
-    } else {
+
+    let mut current = primary;
+    let mut fallback_from: Option<AgentTarget> = initial_failed;
+    let mut handoff_reason = initial_skip_reason;
+    let mut on_queued = Some(on_queued);
+
+    let (result, used_target, used_from) = loop {
         if !manual && (state.shutdown.load(Ordering::SeqCst) != 0 || console_only(state, &schedule.session_id)) {
+            fallback::clear_pending(&schedule.session_id);
             return Ok(None);
         }
-        Some(send(text()).await)
-    };
-    let result = match admission {
-        Some(Ok(())) => Ok(started(agent.as_deref())),
-        Some(Err(error)) if !manual && is_deferred_admission_error(&error) => return Ok(None),
-        Some(Err(error)) if error != crate::ALREADY_RUNNING_ERROR => Err(error),
-        // A manual send can claim the thread after our busy check.
-        _ => match queue_behind_running(state, &schedule.session_id, &text(), manual, on_queued) {
-            Ok(Some(())) => Ok(("queued", if matches!(plan, AgentPlan::Switch { .. }) { AGENT_QUEUED.to_owned() } else { "Queued behind the running turn".to_owned() })),
-            Ok(None) => return Ok(None),
-            Err(error) => Err(error),
+        let outbound = match (&fallback_from, &handoff_reason) {
+            (Some(from), Some(reason)) => {
+                let note = fallback::handoff_note(from, &current, reason);
+                format!("{note}\n\n{base_prompt}")
+            }
+            _ => base_prompt.clone(),
+        };
+        if !remaining.is_empty() {
+            fallback::register_pending(
+                &schedule.session_id,
+                fallback::ActiveFallbackRun {
+                    schedule: schedule.clone(),
+                    manual,
+                    at: now,
+                    prompt: base_prompt.clone(),
+                    current: current.clone(),
+                    remaining: remaining.clone(),
+                    turn_message_id: None,
+                },
+            );
+        }
+        match send(outbound).await {
+            Ok(()) => {
+                let agent_note = if let Some(from) = fallback_from.as_ref() {
+                    Some(format!("{} (fallback from {})", current.label(), from.label()))
+                } else if switched_pin {
+                    Some(current.label())
+                } else {
+                    None
+                };
+                break (Ok(started(agent_note.as_deref())), current, fallback_from.map(|t| t.label()));
+            }
+            Err(error) if !manual && is_deferred_admission_error(&error) => {
+                fallback::clear_pending(&schedule.session_id);
+                return Ok(None);
+            }
+            Err(error) if error == crate::ALREADY_RUNNING_ERROR => {
+                fallback::clear_pending(&schedule.session_id);
+                let queued_res = queue_behind_running(
+                    state,
+                    &schedule.session_id,
+                    &base_prompt,
+                    manual,
+                    on_queued.take().unwrap_or_else(|| unreachable!("queue_behind_running called once")),
+                );
+                let outcome = match queued_res {
+                    Ok(Some(())) => Ok(("queued", if matches!(plan, AgentPlan::Switch { .. }) { AGENT_QUEUED.to_owned() } else { "Queued behind the running turn".to_owned() })),
+                    Ok(None) => return Ok(None),
+                    Err(err) => Err(err),
+                };
+                break (outcome, current, fallback_from.map(|t| t.label()));
+            }
+            Err(error) => {
+                fallback::clear_pending(&schedule.session_id);
+                if fallback::is_limit_error(&error) {
+                    let mut switched_next = None;
+                    if let Ok(store) = state.store.lock() {
+                        while let Some(next) = remaining.pop_front() {
+                            if fallback::is_target_currently_limited(&store, &schedule.session_id, &next, now) {
+                                continue;
+                            }
+                            if fallback::switch_session(&store, &schedule.session_id, &next).is_ok() {
+                                let _ = store.message(
+                                    &schedule.session_id,
+                                    "system",
+                                    &format!(
+                                        "Schedule “{}” hit a limit on {}. Retrying on {}.",
+                                        schedule.title,
+                                        current.label(),
+                                        next.label()
+                                    ),
+                                );
+                                switched_next = Some(next);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(next) = switched_next {
+                        fallback_from = Some(current);
+                        handoff_reason = Some(error);
+                        current = next;
+                        continue;
+                    }
+                }
+                break (Err(error), current, fallback_from.map(|t| t.label()));
+            }
         }
     };
+
     let run = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
+        let logged_agent = (!used_target.provider.is_empty()).then_some((&used_target, used_from.as_deref()));
         match result {
             Ok((outcome, detail)) => {
                 note_outcome(&store, schedule, None)?;
-                record_run(&store, schedule, now, outcome, &detail, manual)?
+                record_run_with_agent(&store, schedule, now, outcome, &detail, manual, logged_agent)?
             }
             Err(error) => {
                 let detail = note_outcome(&store, schedule, Some(&error))?;
-                record_run(&store, schedule, now, "failed", &detail, manual)?
+                record_run_with_agent(&store, schedule, now, "failed", &detail, manual, logged_agent)?
             }
         }
     };
@@ -409,9 +576,14 @@ async fn deliver_message<F: Future<Output = Result<()>>>(
 pub(super) fn create_run_task(store: &Store, schedule: &TaskSchedule, now: i64) -> Result<String> {
     let template = store.session(&schedule.session_id).map_err(|_| String::from("The thread was deleted."))?;
     let title = new_task_title(&schedule.title, &local_stamp(now));
-    let provider = schedule.agent_provider.as_deref().unwrap_or(&template.provider);
-    let model = schedule.agent_model.as_deref().unwrap_or(&template.model);
+    let (provider, model, effort) = match (schedule.agent_provider.as_deref(), schedule.agent_model.as_deref()) {
+        (Some(p), Some(m)) => (p, m, schedule.agent_effort.as_deref()),
+        _ => (template.provider.as_str(), template.model.as_str(), template.reasoning_effort.as_deref()),
+    };
     let task = store.create_board_task(&template.project_id, provider, model, &template.mode, &title, &schedule.prompt)?;
+    if let Some(effort) = effort.filter(|value| !value.trim().is_empty()) {
+        store.configure_with_effort(&task.id, provider, model, None, Some(effort))?;
+    }
     set_last_task(store, &schedule.id, &task.id)?;
     Ok(task.id)
 }
@@ -433,25 +605,91 @@ async fn start_new_task(app: &tauri::AppHandle, schedule: &TaskSchedule, manual:
             changed(app, Some(&schedule.session_id));
             return Ok(Some(run));
         }
-        create_run_task(&store, schedule, now)
+        let task_id = create_run_task(&store, schedule, now)?;
+        let task = store.session(&task_id)?;
+        let primary = AgentTarget::new(&task.provider, &task.model, task.reasoning_effort.clone());
+        let chain = fallback::resolve_chain(&store, schedule);
+        let remaining = fallback::remaining_after(&primary, &chain);
+        Ok::<_, String>((task_id, primary, remaining))
     };
-    let result = match created {
-        Ok(task_id) => {
-            let _ = app.emit("sessions-changed", ());
-            crate::send_prompt(app.clone(), state.clone(), task_id.clone(), message(schedule, manual, now), None, crate::turn_origin::Origin::Unattended).await.map(|_| task_id)
+    let (task_id, mut current, mut remaining) = match created {
+        Ok(tuple) => tuple,
+        Err(error) => {
+            let store = state.store.lock().map_err(|e| e.to_string())?;
+            let detail = note_outcome(&store, schedule, Some(&error))?;
+            let run = record_run(&store, schedule, now, "failed", &detail, manual)?;
+            drop(store);
+            changed(app, Some(&schedule.session_id));
+            return Ok(Some(run));
         }
-        Err(error) => Err(error),
+    };
+    let _ = app.emit("sessions-changed", ());
+    let base_prompt = message(schedule, manual, now);
+    let mut fallback_from: Option<AgentTarget> = None;
+    let mut handoff_reason: Option<String> = None;
+    let result = loop {
+        let outbound = match (&fallback_from, &handoff_reason) {
+            (Some(from), Some(reason)) => {
+                let note = fallback::handoff_note(from, &current, reason);
+                format!("{note}\n\n{base_prompt}")
+            }
+            _ => base_prompt.clone(),
+        };
+        if !remaining.is_empty() {
+            fallback::register_pending(
+                &task_id,
+                fallback::ActiveFallbackRun {
+                    schedule: schedule.clone(),
+                    manual,
+                    at: now,
+                    prompt: base_prompt.clone(),
+                    current: current.clone(),
+                    remaining: remaining.clone(),
+                    turn_message_id: None,
+                },
+            );
+        }
+        match crate::send_prompt(app.clone(), state.clone(), task_id.clone(), outbound, None, crate::turn_origin::Origin::Unattended).await {
+            Ok(()) => break Ok(task_id.clone()),
+            Err(error) => {
+                fallback::clear_pending(&task_id);
+                if fallback::is_limit_error(&error) {
+                    let mut next_target = None;
+                    if let Ok(store) = state.store.lock() {
+                        while let Some(next) = remaining.pop_front() {
+                            if fallback::switch_session(&store, &task_id, &next).is_ok() {
+                                next_target = Some(next);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(next) = next_target {
+                        fallback_from = Some(current);
+                        handoff_reason = Some(error);
+                        current = next;
+                        continue;
+                    }
+                }
+                break Err(error);
+            }
+        }
     };
     let run = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
+        let from_label = fallback_from.as_ref().map(AgentTarget::label);
+        let logged_agent = (!current.provider.is_empty()).then_some((&current, from_label.as_deref()));
         match result {
             Ok(task_id) => {
+                let detail = match from_label.as_deref() {
+                    Some(from) => format!("Started a new task on {} (fallback from {from})", current.label()),
+                    None => "Started a new task".to_owned(),
+                };
                 note_outcome(&store, schedule, None)?;
-                record_run(&store, &TaskSchedule { session_id: task_id, ..schedule.clone() }, now, "started", "Started a new task", manual)?
+                record_run_with_agent(&store, &TaskSchedule { session_id: task_id, ..schedule.clone() }, now, "started", &detail, manual, logged_agent)?
             }
             Err(error) => {
                 let detail = note_outcome(&store, schedule, Some(&error))?;
-                record_run(&store, schedule, now, "failed", &detail, manual)?
+                record_run_with_agent(&store, schedule, now, "failed", &detail, manual, logged_agent)?
             }
         }
     };
@@ -896,7 +1134,7 @@ mod tests {
                 let (state, schedule) = (state.clone(), schedule.clone());
                 std::thread::spawn(move || {
                     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-                    let plan = AgentPlan::Switch { provider: provider.into(), model: "default".into() };
+                    let plan = AgentPlan::Switch { provider: provider.into(), model: "default".into(), effort: None };
                     let run = runtime.block_on(deliver_message(&state, &schedule, false, now, false, plan, |_| std::future::ready(Ok(())), || {}));
                     let _ = done.send(run);
                 })
@@ -1209,5 +1447,124 @@ mod tests {
         assert_eq!(after.run_count, 0);
         assert_eq!(after.last_run_at, None);
         assert_eq!(after.next_run_at, Some(due_at));
+    }
+
+    #[tokio::test]
+    async fn pre_run_rate_limit_retries_on_next_fallback_with_handoff_note() {
+        let (state, project) = crate::concurrent_task_tests::test_state();
+        let now = crate::storage::now();
+        let schedule = {
+            let store = state.store.lock().unwrap();
+            let session = store.create_session(&project, "claude", "opus", "ask").unwrap();
+            create(&store, &ScheduleInput {
+                session_id: session.id,
+                prompt: "Check build".into(),
+                kind: "interval".into(),
+                interval_minutes: Some(5),
+                agent_provider: Some("claude".into()),
+                agent_model: Some("opus".into()),
+                agent_effort: Some("high".into()),
+                fallback_chain: Some(vec![crate::schedules::AgentFallback {
+                    provider: "codex".into(),
+                    model: "gpt-5.2-codex".into(),
+                    effort: Some("medium".into()),
+                }]),
+                ..Default::default()
+            }, "user", None, now).unwrap()
+        };
+
+        let mut sent = Vec::new();
+        let plan = AgentPlan::Switch { provider: "claude".into(), model: "opus".into(), effort: Some("high".into()) };
+        let run = deliver_message(
+            &state,
+            &schedule,
+            false,
+            now,
+            false,
+            plan,
+            |text| {
+                sent.push(text);
+                let res = if sent.len() == 1 {
+                    Err("API Error: 429 Too Many Requests".to_owned())
+                } else {
+                    Ok(())
+                };
+                std::future::ready(res)
+            },
+            || {},
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].contains("[Scheduled run fallback: claude · opus (high) hit a quota or rate limit"));
+        assert!(sent[1].contains("Continue this scheduled run on codex · gpt-5.2-codex (medium)."));
+        assert_eq!(run.outcome, "started");
+        assert_eq!(run.provider.as_deref(), Some("codex"));
+        assert_eq!(run.model.as_deref(), Some("gpt-5.2-codex"));
+        assert_eq!(run.effort.as_deref(), Some("medium"));
+        assert_eq!(run.fallback_from.as_deref(), Some("claude · opus (high)"));
+        let store = state.store.lock().unwrap();
+        let session = store.session(&schedule.session_id).unwrap();
+        assert_eq!(session.provider, "codex");
+        assert_eq!(session.model, "gpt-5.2-codex");
+        assert_eq!(session.reasoning_effort.as_deref(), Some("medium"));
+    }
+
+    #[tokio::test]
+    async fn already_limited_primary_skips_straight_to_fallback() {
+        let (state, project) = crate::concurrent_task_tests::test_state();
+        let now = crate::storage::now();
+        let schedule = {
+            let store = state.store.lock().unwrap();
+            let session = store.create_session(&project, "claude", "opus", "ask").unwrap();
+            store.set_limited(&session.id, Some(now + 3_600_000)).unwrap();
+            create(&store, &ScheduleInput {
+                session_id: session.id,
+                prompt: "Check build".into(),
+                kind: "interval".into(),
+                interval_minutes: Some(5),
+                agent_provider: Some("claude".into()),
+                agent_model: Some("opus".into()),
+                agent_effort: Some("high".into()),
+                fallback_chain: Some(vec![crate::schedules::AgentFallback {
+                    provider: "antigravity".into(),
+                    model: "gemini-3-pro".into(),
+                    effort: Some("high".into()),
+                }]),
+                ..Default::default()
+            }, "user", None, now).unwrap()
+        };
+
+        let mut sent = Vec::new();
+        let plan = AgentPlan::Switch { provider: "claude".into(), model: "opus".into(), effort: Some("high".into()) };
+        let run = deliver_message(
+            &state,
+            &schedule,
+            false,
+            now,
+            false,
+            plan,
+            |text| {
+                sent.push(text);
+                std::future::ready(Ok(()))
+            },
+            || {},
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("already rate-limited"));
+        assert_eq!(run.provider.as_deref(), Some("antigravity"));
+        assert_eq!(run.model.as_deref(), Some("gemini-3-pro"));
+        assert_eq!(run.effort.as_deref(), Some("high"));
+        assert_eq!(run.fallback_from.as_deref(), Some("claude · opus (high)"));
+        let store = state.store.lock().unwrap();
+        let session = store.session(&schedule.session_id).unwrap();
+        assert_eq!(session.provider, "antigravity");
+        assert!(session.limited_at.is_none());
     }
 }

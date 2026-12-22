@@ -15,7 +15,7 @@ export interface PreviewSchedulesHost {
 const MINUTE = 60_000;
 let schedules: TaskSchedule[] | null = null;
 let runs: ScheduleRun[] = [];
-let settings: SchedulerSettings = { agentsMaySchedule: true, askBeforeMessagingOtherTasks: true, paused: false, agentLimitPerTask: 10, windowsSchedulesPath: '' };
+let settings: SchedulerSettings = { agentsMaySchedule: true, askBeforeMessagingOtherTasks: true, paused: false, agentLimitPerTask: 10, windowsSchedulesPath: '', projectFallbackChains: {} };
 
 function seed(host: PreviewSchedulesHost): TaskSchedule[] {
   const w = window as any;
@@ -23,7 +23,7 @@ function seed(host: PreviewSchedulesHost): TaskSchedule[] {
   const [first, second] = host.sessions();
   if (!first) return [];
   const now = Date.now();
-  const base = { projectId: first.projectId, projectName: '', sessionTitle: '', watchSessionTitle: null, days: [] as number[], intervalMinutes: null, timeOfDay: null, watchSessionId: null, onlyOnSuccess: false, lastRunAt: null, enabled: true, createdBySession: null, runCount: 0, maxRuns: null, workflowId: null, chainFromId: null, newTask: false, lastTaskId: null, agentProvider: null, agentModel: null, createdAt: now - 3600_000, updatedAt: now - 3600_000 } as const;
+  const base = { projectId: first.projectId, projectName: '', sessionTitle: '', watchSessionTitle: null, days: [] as number[], intervalMinutes: null, timeOfDay: null, watchSessionId: null, onlyOnSuccess: false, lastRunAt: null, enabled: true, createdBySession: null, runCount: 0, maxRuns: null, workflowId: null, chainFromId: null, newTask: false, lastTaskId: null, agentProvider: null, agentModel: null, agentEffort: null, fallbackChain: null, createdAt: now - 3600_000, updatedAt: now - 3600_000 } as const;
   const list: TaskSchedule[] = [
     { ...base, id: 'sched-1', sessionId: first.id, title: 'Check the CI run', prompt: 'Check whether CI passed on this branch and fix anything red.', kind: 'once', nextRunAt: now + 12 * MINUTE, createdBy: 'agent', createdBySession: first.id, maxRuns: 1 },
     { ...base, id: 'sched-2', sessionId: first.id, title: 'Morning summary', prompt: 'Summarize what changed overnight.', kind: 'weekdays', timeOfDay: '09:00', nextRunAt: nextAt({ sessionId: first.id, title: '', prompt: '', kind: 'weekdays', timeOfDay: '09:00' }, now), createdBy: 'user', runCount: 4, lastRunAt: now - 8 * 60 * MINUTE, agentProvider: 'codex', agentModel: 'gpt-5.2-codex' },
@@ -77,6 +77,13 @@ function validate(input: ScheduleInput, now: number): void {
   if (input.newTask && input.kind === 'after') throw new Error('A new-task schedule needs a clock: once, interval, daily, weekdays or weekly.');
   if (input.kind === 'after' && (!input.watchSessionId || input.watchSessionId === input.sessionId)) throw new Error('Pick another task to follow.');
   if (Boolean(input.agentProvider) !== Boolean(input.agentModel)) throw new Error('Pick both an agent and its model, or neither.');
+  if (input.agentEffort && !input.agentProvider) throw new Error('Pick an agent and model to set its reasoning effort.');
+  if (input.fallbackChain) {
+    if (input.fallbackChain.length > 8) throw new Error('Keep the fallback chain to at most 8 entries.');
+    for (const entry of input.fallbackChain) {
+      if (!entry.provider?.trim() || !entry.model?.trim()) throw new Error('Each fallback needs both an agent and a model.');
+    }
+  }
 }
 
 /** The native trace (`schedules.rs`) for a Run now: header, then labelled lines. */
@@ -111,6 +118,8 @@ export async function invokeSchedules<T>(command: string, args: Record<string, a
         workflowId: input.workflowId ?? previous?.workflowId ?? null, chainFromId: input.chainFromId ?? previous?.chainFromId ?? null,
         newTask: input.newTask ?? false, lastTaskId: previous?.lastTaskId ?? null,
         agentProvider: input.agentProvider ?? null, agentModel: input.agentProvider ? input.agentModel ?? null : null,
+        agentEffort: input.agentProvider ? (input.agentEffort || null) : null,
+        fallbackChain: input.fallbackChain === undefined ? (previous?.fallbackChain ?? null) : input.fallbackChain,
       } as TaskSchedule);
       if (previous) return replace(next);
       schedules = [...schedules, next]; host.emit('schedules-changed', { sessionId: next.sessionId });
@@ -123,7 +132,7 @@ export async function invokeSchedules<T>(command: string, args: Record<string, a
       const s = find(args.scheduleId);
       const d = new Date(now), pad = (n: number) => String(n).padStart(2, '0');
       const target = s.newTask ? await host.createTask(s.sessionId, `${s.title} · ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`, s.prompt, s) : s.sessionId;
-      const run: ScheduleRun = { id: `run-${crypto.randomUUID()}`, scheduleId: s.id, sessionId: target, title: s.title, at: now, outcome: 'started', detail: s.newTask ? 'Started a new task' : 'Woke the thread', sequence: s.runCount + 1, manual: true };
+      const run: ScheduleRun = { id: `run-${crypto.randomUUID()}`, scheduleId: s.id, sessionId: target, title: s.title, at: now, outcome: 'started', detail: s.newTask ? 'Started a new task' : 'Woke the thread', sequence: s.runCount + 1, manual: true, provider: s.agentProvider, model: s.agentModel, effort: s.agentEffort, fallbackFrom: null };
       runs = [run, ...runs];
       // Like the native advance: a once schedule is spent after it runs, and so is one at its run limit.
       const spent = s.kind === 'once' || (s.maxRuns !== null && s.runCount + 1 >= s.maxRuns);
@@ -138,7 +147,7 @@ export async function invokeSchedules<T>(command: string, args: Record<string, a
       if (!path) return { configured: false, generated: '', tasks: [], warning: null } as T;
       return ((window as any).__windowsSchedules ?? { configured: true, generated: '', tasks: [], warning: `The Windows schedules file was not found: ${path}` }) as T;
     }
-    case 'scheduler_set_settings': settings = { ...args.settings, windowsSchedulesPath: String(args.settings.windowsSchedulesPath ?? '').trim() }; host.emit('schedules-changed', { sessionId: null }); return settings as T;
+    case 'scheduler_set_settings': settings = { ...args.settings, windowsSchedulesPath: String(args.settings.windowsSchedulesPath ?? '').trim(), projectFallbackChains: args.settings.projectFallbackChains ?? {} }; host.emit('schedules-changed', { sessionId: null }); return settings as T;
   }
   throw new Error(`Preview has no ${command}.`);
 }

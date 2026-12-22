@@ -8,7 +8,7 @@ import { projectTitle } from './project-title';
 import { openChoiceMenu } from './choice-menu';
 import { trackSegment } from './motion';
 import { infoMark } from './tooltip';
-import { cadence, clockAt, clockTime, schedulesApi, when, SCHEDULES_CHANGED, type ScheduleInput, type ScheduleKind, type ScheduleRun, type SchedulerSettings, type TaskSchedule, isFinished } from './schedules-api';
+import { cadence, clockAt, clockTime, formatAgentTarget, schedulesApi, when, SCHEDULES_CHANGED, type AgentFallback, type ScheduleInput, type ScheduleKind, type ScheduleRun, type SchedulerSettings, type TaskSchedule, isFinished } from './schedules-api';
 import type { Project, Provider, ProviderModel, ProviderId, Session } from './types';
 
 export interface SchedulesSettingsOptions {
@@ -30,6 +30,8 @@ const OUTCOME = { started: 'Started', queued: 'Queued', skipped: 'Skipped', fail
 const LIMIT_MIN = 1, LIMIT_MAX = 50;
 const INTERVAL_MIN = 5, INTERVAL_MAX = 7 * 24 * 60;
 const STEPS_MIN = 2, STEPS_MAX = 6;
+const FALLBACKS_MAX = 8;
+type FallbackMode = 'inherit' | 'custom' | 'none';
 const TEMPLATES: { id: string; title: string; detail?: string; input?: Partial<ScheduleInput> }[] = [
   { id: 'standup', title: 'Morning standup summary', input: { title: 'Morning standup summary', prompt: 'Summarize what changed since yesterday, what is in progress and anything blocked.', kind: 'weekdays', timeOfDay: '09:00' } },
   { id: 'ci', title: 'Check CI every 30 min', input: { title: 'Check CI', prompt: 'Check whether CI passed on this branch and fix anything red.', kind: 'interval', intervalMinutes: 30 } },
@@ -100,6 +102,12 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
       <div class="setting-row"><div><strong>Agent limit per thread</strong><span class="sr-only">Active agent-created schedules allowed on one thread.</span></div><input type="number" class="schedules-limit" min="${LIMIT_MIN}" max="${LIMIT_MAX}" step="1" aria-label="Agent limit per thread">${infoMark('Active agent-created schedules allowed on one thread.', 'About Agent limit per thread')}</div>
       <div class="setting-row"><div><strong>Windows schedules file</strong><span class="sr-only">Full path of the JSON list of Windows scheduled tasks. Empty hides the Windows tab of the Schedules panel.</span></div><input type="text" class="schedules-windows-path" maxlength="520" autocomplete="off" spellcheck="false" placeholder="Empty hides the Windows tab" aria-label="Windows schedules file">${infoMark('Full path of the JSON list of Windows scheduled tasks. Empty hides the Windows tab of the Schedules panel.', 'About Windows schedules file')}</div>
     </div>
+    <section class="schedules-card schedules-project-defaults" aria-label="Default fallback chains" hidden>
+      <div class="schedules-defaults-head"><strong>Project default fallback chains</strong><small class="schedules-hint">Used when a schedule hits a quota or rate limit and has no custom chain.</small></div>
+      ${field('Project', '<select class="schedules-default-project" aria-label="Default fallback project"></select>')}
+      <ol class="schedules-fallback-list schedules-default-fallback-list" aria-label="Project fallback steps"></ol>
+      <div class="schedules-fallback-actions"><button type="button" class="secondary-button schedules-default-add-fallback">${icon('plus')}Add fallback</button><button type="button" class="primary-button schedules-default-save-fallback">Save default</button></div>
+    </section>
     <p class="schedules-paused" role="status" hidden>${icon('pause')}<span>Schedules are on hold. Nothing is lost: anything due, and any thread that finishes meanwhile, waits here and runs when you resume.</span><button type="button" class="secondary-button" data-resume-all>Resume all</button></p>
     <span id="schedules-held-note" hidden>Paused for all schedules</span>
     <div class="settings-heading schedules-heading"><h3>Upcoming</h3>${infoMark(SCHEDULES_ABOUT, 'About schedules')}<span class="sr-only">${SCHEDULES_ABOUT}</span>${segmented('schedules-filter', 'Show schedules', FILTERS, 'filter')}<button type="button" class="secondary-button schedules-new-workflow">${icon('branch')}New workflow</button><button type="button" class="secondary-button schedules-new">${icon('plus')}New schedule</button></div>
@@ -109,7 +117,23 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
       ${field('Thread', '<select class="schedules-thread" aria-label="Thread"></select>', 'schedules-thread-field')}
       <p class="schedules-note schedules-thread-note" hidden>The template supplies the default agent. The thread itself isn’t messaged.</p>
       ${field('Leader agent', '<select class="schedules-agent" aria-label="Leader agent"></select>')}
-      <div class="schedules-agent-model-field" hidden>${field('Agent model', '<select class="schedules-agent-model" aria-label="Agent model"></select>')}</div>
+      <div class="schedules-agent-model-field" hidden>
+        ${field('Agent model', '<select class="schedules-agent-model" aria-label="Agent model"></select>')}
+        ${field('Reasoning effort', '<select class="schedules-agent-effort" aria-label="Reasoning effort"></select>')}
+      </div>
+      <div class="schedules-field schedules-field-top">
+        <span>Fallback chain</span>
+        <div class="schedules-fallback-editor">
+          <select class="schedules-fallback-mode" aria-label="Fallback mode">
+            <option value="inherit">Use project default</option>
+            <option value="custom">Custom chain</option>
+            <option value="none">No fallback</option>
+          </select>
+          <p class="schedules-fallback-summary" hidden></p>
+          <ol class="schedules-fallback-list schedules-editor-fallback-list" aria-label="Fallback steps" hidden></ol>
+          <button type="button" class="secondary-button schedules-add-fallback" hidden>${icon('plus')}Add fallback</button>
+        </div>
+      </div>
       ${field('Title', '<input type="text" class="schedules-title" maxlength="120" autocomplete="off" aria-label="Title" placeholder="Optional; the message’s first words otherwise">')}
       ${field('Message', '<textarea class="schedules-message" rows="3" aria-label="Message" placeholder="What should the thread be asked?"></textarea>', 'schedules-field-top')}
       <div class="schedules-field"><span>When</span>${segmented('schedules-kinds', 'When', KINDS, 'kind')}</div>
@@ -149,7 +173,11 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
   const editor = $<HTMLFormElement>('.schedules-editor'), formError = editor.querySelector<HTMLElement>('.schedules-form-error')!, preview = editor.querySelector<HTMLElement>('.schedules-preview')!;
   const newTask = $<HTMLInputElement>('.schedules-new-task'), threadLabel = $<HTMLElement>('.schedules-thread-field>span'), threadNote = $<HTMLElement>('.schedules-thread-note');
   const thread = $<HTMLSelectElement>('.schedules-thread'), title = $<HTMLInputElement>('.schedules-title'), prompt = $<HTMLTextAreaElement>('.schedules-message');
-  const agent = $<HTMLSelectElement>('.schedules-agent'), agentModel = $<HTMLSelectElement>('.schedules-agent-model'), agentModelField = $<HTMLElement>('.schedules-agent-model-field');
+  const agent = $<HTMLSelectElement>('.schedules-agent'), agentModel = $<HTMLSelectElement>('.schedules-agent-model'), agentEffort = $<HTMLSelectElement>('.schedules-agent-effort'), agentModelField = $<HTMLElement>('.schedules-agent-model-field');
+  const fallbackMode = $<HTMLSelectElement>('.schedules-fallback-mode'), fallbackSummary = $<HTMLElement>('.schedules-fallback-summary');
+  const editorFallbackList = $<HTMLElement>('.schedules-editor-fallback-list'), addFallbackBtn = $<HTMLButtonElement>('.schedules-add-fallback');
+  const defaultsCard = $<HTMLElement>('.schedules-project-defaults'), defaultProject = $<HTMLSelectElement>('.schedules-default-project');
+  const defaultFallbackList = $<HTMLElement>('.schedules-default-fallback-list'), defaultAddFallbackBtn = $<HTMLButtonElement>('.schedules-default-add-fallback'), defaultSaveFallbackBtn = $<HTMLButtonElement>('.schedules-default-save-fallback');
   const kinds = $<HTMLElement>('.schedules-kinds'), runAt = $<HTMLInputElement>('.schedules-run-at'), every = $<HTMLInputElement>('.schedules-every'), unit = $<HTMLSelectElement>('.schedules-unit');
   const time = $<HTMLInputElement>('.schedules-time'), days = $<HTMLElement>('.schedules-days'), watch = $<HTMLSelectElement>('.schedules-watch');
   const success = $<HTMLInputElement>('.schedules-success'), maxRuns = $<HTMLInputElement>('.schedules-max');
@@ -165,39 +193,139 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
   let sessions: Session[] = [], known: Session[] = [], projects: Project[] = [], chipRuns = new Map<string, ScheduleRun[]>();
   let filter: Filter = 'all', kind: ScheduleKind = 'weekdays', start: Start = 'now', editing: TaskSchedule | null = null;
   let repeat: 'next' | 'every' = 'next', confirming: string | null = null;
+  let editorFallbackMode: FallbackMode = 'inherit', editorFallbacks: AgentFallback[] = [];
+  let defaultFallbacks: AgentFallback[] = [];
   let loaded = false, disposed = false, busy = false, intent = options.intent, menu: (() => void) | undefined;
   const unsubscribes: (() => void)[] = [];
 
   const showError = (cause: unknown) => { error.textContent = message(cause); error.hidden = false; };
   /** The harness a schedule is pinned to, by its display name; null when it keeps the thread's. */
   const agentName = (id: string | null | undefined) => id ? agents.find(provider => provider.id === id)?.name ?? id : null;
-  /** Installed harnesses, plus the one this schedule already names (it may have been uninstalled since). */
-  function renderAgents(selected = ''): void {
-    const choices = agents.filter(provider => provider.installed || provider.id === selected);
-    agent.innerHTML = `<option value="">Thread’s current agent</option>${choices.map(provider => `<option value="${escape(provider.id)}" ${provider.id === selected ? 'selected' : ''}>${escape(provider.name)}</option>`).join('')}`;
-  }
-  /** The chosen harness's models, cached for this panel; nothing is chosen for the default agent. */
-  async function renderAgentModels(provider: string, selected: string | null = null): Promise<void> {
-    agentModelField.hidden = !provider;
-    if (!provider) { agentModel.innerHTML = ''; return; }
+  const fallbackChoices = (selected = '') => agents.filter(provider => provider.installed || provider.id === selected);
+  async function loadModelsFor(provider: string): Promise<ProviderModel[]> {
+    if (!provider) return [];
     let models = agentModels.get(provider);
     if (!models) {
-      agentModel.innerHTML = '<option value="">Loading models…</option>';
       try { models = await call<ProviderModel[]>('list_provider_models', { attended: true, provider }); }
       catch { models = []; }
-      if (disposed) return;
-      agentModels.set(provider, models);
+      if (!disposed) agentModels.set(provider, models);
     }
+    return models;
+  }
+  function effortOptionsHtml(provider: string, modelId: string, selected: string | null | undefined): string {
+    const models = agentModels.get(provider) ?? [];
+    const model = models.find(item => item.id === modelId);
+    const efforts = model?.reasoningEfforts ?? [];
+    const options = [{ id: '', name: 'Default' }, ...efforts.map(e => ({ id: e.id, name: e.name }))];
+    if (selected && !options.some(option => option.id === selected)) options.push({ id: selected, name: selected });
+    return options.map(option => `<option value="${escape(option.id)}" ${option.id === (selected ?? '') ? 'selected' : ''}>${escape(option.name)}</option>`).join('');
+  }
+  /** Installed harnesses, plus the one this schedule already names (it may have been uninstalled since). */
+  function renderAgents(selected = ''): void {
+    const choices = fallbackChoices(selected);
+    agent.innerHTML = `<option value="">Thread’s current agent</option>${choices.map(provider => `<option value="${escape(provider.id)}" ${provider.id === selected ? 'selected' : ''}>${escape(provider.name)}</option>`).join('')}`;
+  }
+  function renderAgentEffort(provider: string, modelId: string, selected: string | null = null): void {
+    if (!provider) { agentEffort.innerHTML = '<option value="">Default</option>'; return; }
+    const current = selected !== null ? selected : (agentEffort.value || null);
+    agentEffort.innerHTML = effortOptionsHtml(provider, modelId, current);
+  }
+  /** The chosen harness's models, cached for this panel; nothing is chosen for the default agent. */
+  async function renderAgentModels(provider: string, selected: string | null = null, effort: string | null = null): Promise<void> {
+    agentModelField.hidden = !provider;
+    if (!provider) { agentModel.innerHTML = ''; agentEffort.innerHTML = ''; return; }
+    if (!agentModels.has(provider)) agentModel.innerHTML = '<option value="">Loading models…</option>';
+    const models = await loadModelsFor(provider);
+    if (disposed || agent.value !== provider) return;
     const current = selected ?? (agentModel.value || null);
+    const picked = current && models.some(model => model.id === current) ? current : (models[0]?.id ?? current ?? '');
     agentModel.innerHTML = models.length
-      ? models.map(model => `<option value="${escape(model.id)}" ${model.id === current ? 'selected' : ''}>${escape(model.name)}</option>`).join('')
+      ? models.map(model => `<option value="${escape(model.id)}" ${model.id === picked ? 'selected' : ''}>${escape(model.name)}</option>`).join('')
       : '<option value="">No models listed</option>';
-    if (current && models.some(model => model.id === current)) agentModel.value = current;
+    if (picked && models.some(model => model.id === picked)) agentModel.value = picked;
+    renderAgentEffort(provider, picked, effort);
+  }
+  function formatChain(chain: readonly AgentFallback[]): string {
+    return chain.map(entry => formatAgentTarget(entry, id => agentName(id) ?? id)).join(' → ');
+  }
+  function renderFallbackRows(targetList: HTMLElement, items: AgentFallback[], scope: 'editor' | 'default'): void {
+    if (!items.length) {
+      targetList.innerHTML = '<li class="schedules-none">No fallback steps yet.</li>';
+      return;
+    }
+    targetList.innerHTML = items.map((entry, index) => {
+      const providers = fallbackChoices(entry.provider);
+      const models = agentModels.get(entry.provider) ?? [];
+      const modelOptions = models.length
+        ? models.map(model => `<option value="${escape(model.id)}" ${model.id === entry.model ? 'selected' : ''}>${escape(model.name)}</option>`).join('')
+        : (entry.model ? `<option value="${escape(entry.model)}" selected>${escape(entry.model)}</option>` : '<option value="">No models</option>');
+      const effortOptions = effortOptionsHtml(entry.provider, entry.model, entry.effort ?? '');
+      return `<li class="schedules-fallback-row" data-fallback-scope="${scope}" data-fallback-index="${index}">
+        <span class="schedules-fallback-num" aria-hidden="true">${index + 1}</span>
+        <select class="schedules-fallback-provider" data-fb-field="provider" aria-label="Fallback ${index + 1} provider">${providers.map(p => `<option value="${escape(p.id)}" ${p.id === entry.provider ? 'selected' : ''}>${escape(p.name)}</option>`).join('')}</select>
+        <select class="schedules-fallback-model" data-fb-field="model" aria-label="Fallback ${index + 1} model">${modelOptions}</select>
+        <select class="schedules-fallback-effort" data-fb-field="effort" aria-label="Fallback ${index + 1} reasoning effort">${effortOptions}</select>
+        <span class="schedules-fallback-row-actions">
+          <button type="button" class="icon-button" data-fb-move="up" aria-label="Move fallback ${index + 1} up" title="Move up" ${index === 0 ? 'disabled' : ''}>${icon('up')}</button>
+          <button type="button" class="icon-button" data-fb-move="down" aria-label="Move fallback ${index + 1} down" title="Move down" ${index === items.length - 1 ? 'disabled' : ''}>${icon('down')}</button>
+          <button type="button" class="icon-button" data-fb-remove aria-label="Remove fallback ${index + 1}" title="Remove">${icon('close')}</button>
+        </span>
+      </li>`;
+    }).join('');
+  }
+  async function ensureChainModels(items: readonly AgentFallback[]): Promise<void> {
+    const missing = [...new Set(items.map(item => item.provider).filter(p => p && !agentModels.has(p)))];
+    if (!missing.length) return;
+    await Promise.all(missing.map(provider => loadModelsFor(provider)));
+  }
+  function renderEditorFallbacks(): void {
+    fallbackMode.value = editorFallbackMode;
+    const projectId = projectOf(thread.value);
+    const inherited = projectId ? settings?.projectFallbackChains?.[projectId] ?? [] : [];
+    fallbackSummary.hidden = editorFallbackMode !== 'inherit';
+    if (editorFallbackMode === 'inherit') {
+      fallbackSummary.textContent = inherited.length
+        ? `Inherits: ${formatChain(inherited)}`
+        : 'No project default fallback chain configured.';
+    }
+    const showList = editorFallbackMode === 'custom';
+    editorFallbackList.hidden = !showList;
+    addFallbackBtn.hidden = !showList;
+    addFallbackBtn.disabled = editorFallbacks.length >= FALLBACKS_MAX;
+    if (showList) {
+      renderFallbackRows(editorFallbackList, editorFallbacks, 'editor');
+      void ensureChainModels(editorFallbacks).then(() => { if (!disposed && editorFallbackMode === 'custom' && !editor.hidden) renderFallbackRows(editorFallbackList, editorFallbacks, 'editor'); });
+    }
+  }
+  function renderProjectDefaults(): void {
+    defaultsCard.hidden = !projects.length;
+    if (!projects.length) return;
+    const current = defaultProject.value && projects.some(p => p.id === defaultProject.value) ? defaultProject.value : projects[0].id;
+    defaultProject.innerHTML = projects.map(p => `<option value="${escape(p.id)}" ${p.id === current ? 'selected' : ''}>${escape(projectTitle(p))}</option>`).join('');
+    defaultProject.value = current;
+    defaultAddFallbackBtn.disabled = defaultFallbacks.length >= FALLBACKS_MAX;
+    renderFallbackRows(defaultFallbackList, defaultFallbacks, 'default');
+    void ensureChainModels(defaultFallbacks).then(() => { if (!disposed && !defaultsCard.hidden) renderFallbackRows(defaultFallbackList, defaultFallbacks, 'default'); });
+  }
+  function syncDefaultFallbacksFromSettings(): void {
+    const projectId = defaultProject.value || projects[0]?.id || '';
+    const saved = settings?.projectFallbackChains?.[projectId] ?? [];
+    defaultFallbacks = saved.map(entry => ({ ...entry }));
+    renderProjectDefaults();
+  }
+  async function defaultFallbackEntry(): Promise<AgentFallback | null> {
+    const candidate = fallbackChoices()[0] ?? agents[0];
+    if (!candidate) return null;
+    const models = await loadModelsFor(candidate.id);
+    const model = models[0]?.id ?? 'default';
+    return { provider: candidate.id as ProviderId, model, effort: null };
   }
   void call<Provider[]>('list_providers').then(found => {
     if (disposed) return;
     agents = found;
     renderAgents(agent.value);
+    renderEditorFallbacks();
+    renderProjectDefaults();
     renderList();
   }).catch(() => {});
   const threadName = (id: string) => sessions.find(session => session.id === id)?.title ?? schedules.find(s => s.sessionId === id)?.sessionTitle ?? 'Thread';
@@ -256,9 +384,15 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     const project = projectName && spansProjects() ? `<span class="schedule-project">${escape(projectName)}</span>` : '';
     const controls = confirming === schedule.id ? confirmHtml(schedule.title)
       : `${step || spent ? '' : `<input type="checkbox" class="settings-switch" data-toggle aria-label="${escape(schedule.title)}" ${held()} ${schedule.enabled ? 'checked' : ''}>`}<button type="button" class="icon-button" data-more aria-haspopup="menu" aria-label="More for ${escape(schedule.title)}" title="More">${icon('more')}</button>`;
+    const agentLabel = agentName(schedule.agentProvider);
+    const agentTip = formatAgentTarget({ provider: schedule.agentProvider, model: schedule.agentModel, effort: schedule.agentEffort }, id => agentName(id) ?? id);
+    const agentBadge = agentLabel ? `<span class="schedule-agent" title="${escape(agentTip || 'Leader agent')}">${icon('bot')}${escape(agentLabel)}${schedule.agentEffort ? ` · ${escape(schedule.agentEffort)}` : ''}</span>` : '';
+    const fallbackBadge = schedule.fallbackChain?.length
+      ? `<span class="schedule-fallback-chip" title="${escape(`Fallbacks: ${formatChain(schedule.fallbackChain)}`)}">${schedule.fallbackChain.length} fallback${schedule.fallbackChain.length === 1 ? '' : 's'}</span>`
+      : '';
     return `<li class="schedule-row" data-id="${escape(schedule.id)}" data-origin="${schedule.createdBy}" data-enabled="${schedule.enabled}">
       <div class="schedule-main"><strong>${escape(schedule.title)}</strong><span class="schedule-meta">${target}<span>${escape(how)}</span>${next}${project}</span>${progress}${schedule.newTask ? recentRunsHtml(schedule) : ''}</div>
-      ${agentName(schedule.agentProvider) ? `<span class="schedule-agent" title="Leader agent">${icon('bot')}${escape(agentName(schedule.agentProvider)!)}</span>` : ''}<span class="schedule-origin">${schedule.createdBy === 'agent' ? `${icon('bot')}Agent` : 'You'}</span>${controls}
+      ${agentBadge}${fallbackBadge}<span class="schedule-origin">${schedule.createdBy === 'agent' ? `${icon('bot')}Agent` : 'You'}</span>${controls}
     </li>`;
   }
   /** A workflow as one unit: a header with one switch and menu, its steps indented below on one connector. */
@@ -305,10 +439,14 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     host.querySelector<HTMLElement>('[data-remove-no]')?.focus();
   }
   function renderActivity(): void {
-    activity.innerHTML = runs.length ? runs.map(run => `<li><button type="button" class="schedule-run" data-thread="${escape(run.sessionId)}" data-outcome="${run.outcome}">
+    activity.innerHTML = runs.length ? runs.map(run => {
+      const ranBy = run.provider ? formatAgentTarget({ provider: run.provider, model: run.model, effort: run.effort }, id => agentName(id) ?? id) : '';
+      const meta = [threadName(run.sessionId), ranBy, run.fallbackFrom ? `fallback from ${run.fallbackFrom}` : '', run.detail].filter(Boolean).join(' · ');
+      return `<li><button type="button" class="schedule-run" data-thread="${escape(run.sessionId)}" data-outcome="${run.outcome}">
       <span class="schedule-dot" role="img" aria-label="${OUTCOME[run.outcome]}"></span>
-      <span class="schedule-run-text"><strong>${escape(run.title)}</strong><small>${escape(threadName(run.sessionId))} · ${escape(run.detail)}</small></span>
-      ${run.manual ? '<span class="schedule-manual">Run now</span>' : ''}${whenHtml(run.at)}</button></li>`).join('')
+      <span class="schedule-run-text"><strong>${escape(run.title)}</strong><small>${escape(meta)}</small></span>
+      ${run.fallbackFrom ? '<span class="schedule-manual schedule-fallback-tag">Fallback</span>' : ''}${run.manual ? '<span class="schedule-manual">Run now</span>' : ''}${whenHtml(run.at)}</button></li>`;
+    }).join('')
       : '<li class="schedules-none">No runs yet.</li>';
   }
   const tick = () => host.querySelectorAll<HTMLElement>('[data-at]').forEach(node => { const at = Number(node.dataset.at); node.textContent = node.dataset.short !== undefined ? dayOnly(at) : when(at); });
@@ -323,7 +461,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
       schedules = nextSchedules; runs = nextRuns; settings = nextSettings; projects = nextProjects;
       known = nextSessions; sessions = nextSessions.filter(session => !session.archived && !session.draft);
       loaded = true;
-      renderSettings(); renderList(); renderActivity();
+      renderSettings(); syncDefaultFallbacksFromSettings(); renderList(); renderActivity();
       if (intent) { const wanted = intent; intent = undefined; applyIntent(wanted); }
     } catch (cause) { if (!disposed) showError(cause); }
   }
@@ -371,6 +509,8 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
       maxRuns: kind === 'after' && repeat === 'next' ? 1 : stop ? Math.max(1, Math.round(Number(stop))) || null : null,
       agentProvider: agent.value ? agent.value as ProviderId : null,
       agentModel: agent.value ? agentModel.value || null : null,
+      agentEffort: agent.value ? (agentEffort.value || null) : null,
+      fallbackChain: editorFallbackMode === 'inherit' ? null : editorFallbackMode === 'none' ? [] : editorFallbacks.map(entry => ({ ...entry, effort: entry.effort || null })),
     };
   }
   /** The first thing that would stop this schedule from saving, and the field to fix. */
@@ -383,6 +523,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     if (kind === 'once' && !(input.runAt && input.runAt > Date.now() - 60_000)) return { text: 'Pick a time in the future.', field: runAt };
     if (kind === 'after' && !input.watchSessionId) return { text: 'Pick a thread to follow.', field: watch };
     if (input.agentProvider && !input.agentModel) return { text: 'Pick the model this agent runs.', field: agentModel };
+    if (input.fallbackChain?.some(entry => !entry.provider || !entry.model)) return { text: 'Pick both an agent and model for every fallback.', field: editorFallbackList };
     return null;
   }
   function updatePreview(): void {
@@ -394,7 +535,10 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     const next = nextRun(input);
     const stop = input.maxRuns && !stopField.hidden ? ` · stops after ${input.maxRuns} run${input.maxRuns === 1 ? '' : 's'}` : '';
     const by = agentName(input.agentProvider);
-    preview.textContent = `${input.newTask ? `Starts a new task each time, from ${quote(name)},` : `Sends to ${quote(name)}`} ${phrase(input, input.watchSessionId ? threadName(input.watchSessionId) : null)}${by ? ` on ${by}` : ''}${next ? ` · next: ${when(next)}` : ''}${stop}`;
+    const effortNote = by && input.agentEffort ? ` (${input.agentEffort})` : '';
+    const fbChain = editorFallbackMode === 'custom' ? editorFallbacks : editorFallbackMode === 'inherit' ? (settings?.projectFallbackChains?.[projectOf(input.sessionId) ?? ''] ?? []) : [];
+    const fbNote = fbChain.length ? ` · fallback: ${formatChain(fbChain)}` : '';
+    preview.textContent = `${input.newTask ? `Starts a new task each time, from ${quote(name)},` : `Sends to ${quote(name)}`} ${phrase(input, input.watchSessionId ? threadName(input.watchSessionId) : null)}${by ? ` on ${by}${effortNote}` : ''}${fbNote}${next ? ` · next: ${when(next)}` : ''}${stop}`;
   }
   function openEditor(schedule: TaskSchedule | null, seed: Partial<ScheduleInput> = {}): void {
     menu?.(); closeWorkflow(false);
@@ -403,7 +547,18 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     const sessionId = source.sessionId && sessions.some(s => s.id === source.sessionId) ? source.sessionId : sessions[0]?.id ?? '';
     thread.innerHTML = sessionOptions(sessionId);
     renderAgents(source.agentProvider ?? '');
-    void renderAgentModels(source.agentProvider ?? '', source.agentModel ?? null);
+    void renderAgentModels(source.agentProvider ?? '', source.agentModel ?? null, source.agentEffort ?? null).then(updatePreview);
+    if (source.fallbackChain === null || source.fallbackChain === undefined) {
+      editorFallbackMode = 'inherit';
+      editorFallbacks = [];
+    } else if (!source.fallbackChain.length) {
+      editorFallbackMode = 'none';
+      editorFallbacks = [];
+    } else {
+      editorFallbackMode = 'custom';
+      editorFallbacks = source.fallbackChain.map(entry => ({ ...entry }));
+    }
+    renderEditorFallbacks();
     title.value = source.title ?? ''; prompt.value = source.prompt ?? '';
     const minutes = source.intervalMinutes ?? 30, hours = minutes % 60 === 0;
     every.value = String(hours ? minutes / 60 : minutes); unit.value = hours ? '60' : '1';
@@ -607,7 +762,48 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
       stepList.querySelector<HTMLElement>(`select[aria-label="${label}"]`)?.focus();
     }
     if (target === newTask) syncNewTask();
-    if (editor.contains(target)) { if (target === thread && kind === 'after') setKind(kind); updatePreview(); }
+    if (target === fallbackMode) {
+      editorFallbackMode = fallbackMode.value as FallbackMode;
+      renderEditorFallbacks();
+      updatePreview();
+      return;
+    }
+    if (target === defaultProject) {
+      syncDefaultFallbacksFromSettings();
+      return;
+    }
+    const fbRow = target.closest<HTMLElement>('.schedules-fallback-row');
+    if (fbRow && target instanceof HTMLSelectElement && target.dataset.fbField) {
+      const scope = fbRow.dataset.fallbackScope as 'editor' | 'default';
+      const index = Number(fbRow.dataset.fallbackIndex);
+      const listRef = scope === 'editor' ? editorFallbacks : defaultFallbacks;
+      const entry = listRef[index];
+      if (entry) {
+        if (target.dataset.fbField === 'provider') {
+          entry.provider = target.value as ProviderId;
+          entry.effort = null;
+          void loadModelsFor(entry.provider).then(models => {
+            if (disposed) return;
+            entry.model = models[0]?.id ?? 'default';
+            if (scope === 'editor') { renderEditorFallbacks(); updatePreview(); }
+            else renderProjectDefaults();
+          });
+          return;
+        }
+        if (target.dataset.fbField === 'model') {
+          entry.model = target.value;
+          const validEfforts = agentModels.get(entry.provider)?.find(m => m.id === entry.model)?.reasoningEfforts ?? [];
+          if (entry.effort && !validEfforts.some(e => e.id === entry.effort)) entry.effort = null;
+        }
+        if (target.dataset.fbField === 'effort') {
+          entry.effort = target.value || null;
+        }
+        if (scope === 'editor') { renderEditorFallbacks(); updatePreview(); }
+        else renderProjectDefaults();
+      }
+      return;
+    }
+    if (editor.contains(target)) { if (target === thread && kind === 'after') setKind(kind); if (target === thread) renderEditorFallbacks(); updatePreview(); }
     if (flow.contains(target)) updateFlowPreview();
   });
   host.addEventListener('click', event => {
@@ -627,6 +823,52 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     }
     const day = target.closest<HTMLElement>('[data-day]');
     if (day) { day.setAttribute('aria-pressed', String(day.getAttribute('aria-pressed') !== 'true')); updatePreview(); return; }
+    const fbBtn = target.closest<HTMLElement>('[data-fb-move], [data-fb-remove]');
+    if (fbBtn) {
+      const fbRow = fbBtn.closest<HTMLElement>('.schedules-fallback-row');
+      if (fbRow) {
+        const scope = fbRow.dataset.fallbackScope as 'editor' | 'default';
+        const index = Number(fbRow.dataset.fallbackIndex);
+        const listRef = scope === 'editor' ? editorFallbacks : defaultFallbacks;
+        if (fbBtn.hasAttribute('data-fb-remove')) listRef.splice(index, 1);
+        else {
+          const swap = fbBtn.getAttribute('data-fb-move') === 'up' ? index - 1 : index + 1;
+          if (swap >= 0 && swap < listRef.length) [listRef[index], listRef[swap]] = [listRef[swap], listRef[index]];
+        }
+        if (scope === 'editor') { renderEditorFallbacks(); updatePreview(); }
+        else renderProjectDefaults();
+      }
+      return;
+    }
+    if (target.closest('.schedules-add-fallback')) {
+      void defaultFallbackEntry().then(entry => {
+        if (!entry || disposed || editorFallbacks.length >= FALLBACKS_MAX) return;
+        editorFallbacks.push(entry);
+        renderEditorFallbacks();
+        updatePreview();
+      });
+      return;
+    }
+    if (target.closest('.schedules-default-add-fallback')) {
+      void defaultFallbackEntry().then(entry => {
+        if (!entry || disposed || defaultFallbacks.length >= FALLBACKS_MAX) return;
+        defaultFallbacks.push(entry);
+        renderProjectDefaults();
+      });
+      return;
+    }
+    if (target.closest('.schedules-default-save-fallback') && settings) {
+      const projectId = defaultProject.value;
+      if (projectId) {
+        const nextChains = { ...(settings.projectFallbackChains ?? {}) };
+        if (defaultFallbacks.length) nextChains[projectId] = defaultFallbacks.map(entry => ({ ...entry, effort: entry.effort || null }));
+        else delete nextChains[projectId];
+        void saveSettings({ ...settings, projectFallbackChains: nextChains }).then(() => {
+          if (!disposed && !editor.hidden) { renderEditorFallbacks(); updatePreview(); }
+        });
+      }
+      return;
+    }
     if (target.closest('.schedules-new, [data-empty-new]')) { openEditor(null); return; }
     if (target.closest('.schedules-new-workflow')) { openWorkflow(); return; }
     if (target.closest('.workflow-add')) { renderSteps([...readSteps(), { sessionId: '', prompt: '' }]); stepList.querySelector<HTMLElement>('.workflow-step:last-child select')!.focus(); return; }
@@ -643,6 +885,8 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
   });
   editor.addEventListener('input', updatePreview);
   agent.addEventListener('change', () => { void renderAgentModels(agent.value).then(updatePreview); });
+  agentModel.addEventListener('change', () => { renderAgentEffort(agent.value, agentModel.value, null); updatePreview(); });
+  agentEffort.addEventListener('change', updatePreview);
   flow.addEventListener('input', updateFlowPreview);
   editor.addEventListener('submit', event => { event.preventDefault(); void save(); });
   flow.addEventListener('submit', event => { event.preventDefault(); void saveWorkflow(); });

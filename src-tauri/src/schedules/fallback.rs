@@ -1,0 +1,373 @@
+//! Automatic provider fallback chains for scheduled runs when a primary provider
+//! hits a quota or rate limit before or during a run.
+
+use super::{settings, TaskSchedule};
+use crate::{providers::failure::FailureClass, storage::Store};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{LazyLock, Mutex};
+use tauri::Manager;
+
+pub(crate) const MAX_FALLBACKS: usize = 8;
+const MAX_REASON_CHARS: usize = 240;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentFallback {
+    pub provider: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgentTarget {
+    pub provider: String,
+    pub model: String,
+    pub effort: Option<String>,
+}
+
+impl AgentTarget {
+    pub(crate) fn new(provider: impl Into<String>, model: impl Into<String>, effort: Option<String>) -> Self {
+        Self {
+            provider: provider.into(),
+            model: model.into(),
+            effort: effort.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty()),
+        }
+    }
+
+    pub(crate) fn from_fallback(fallback: &AgentFallback) -> Self {
+        Self::new(&fallback.provider, &fallback.model, fallback.effort.clone())
+    }
+
+    /// Human-readable label logged in run history and handoff notes.
+    pub(crate) fn label(&self) -> String {
+        match self.effort.as_deref() {
+            Some(effort) if !effort.is_empty() => format!("{} · {} ({effort})", self.provider, self.model),
+            _ => format!("{} · {}", self.provider, self.model),
+        }
+    }
+}
+
+/// Whether `error` represents a provider quota, credit, or rate-limit failure.
+/// Reuses the canonical classifier in `providers::failure`.
+pub(crate) fn is_limit_error(error: &str) -> bool {
+    crate::providers::failure::classify("", error) == FailureClass::Limit
+}
+
+/// Returns the effective fallback chain for a schedule: its own override when
+/// explicitly set (`Some`, including empty `[]` to opt out), otherwise the
+/// project's default chain from `SchedulerSettings`.
+pub(crate) fn resolve_chain(store: &Store, schedule: &TaskSchedule) -> Vec<AgentTarget> {
+    if let Some(custom) = &schedule.fallback_chain {
+        return custom.iter().map(AgentTarget::from_fallback).collect();
+    }
+    settings(store)
+        .ok()
+        .and_then(|s| s.project_fallback_chains.get(&schedule.project_id).cloned())
+        .unwrap_or_default()
+        .iter()
+        .map(AgentTarget::from_fallback)
+        .collect()
+}
+
+/// Ordered fallback targets after `primary`, removing duplicates and any entry
+/// identical to `primary`.
+pub(crate) fn remaining_after(primary: &AgentTarget, chain: &[AgentTarget]) -> VecDeque<AgentTarget> {
+    let mut seen = vec![primary.clone()];
+    let mut out = VecDeque::new();
+    for entry in chain {
+        if !seen.contains(entry) {
+            seen.push(entry.clone());
+            out.push_back(entry.clone());
+        }
+    }
+    out
+}
+
+/// Short, bounded handoff note prepended when retrying on a fallback provider.
+pub(crate) fn handoff_note(from: &AgentTarget, to: &AgentTarget, reason: &str) -> String {
+    let clean = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clipped: String = clean.chars().take(MAX_REASON_CHARS).collect();
+    let suffix = if clean.chars().count() > MAX_REASON_CHARS { "…" } else { "" };
+    if clipped.is_empty() {
+        format!(
+            "[Scheduled run fallback: {} hit a quota or rate limit. Continue this scheduled run on {}.]",
+            from.label(),
+            to.label()
+        )
+    } else {
+        format!(
+            "[Scheduled run fallback: {} hit a quota or rate limit ({clipped}{suffix}). Continue this scheduled run on {}.]",
+            from.label(),
+            to.label()
+        )
+    }
+}
+
+/// Whether `session_id` is already held by a rate/quota limit on `target.provider`
+/// with no alternate pooled account available.
+pub(crate) fn is_target_currently_limited(
+    store: &Store,
+    session_id: &str,
+    target: &AgentTarget,
+    now: i64,
+) -> bool {
+    let Ok(session) = store.session(session_id) else {
+        return false;
+    };
+    if session.provider != target.provider || session.limited_at.is_none() {
+        return false;
+    }
+    if session.limited_until.is_some_and(|until| until <= now) {
+        return false;
+    }
+    if crate::account_pool::enabled(&target.provider) {
+        let member = crate::account_pool::member(session_id, &target.provider);
+        return !crate::account_pool::has_alternative(&target.provider, &member);
+    }
+    true
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ActiveFallbackRun {
+    pub schedule: TaskSchedule,
+    pub manual: bool,
+    pub at: i64,
+    pub prompt: String,
+    pub current: AgentTarget,
+    pub remaining: VecDeque<AgentTarget>,
+    pub turn_message_id: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FallbackRetry {
+    pub schedule: TaskSchedule,
+    pub manual: bool,
+    pub at: i64,
+    pub prompt: String,
+    pub failed: AgentTarget,
+    pub error: String,
+    pub remaining: VecDeque<AgentTarget>,
+}
+
+static ACTIVE_RUNS: LazyLock<Mutex<HashMap<String, ActiveFallbackRun>>> = LazyLock::new(Default::default);
+
+pub(crate) fn register_pending(session_id: &str, run: ActiveFallbackRun) {
+    if run.remaining.is_empty() {
+        clear_pending(session_id);
+        return;
+    }
+    if let Ok(mut map) = ACTIVE_RUNS.lock() {
+        map.insert(session_id.to_owned(), run);
+    }
+}
+
+pub(crate) fn bind_turn(session_id: &str, turn_message_id: i64) {
+    if turn_message_id <= 0 {
+        return;
+    }
+    if let Ok(mut map) = ACTIVE_RUNS.lock() {
+        if let Some(entry) = map.get_mut(session_id) {
+            if entry.turn_message_id.is_none() {
+                entry.turn_message_id = Some(turn_message_id);
+            }
+        }
+    }
+}
+
+pub(crate) fn clear_pending(session_id: &str) {
+    if let Ok(mut map) = ACTIVE_RUNS.lock() {
+        if map.get(session_id).is_some_and(|entry| entry.turn_message_id.is_none()) {
+            map.remove(session_id);
+        }
+    }
+}
+
+/// Checks whether a finished run belongs to a tracked scheduled run with remaining
+/// fallback candidates. Always removes the entry for `turn_message_id` when finished.
+/// Returns `Some(FallbackRetry)` only when the run failed due to a quota/rate limit
+/// and at least one fallback candidate remains.
+pub(crate) fn take_retry(
+    session_id: &str,
+    turn_message_id: i64,
+    successful: bool,
+    was_stopped: bool,
+    limited: bool,
+    error: Option<&str>,
+) -> Option<FallbackRetry> {
+    let entry = {
+        let mut map = ACTIVE_RUNS.lock().ok()?;
+        let matches = map
+            .get(session_id)
+            .is_some_and(|item| item.turn_message_id == Some(turn_message_id) || item.turn_message_id.is_none());
+        if !matches {
+            return None;
+        }
+        map.remove(session_id)?
+    };
+    if successful || was_stopped || entry.remaining.is_empty() {
+        return None;
+    }
+    let error_text = error.unwrap_or_default();
+    if !limited && !is_limit_error(error_text) {
+        return None;
+    }
+    let reason = if !error_text.trim().is_empty() {
+        error_text.to_owned()
+    } else {
+        "provider usage limit reached".to_owned()
+    };
+    Some(FallbackRetry {
+        schedule: entry.schedule,
+        manual: entry.manual,
+        at: entry.at,
+        prompt: entry.prompt,
+        failed: entry.current,
+        error: reason,
+        remaining: entry.remaining,
+    })
+}
+
+/// Switches `session_id` to `next`, clearing any stale limit from a previous provider.
+pub(super) fn switch_session(store: &Store, session_id: &str, next: &AgentTarget) -> crate::Result<()> {
+    let previous = store.session(session_id).ok().map(|s| s.provider);
+    store.configure_with_effort(session_id, &next.provider, &next.model, None, next.effort.as_deref())?;
+    if previous.as_deref() != Some(next.provider.as_str()) {
+        store.clear_usage_limit(session_id)?;
+    }
+    Ok(())
+}
+
+/// Retries a rate-limited scheduled run on the next configured fallback target(s).
+/// Runs outside the run teardown locks (same pattern as `claude_reserve::launch`).
+pub(crate) fn launch(
+    app: tauri::AppHandle,
+    session_id: String,
+    mut retry: FallbackRetry,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move {
+    let state = app.state::<crate::AppState>();
+    let mut last_error = retry.error.clone();
+    let mut failed_target = retry.failed.clone();
+
+    while let Some(next) = retry.remaining.pop_front() {
+        let now = crate::storage::now();
+        let switch_res = {
+            let Ok(store) = state.store.lock() else {
+                last_error = "Could not lock store to apply fallback.".into();
+                break;
+            };
+            if is_target_currently_limited(&store, &session_id, &next, now) {
+                last_error = format!("{} is already rate-limited", next.label());
+                failed_target = next;
+                continue;
+            }
+            if let Err(err) = switch_session(&store, &session_id, &next) {
+                last_error = format!("Could not switch to {}: {err}", next.label());
+                continue;
+            }
+            let _ = store.message(
+                &session_id,
+                "system",
+                &format!(
+                    "Schedule “{}” hit a limit on {}. Retrying on {}.",
+                    retry.schedule.title,
+                    failed_target.label(),
+                    next.label()
+                ),
+            );
+            Ok::<(), String>(())
+        };
+        if switch_res.is_err() {
+            continue;
+        }
+        let handoff = handoff_note(&failed_target, &next, &last_error);
+        let text = format!("{handoff}\n\n{}", retry.prompt);
+        register_pending(
+            &session_id,
+            ActiveFallbackRun {
+                schedule: retry.schedule.clone(),
+                manual: retry.manual,
+                at: now,
+                prompt: retry.prompt.clone(),
+                current: next.clone(),
+                remaining: retry.remaining.clone(),
+                turn_message_id: None,
+            },
+        );
+        let send_res = crate::send_prompt(
+            app.clone(),
+            state.clone(),
+            session_id.clone(),
+            text,
+            None,
+            crate::turn_origin::Origin::Unattended,
+        )
+        .await;
+        match send_res {
+            Ok(()) => {
+                if let Ok(store) = state.store.lock() {
+                    let from_label = failed_target.label();
+                    let detail = format!("Fallback to {} after {} hit a limit", next.label(), from_label);
+                    let _ = super::note_outcome(&store, &retry.schedule, None);
+                    let run_schedule = TaskSchedule {
+                        session_id: session_id.clone(),
+                        ..retry.schedule.clone()
+                    };
+                    let _ = super::record_run_with_agent(
+                        &store,
+                        &run_schedule,
+                        now,
+                        "started",
+                        &detail,
+                        retry.manual,
+                        Some((&next, Some(&from_label))),
+                    );
+                }
+                super::changed(&app, Some(&retry.schedule.session_id));
+                return;
+            }
+            Err(error) => {
+                clear_pending(&session_id);
+                last_error = error.clone();
+                if is_limit_error(&error) {
+                    failed_target = next;
+                    continue;
+                }
+                // Non-limit failure: try nothing else and record the real error.
+                break;
+            }
+        }
+    }
+
+    // All fallback candidates were exhausted or a non-limit error stopped the chain.
+    if let Ok(store) = state.store.lock() {
+        let error_detail = format!("Fallback chain exhausted after {}: {last_error}", failed_target.label());
+        let detail = super::note_outcome(&store, &retry.schedule, Some(&error_detail)).unwrap_or(error_detail);
+        let run_schedule = TaskSchedule {
+            session_id: session_id.clone(),
+            ..retry.schedule.clone()
+        };
+        let _ = super::record_run_with_agent(
+            &store,
+            &run_schedule,
+            crate::storage::now(),
+            "failed",
+            &detail,
+            retry.manual,
+            Some((&failed_target, Some(&retry.failed.label()))),
+        );
+    }
+    super::changed(&app, Some(&retry.schedule.session_id));
+    super::run_finished(&app, &session_id, false);
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn has_active_for_test(session_id: &str) -> bool {
+    ACTIVE_RUNS
+        .lock()
+        .map(|map| map.contains_key(session_id))
+        .unwrap_or(false)
+}
