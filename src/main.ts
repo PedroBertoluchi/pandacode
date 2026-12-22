@@ -8959,7 +8959,7 @@ function onAgent(event: AgentEvent): void {
     // A failed or stopped run holds the queue; a clean finish sends the next queued message.
     const ending = runEndings.get(sessionId); runEndings.delete(sessionId);
     // A usage limit is silent even when the host reports the run as failed.
-    const outcome = (event.data as { outcome?: string } | null)?.outcome;
+    const { outcome, retrying } = (event.data ?? {}) as { outcome?: string; retrying?: boolean };
     const notifyKind: 'done' | 'failed' | null = ending === 'limited' || ending === 'stopped' ? null : outcome ? (outcome === 'failed' ? 'failed' : outcome === 'successful' ? 'done' : null)
       : ending === 'failed' ? 'failed' : !ending ? 'done' : null;
     const team = teams.get(sessionId);
@@ -8971,7 +8971,8 @@ function onAgent(event: AgentEvent): void {
     if (first?.stopping) sendFirst.set(sessionId, { id: first.id });
     if (!webMode && !(s && botProjects.has(s.projectId))) {
       if (first?.stopping && ending === 'stopped') setQueueHold(sessionId, first.hold);
-      else if (ending) setQueueHold(sessionId, ending);
+      // A schedule goes on with its fallback agent: native code holds the queue and lets it go when that run starts.
+      else if (ending && !retrying) setQueueHold(sessionId, ending);
     }
     scheduleLimitResumes();
     if (s && botProjects.has(s.projectId)) {

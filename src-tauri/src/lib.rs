@@ -9126,7 +9126,11 @@ async fn start_prepared_run(
         // without the local window having seen the failure first.
         let outcome = if ended_stopped { "stopped" } else if successful { "successful" } else { "failed" };
         let mut end = event(&session_id, "done", done);
-        end.data = Some(serde_json::json!({ "outcome": outcome }));
+        end.data = Some(if schedule_retry.is_some() {
+            serde_json::json!({ "outcome": outcome, "retrying": true })
+        } else {
+            serde_json::json!({ "outcome": outcome })
+        });
         let _ = app.emit("agent-event", end);
         remote::run_finished(&app, &session_id, successful, ended_stopped, done);
         // A wake turn that never reached the agent gives its claim back (at-least-once).

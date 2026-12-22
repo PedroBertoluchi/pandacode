@@ -94,6 +94,22 @@ test('delivers the next message when a run finishes and holds after a failure or
   await expect(panel(page)).toHaveCount(0);
 });
 
+test('a run that goes on with a fallback agent leaves the hold to native code', async ({ page }) => {
+  await startRun(page);
+  await prompt(page).fill('Later');
+  await prompt(page).press('Enter');
+  await expect(rows(page)).toHaveCount(1);
+  const hold = (payload: Record<string, unknown>) => page.evaluate(payload => (window as any).__queueEmit('queue-changed', { sessionId: 'session-1', ...payload }), payload);
+  await hold({ held: true, reason: 'limited', holdSeq: 1 });
+  await emit(page, { sessionId: 'session-1', kind: 'error', text: 'Usage limit reached' });
+  await emit(page, { sessionId: 'session-1', kind: 'done', text: '', data: { outcome: 'failed', retrying: true } });
+  await expect(page.getByRole('button', { name: 'Stop task', exact: true })).toBeHidden();
+  await expect(rows(page)).toHaveCount(1);
+  expect((await calls(page, 'set_queue_hold')).filter(c => c.args.held)).toEqual([]);
+  await hold({ held: false, holdSeq: 2 });
+  await expect.poll(async () => (await calls(page, 'send_message')).map(c => c.args.text)).toEqual(['Build the feature', 'Later']);
+});
+
 test('queues a steer the running turn rejects', async ({ page }) => {
   await startRun(page);
   await page.evaluate(() => { (window as any).__rejectSteer = true; });

@@ -320,6 +320,7 @@ async fn deliver_inner(app: &tauri::AppHandle, schedule: &TaskSchedule, manual: 
     if run.as_ref().is_some_and(|run| run.outcome == "started")
         && crate::run_requests::lock_store(&state.store).is_ok_and(|store| store.session(&schedule.session_id).is_ok_and(|session| session.provider != provider))
     {
+        let _ = app.emit("sessions-changed", ());
         fallback::release_queue(app, &schedule.session_id, &["limited", "reset"]);
     }
     if run.is_some() {

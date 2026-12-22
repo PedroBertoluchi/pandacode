@@ -324,6 +324,7 @@ pub(crate) fn launch(
                 ),
             );
         }
+        let _ = app.emit("sessions-changed", ());
         let handoff = handoff_note(&failed_target, &next, &last_error);
         let text = format!("{handoff}\n\n{}", retry.prompt);
         register_pending(
