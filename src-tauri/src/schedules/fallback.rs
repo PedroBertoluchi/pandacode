@@ -232,22 +232,43 @@ pub(super) fn switch_session(store: &Store, session_id: &str, next: &AgentTarget
     Ok(())
 }
 
-/// Why a run whose agent failed must not go on: its schedule was deleted or every schedule is paused.
+/// Why a run whose agent failed must not go on: its schedule was deleted, or (Run now aside) it or
+/// every schedule was paused. A last run turns its own schedule off, which is no pause.
 fn withdrawn(store: &Store, retry: &FallbackRetry) -> Option<&'static str> {
+    let Ok(live) = super::get(store, &retry.schedule.id) else {
+        return Some("the schedule was deleted");
+    };
     if retry.manual {
         return None;
     }
-    if super::get(store, &retry.schedule.id).is_err() {
-        return Some("the schedule was deleted");
+    if !live.enabled && live.kind != "once" && !super::exhausted(&live) {
+        return Some("the schedule was paused");
     }
     settings(store).is_ok_and(|settings| settings.paused).then_some("schedules are paused")
 }
 
+/// Lets the thread's queue go on after the agent whose failure held it for one of `reasons` gave way.
+pub(super) fn release_queue(app: &tauri::AppHandle, session_id: &str, reasons: &[&str]) {
+    if let Some(seq) = crate::message_queue::clear_queue_hold_if(session_id, reasons) {
+        let _ = app.emit("queue-changed", serde_json::json!({"sessionId": session_id, "held": false, "holdSeq": seq}));
+        crate::headless::queue_changed(app, session_id);
+    }
+}
+
+/// The message for the queue: the failed agent may have acted already, so the note goes with it.
+fn queued_text(store: &Store, session_id: &str, retry: &FallbackRetry, failed: &AgentTarget, reason: &str) -> String {
+    let current = store
+        .session(session_id)
+        .map_or_else(|_| failed.clone(), |s| AgentTarget::new(s.provider, s.model, s.reasoning_effort));
+    format!("{}\n\n{}", handoff_note(failed, &current, reason), retry.prompt)
+}
+
 /// Leaves the run in the thread's queue when the thread is not free for the next agent (another
 /// turn or a harness console has it, or PandaCode is closing): that is no failure of an agent.
-fn queue_retry(app: &tauri::AppHandle, store: &Mutex<Store>, session_id: &str, retry: &FallbackRetry, failed: &AgentTarget) {
+fn queue_retry(app: &tauri::AppHandle, store: &Mutex<Store>, session_id: &str, retry: &FallbackRetry, failed: &AgentTarget, reason: &str) {
     if let Ok(store) = store.lock() {
-        let (outcome, detail) = match crate::message_queue::add(&store, session_id, &retry.prompt, &serde_json::json!([])) {
+        let text = queued_text(&store, session_id, retry, failed, reason);
+        let (outcome, detail) = match crate::message_queue::add(&store, session_id, &text, &serde_json::json!([])) {
             Ok(_) => ("queued", format!("{} could not finish the run. Queued: the thread was not free for a fallback", failed.label())),
             Err(error) => ("failed", error),
         };
@@ -256,6 +277,7 @@ fn queue_retry(app: &tauri::AppHandle, store: &Mutex<Store>, session_id: &str, r
         let _ = super::record_run_with_agent(&store, &run_schedule, crate::storage::now(), outcome, &detail, retry.manual, None);
     }
     let _ = app.emit("queue-changed", serde_json::json!({"sessionId": session_id}));
+    release_queue(app, session_id, &["limited", "reset", "failed"]);
     super::changed(app, Some(&retry.schedule.session_id));
 }
 
@@ -273,9 +295,7 @@ pub(crate) fn launch(
 
     while let Some(next) = retry.remaining.pop_front() {
         let now = crate::storage::now();
-        if crate::run_requests::lock_agents(&state.agents).is_ok_and(|agents| agents.contains_key(&session_id)) {
-            return queue_retry(&app, &state.store, &session_id, &retry, &failed_target);
-        }
+        let busy = crate::run_requests::lock_agents(&state.agents).is_ok_and(|agents| agents.contains_key(&session_id));
         {
             let Ok(store) = state.store.lock() else {
                 last_error = "Could not lock store to apply fallback.".into();
@@ -284,6 +304,10 @@ pub(crate) fn launch(
             if let Some(reason) = withdrawn(&store, &retry) {
                 last_error = reason.into();
                 break;
+            }
+            if busy {
+                drop(store);
+                return queue_retry(&app, &state.store, &session_id, &retry, &failed_target, &last_error);
             }
             // A target passed over never ran: the note and the history keep naming the one that failed.
             if is_target_currently_limited(&store, &session_id, &next, now) || switch_session(&store, &session_id, &next).is_err() {
@@ -326,10 +350,7 @@ pub(crate) fn launch(
         match send_res {
             Ok(()) => {
                 // The failed turn held the thread's queue; the run goes on, so what waits there may too.
-                if let Some(seq) = crate::message_queue::clear_queue_hold_if(&session_id, &["limited", "reset", "failed"]) {
-                    let _ = app.emit("queue-changed", serde_json::json!({"sessionId": session_id, "held": false, "holdSeq": seq}));
-                    crate::headless::queue_changed(&app, &session_id);
-                }
+                release_queue(&app, &session_id, &["limited", "reset", "failed"]);
                 if let Ok(store) = state.store.lock() {
                     let from_label = failed_target.label();
                     let detail = format!("Fallback to {} after {} failed", next.label(), from_label);
@@ -353,7 +374,7 @@ pub(crate) fn launch(
             }
             Err(error) if matches!(error.as_str(), crate::ALREADY_RUNNING_ERROR | crate::CONSOLE_RUNNING_ERROR | crate::SHUTDOWN_ERROR) => {
                 clear_pending(&session_id);
-                return queue_retry(&app, &state.store, &session_id, &retry, &failed_target);
+                return queue_retry(&app, &state.store, &session_id, &retry, &failed_target, &last_error);
             }
             Err(error) => {
                 clear_pending(&session_id);
@@ -456,6 +477,19 @@ mod tests {
             assert!(take_retry(sid, 8, successful, stopped, limited, error).is_none());
             assert!(!ACTIVE_RUNS.lock().unwrap().contains_key(sid), "a finished turn is forgotten");
         }
+
+        pending(sid, 9, schedule.clone());
+        let mut retry = take_retry(sid, 9, false, false, true, limit).unwrap();
+        let queued = queued_text(&store, sid, &retry, &retry.failed, "limit");
+        assert!(queued.contains("never repeat a message") && queued.ends_with("\n\nCheck build"), "{queued}");
+        assert_eq!(withdrawn(&store, &retry), None);
+        super::super::set_enabled(&store, &schedule.id, false, crate::storage::now()).unwrap();
+        assert_eq!(withdrawn(&store, &retry), Some("the schedule was paused"));
+        store.db.execute("UPDATE task_schedules SET max_runs=1,run_count=1 WHERE id=?1", [&schedule.id]).unwrap();
+        assert_eq!(withdrawn(&store, &retry), None, "its last run turned it off");
+        super::super::delete(&store, &schedule.id).unwrap();
+        retry.manual = true;
+        assert_eq!(withdrawn(&store, &retry), Some("the schedule was deleted"));
 
         pending(sid, 9, schedule);
         clear_pending(sid);

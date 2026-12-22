@@ -272,7 +272,7 @@ async fn deliver_inner(app: &tauri::AppHandle, schedule: &TaskSchedule, manual: 
     if schedule.new_task {
         return start_new_task(app, schedule, manual, now, remote_full_access).await;
     }
-    let (team, plan) = {
+    let (team, plan, provider) = {
         let store = crate::run_requests::lock_store(&state.store)?;
         if !manual && state.shutdown.load(Ordering::SeqCst) != 0 {
             return Ok(None);
@@ -301,7 +301,7 @@ async fn deliver_inner(app: &tauri::AppHandle, schedule: &TaskSchedule, manual: 
             changed(app, Some(&schedule.session_id));
             return Ok(Some(run));
         }
-        (team_busy(&store, &schedule.session_id)?, plan)
+        (team_busy(&store, &schedule.session_id)?, plan, session.provider)
     };
     let run = deliver_message(
         &state,
@@ -316,6 +316,12 @@ async fn deliver_inner(app: &tauri::AppHandle, schedule: &TaskSchedule, manual: 
         },
     )
     .await?;
+    // A usage limit held the queue for the agent that hit it; the thread now runs on another one.
+    if run.as_ref().is_some_and(|run| run.outcome == "started")
+        && crate::run_requests::lock_store(&state.store).is_ok_and(|store| store.session(&schedule.session_id).is_ok_and(|session| session.provider != provider))
+    {
+        fallback::release_queue(app, &schedule.session_id, &["limited", "reset"]);
+    }
     if run.is_some() {
         changed(app, Some(&schedule.session_id));
     }
