@@ -186,6 +186,7 @@ import './github.css';
 import { autoSettleEnabled, autoSettleRemoveEnabled, mergedTransition, shouldAutoSettle, shouldRemoveWorktree } from './auto-settle';
 import { startIpcHeartbeat } from './ipc-heartbeat';
 import { startLoopAnimations } from './loop-animations';
+import { onWindowCalm, windowCalm } from './calm-window';
 import { addToastClose, labelToastShortcut, wireToastKeys } from './toast-keys';
 import { keepToastClear, onTranscriptClearanceChange, setTranscriptRoom, transcriptRoom, transcriptTailSpacer } from './toast-clearance';
 import { createTailEase } from './tail-room';
@@ -288,7 +289,7 @@ let showThreadScene: (id: string | null) => void = () => {};
 let navigationFrame = 0;
 let pendingNavigation: Promise<void> | undefined;
 let streamNavigationTimer = 0, lastStreamNavigationAt = -Infinity;
-const STREAM_NAVIGATION_MS = 500;
+const STREAM_NAVIGATION_MS = 500, CALM_NAVIGATION_MS = 2000;
 let settledDock: HTMLElement | null = null;
 const settledResize = new ResizeObserver(() => { if (settledDock) $('#navigation').style.setProperty('--settled-height', `${settledDock.offsetHeight}px`); });
 const finishingStreams = new Map<string, FinishingStream<Stream>>();
@@ -3370,7 +3371,7 @@ function scheduleStreamNavigation(urgent = false): void {
   if (streamNavigationTimer || navigationFrame || document.hidden) return;
   const at = performance.now();
   const quietIn = !urgentNavigation && typingRecently(at) ? 500 : 0;
-  const nextUpdateIn = state.streams.size > 1 && !urgentNavigation ? STREAM_NAVIGATION_MS - (at - lastStreamNavigationAt) : 0;
+  const nextUpdateIn = state.streams.size > 1 && !urgentNavigation ? (windowCalm() ? CALM_NAVIGATION_MS : STREAM_NAVIGATION_MS) - (at - lastStreamNavigationAt) : 0;
   const delay = Math.max(quietIn, nextUpdateIn);
   if (delay > 0) {
     streamNavigationTimer = window.setTimeout(() => { streamNavigationTimer = 0; scheduleStreamNavigation(); }, delay);
@@ -13343,6 +13344,11 @@ const loadAppUpdates = lazyModule(async () => {
 });
 startIpcHeartbeat();
 startLoopAnimations();
+onWindowCalm(calm => {
+  if (calm || !streamNavigationTimer) return;
+  window.clearTimeout(streamNavigationTimer); streamNavigationTimer = 0;
+  scheduleStreamNavigation();
+});
 let agentUpdates: AgentUpdatesController | undefined;
 const agentUpdateDelay = 8000, agentUpdateAt = Date.now() + agentUpdateDelay;
 const loadAgentUpdates = lazyModule(() => import('./agent-updates').then(({ initializeAgentUpdates }) => agentUpdates = initializeAgentUpdates({

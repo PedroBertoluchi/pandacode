@@ -4,6 +4,7 @@
  * the end. Everything uses the Web Animations API and is instant under reduced motion. */
 import { releaseOnEnd } from './motion';
 import { animateMotion, prefersReducedMotion } from './reduced-motion';
+import { windowCalm } from './calm-window';
 import { typingRecently } from './stream-priority';
 import { MEMORY_SHED } from './streaming-markdown';
 
@@ -25,7 +26,8 @@ const EASE_OUT = 'cubic-bezier(.22,1,.36,1)';
 const EASE_IN_OUT = 'cubic-bezier(.4,0,.2,1)';
 const FADE_IN: Keyframe[] = [{ opacity: 0 }, { opacity: 1 }];
 
-const still = (): boolean => document.hidden || typingRecently() || prefersReducedMotion();
+const rushed = (): boolean => document.hidden || typingRecently() || prefersReducedMotion();
+const still = (): boolean => windowCalm() || rushed();
 const seen = new Map<string, Set<string>>();
 // Tools the reader opened or closed by hand keep that state for the rest of the turn.
 const pinned = new Map<string, Set<string>>();
@@ -73,18 +75,19 @@ const unfolded = new WeakMap<Element, number>();
 /** A card's trace folds no sooner than this after a result card finished unfolding, so it is read before it closes. */
 const UNFOLD_REST_MS = 400;
 /** Milliseconds until `activity` may fold (0 when no result card unfolded lately). */
-export const foldWait = (activity: Element): number => still() ? 0 : Math.max(0, (unfolded.get(activity) ?? 0) + UNFOLD_REST_MS - performance.now());
+export const foldWait = (activity: Element): number => rushed() ? 0 : Math.max(0, (unfolded.get(activity) ?? 0) + UNFOLD_REST_MS - performance.now());
 
 function expand(details: HTMLDetailsElement): void {
   delete details.dataset.closing;
   details.open = true;
   const content = body(details);
+  const activity = details.closest<HTMLElement>('.turn-activity');
+  if (activity && windowCalm()) unfolded.set(activity, performance.now());
   if (!content || still()) return;
   // In a live card the thread follows this growth (main.ts), so a tall card opens on an in-out curve, a little longer
   // when taller, and the card's bottom never leaps a frame ahead of the follow.
   const height = content.offsetHeight, carded = details.closest('.turn-card.is-live'), pad = padding(content);
   const duration = carded ? Math.min(CARD_EXPAND_MAX_MS, Math.max(EXPAND_MS, height * 1.6)) : EXPAND_MS;
-  const activity = details.closest<HTMLElement>('.turn-activity');
   if (activity) unfolded.set(activity, performance.now() + duration);
   resize(content, [{ height: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0 }, { height: `${height}px`, ...pad, opacity: 1 }], duration, carded ? EASE_IN_OUT : EASE_OUT, () => {});
   content.querySelectorAll('.trace-row, .tool-trace-more, .tc-row').forEach((row, index) => {

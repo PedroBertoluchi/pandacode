@@ -426,3 +426,42 @@ test('cancelStreamWork clears pending frames and timers when the stream queue em
   cancelStreamWork('reply');
   assert.equal(frames.size + timers.size, 0);
 });
+
+test('a calm window paints streams on a shared half-second beat, and never starves a write whose timer ran late', async t => {
+  const { scheduleStreamWork, advance, flushFrame, frames, timers, now } = await fixture(t);
+  const listeners = new Map();
+  let focused = false;
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  globalThis.window = { addEventListener: (type, listener) => listeners.set(type, listener) };
+  globalThis.document.hasFocus = () => focused;
+  const { startCalmWindow, windowCalm } = await import('../src/calm-window.ts');
+  startCalmWindow();
+  t.after(() => {
+    if (had) Object.defineProperty(globalThis, 'window', had); else delete globalThis.window;
+  });
+  assert.equal(windowCalm(), true);
+
+  const writes = [];
+  const write = () => scheduleStreamWork('reply', () => writes.push(now()));
+  advance(130);
+  for (let step = 0; step < 20; step++) { write(); advance(100); flushFrame(); }
+  assert.ok(writes.length >= 3 && writes.length <= 5, String(writes));
+  for (const at of writes) assert.ok(at % 500 < 100, String(writes));
+
+  while (frames.size + timers.size) { advance(500 - now() % 500); flushFrame(); }
+  const before = writes.length;
+  advance(500 - now() % 500 + 200);
+  write();
+  assert.equal(frames.size, 0);
+  advance(500 - now() % 500 + 180);
+  assert.equal(flushFrame(), 1);
+  assert.equal(writes.length, before + 1);
+
+  focused = true; listeners.get('focus')();
+  assert.equal(windowCalm(), false);
+  write();
+  assert.equal(frames.size, 1);
+  flushFrame();
+  assert.equal(writes.length, before + 2);
+  assert.ok(timers.size <= 1);
+});

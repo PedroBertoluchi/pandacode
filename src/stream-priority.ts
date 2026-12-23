@@ -1,8 +1,12 @@
+import { windowCalm } from './calm-window.ts';
+
 /* Give edits time to echo before starting passive writes. */
 const TYPING_PROTECT_MS = 20;
 const TYPING_SESSION_MS = 400;
 const STREAM_TYPING_PACE_MS = 33;
 const STREAM_TYPING_MAX_HOLD_MS = 100;
+const STREAM_CALM_PACE_MS = 500;
+const STREAM_CALM_SLACK_MS = 60;
 let quietAt = -Infinity;
 let lastTypingAt = -Infinity;
 let typingEpoch = 0;
@@ -161,8 +165,13 @@ function stopStreamWake(): void {
   streamWakeDue = false;
 }
 
+function calmStreamWait(now: number): number {
+  const beat = Math.floor(now / STREAM_CALM_PACE_MS) * STREAM_CALM_PACE_MS;
+  return lastStreamDrainAt < beat && (streamQueuedAt < beat || now - beat <= STREAM_CALM_SLACK_MS) ? 0 : Math.ceil(beat + STREAM_CALM_PACE_MS - now);
+}
+
 function streamWait(now: number): number {
-  if (!typingRecently(now)) return 0;
+  if (!typingRecently(now)) return windowCalm() ? calmStreamWait(now) : 0;
   const due = Math.max(quietAt, lastStreamDrainAt + STREAM_TYPING_PACE_MS);
   // A continuous sequence of edits can keep moving quietAt. Cap the time a reply waits for a frame.
   const deadline = Math.max(streamQueuedAt, lastStreamDrainAt) + STREAM_TYPING_MAX_HOLD_MS;
