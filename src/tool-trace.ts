@@ -5,7 +5,7 @@ import { fieldsOf, normalizeTool } from './tool-names.ts';
 import { parseFields, type Fields } from './tool-fields.ts';
 import { ROW_TEXT, basename, clip, lines, strings, unwrapHarness } from './tool-text.ts';
 import {
-  blockedVerb, computer, computerOutcome, computerTool, type ComputerOutcome, editFailureReason, isBlockedOutput, isDeniedOutput, isInterruptedOutput, unavailableToolName, withoutInterrupt,
+  blockedVerb, computer, computerOutcome, computerTool, type ComputerOutcome, editFailureReason, isBlockedOutput, isDeniedOutput, isInterruptedOutput, settledLookup, unavailableToolName, withoutInterrupt,
 } from './tool-trace-errors.ts';
 import { exitCode, missingProgram, neverStarted, searchFoundNothing, unknownToolName, type ExitAnswer } from './tool-trace-outcome.ts';
 import {
@@ -709,7 +709,8 @@ function describeLarge(raw: Tool): Trace {
 const MCP_ERROR = /^\s*(?:MCP error -?\d+|\{\s*"isError"\s*:\s*true\b)/;
 const TOOL_ERROR_LEAD = /^\s*<tool_use_error>/;
 const FILE_KINDS: ReadonlySet<TraceKind> = new Set(['edit', 'write', 'read']);
-export function withReportedFailure(tool: Tool): Tool {
+export function withReportedFailure(raw: Tool): Tool {
+  const tool = settledLookup(raw);
   if (tool.status !== 'completed') return tool;
   const kind = traceKind(tool);
   const reported = kind === 'mcp' ? MCP_ERROR.test(tool.output) : FILE_KINDS.has(kind) && TOOL_ERROR_LEAD.test(tool.output);
@@ -780,7 +781,10 @@ export function toolFailed(tool: Tool): boolean {
 }
 
 /** A call the turn ended before it reported (`Interrupted: …`): quiet, tallied apart, never a failure. */
-export function toolInterrupted(tool: Tool): boolean { return isInterruptedOutput(tool.status, tool.output) && !toolBlocked(tool); }
+export function toolInterrupted(raw: Tool): boolean {
+  const tool = settledLookup(raw);
+  return isInterruptedOutput(tool.status, tool.output) && !toolBlocked(tool);
+}
 
 /** A call the user turned down (`Denied: …`), as opposed to one a harness rule blocked. */
 export function toolDenied(tool: Tool): boolean { return isDeniedOutput(tool.status, tool.output, tool.name); }

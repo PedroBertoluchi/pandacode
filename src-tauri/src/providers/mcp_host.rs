@@ -191,8 +191,8 @@ const TITLE_SERVER: &str = "pandacode_title";
 const CONFIG_DIR: &str = "mcp-config";
 const CONFIG_FILE: &str = "mcp.json";
 const PEER_REFUSED: &str = "PandaCode could not confirm this computer call came from this task's agent, so it was refused.";
-/// What Codex's per-server tool timeout allows beyond a tool's own: its approval wait.
-const CODEX_APPROVAL_ROOM: Duration = Duration::from_secs(300);
+/// What a client's per-server tool timeout allows beyond a tool's own: the approval wait.
+const APPROVAL_ROOM: Duration = Duration::from_secs(300);
 /// Versions this loopback server speaks. `2026-07-28` is the revision ZCode
 /// probes for; the older two are what the other harnesses negotiate.
 const MCP_VERSIONS: &[&str] = &["2026-07-28", "2025-06-18", "2025-03-26"];
@@ -509,8 +509,10 @@ impl Server {
     /// of deferred behind Claude's ToolSearch. A second entry on `/mcp/title` serves only `pandacode_title` and is
     /// `alwaysLoad` too: the agent rarely searches for an optional metadata tool, so without it sidebar
     /// titles fell back to the cut prompt. Same address, token and run scoping.
+    /// `timeout`: without it a call made from a Claude Code script ends after 90 s, long before the user's
+    /// approval wait does, and the approval card vanishes with it.
     pub(super) fn claude_config(&self) -> Value {
-        json!({"mcpServers":{SERVER_NAME:{"type":"http","url":format!("http://{}/mcp",self.authority),"headers":{"Authorization":format!("Bearer {}",self.token)},"alwaysLoad":true},TITLE_SERVER:{"type":"http","url":format!("http://{}/mcp/title",self.authority),"headers":{"Authorization":format!("Bearer {}",self.token)},"alwaysLoad":true}}})
+        json!({"mcpServers":{SERVER_NAME:{"type":"http","url":format!("http://{}/mcp",self.authority),"headers":{"Authorization":format!("Bearer {}",self.token)},"alwaysLoad":true,"timeout":self.tool_timeout().as_millis() as u64},TITLE_SERVER:{"type":"http","url":format!("http://{}/mcp/title",self.authority),"headers":{"Authorization":format!("Bearer {}",self.token)},"alwaysLoad":true}}})
     }
     pub(super) fn pi_config(&self) -> Value {
         json!({"url":format!("http://{}/mcp",self.authority),"authorization":format!("Bearer {}",self.token)})
@@ -521,12 +523,15 @@ impl Server {
     pub(super) fn muse_config(&self) -> Value {
         json!({"type":"http","name":self.server_name(),"url":format!("http://{}/mcp",self.authority),"headers":[{"name":"Authorization","value":format!("Bearer {}",self.token)}]})
     }
-    // Codex sets one tool_timeout_sec per server, not per tool: room for Codex's approval
+    // Codex and Claude Code take one timeout per server, not per tool: room for the approval
     // wait plus the longest timeout a served tool's definition declares (360 s for tools
     // without their own); each call is bounded by its own timeout on the host side.
-    pub(super) fn codex_config(&self) -> Value {
+    fn tool_timeout(&self) -> Duration {
         let longest = self.current().host.tools.iter().map(crate::agent_tools::tool_timeout).max().unwrap_or(crate::agent_tools::DEFAULT_TOOL_TIMEOUT);
-        let tool_timeout = (CODEX_APPROVAL_ROOM + longest).max(MCP_TOOL_TIMEOUT).as_secs();
+        (APPROVAL_ROOM + longest).max(MCP_TOOL_TIMEOUT)
+    }
+    pub(super) fn codex_config(&self) -> Value {
+        let tool_timeout = self.tool_timeout().as_secs();
         self.current().client_timeout_secs.store(tool_timeout, Ordering::Relaxed);
         json!({SERVER_NAME:{"url":format!("http://{}/mcp",self.authority),"http_headers":{"Authorization":format!("Bearer {}",self.token)},"enabled":true,"required":self.required(),"startup_timeout_sec":if self.required() {15} else {3},"tool_timeout_sec":tool_timeout}})
     }
@@ -548,6 +553,8 @@ impl Server {
 pub(super) const COLAB_MCP: &str = "colab-mcp";
 /// How long Codex waits for a stdio server to start: a first `uvx` run fetches and builds it.
 const STDIO_STARTUP_SECS: u64 = 90;
+/// How long Codex and Claude Code wait for one of its tools.
+const STDIO_TOOL_SECS: u64 = 300;
 
 /// An extra stdio MCP server one run launches beside `pandacode_architect`.
 /// Only ever passed on the harness's command line or in a private temp file,
@@ -564,11 +571,11 @@ impl Stdio {
         Self { name: name.into(), command, args }
     }
     fn claude_entry(&self) -> Value {
-        json!({"command": self.command, "args": self.args})
+        json!({"command": self.command, "args": self.args, "timeout": STDIO_TOOL_SECS * 1000})
     }
     fn codex_entry(&self) -> Value {
         json!({"command": self.command, "args": self.args, "enabled": true, "required": false,
-            "startup_timeout_sec": STDIO_STARTUP_SECS, "tool_timeout_sec": 300})
+            "startup_timeout_sec": STDIO_STARTUP_SECS, "tool_timeout_sec": STDIO_TOOL_SECS})
     }
     /// ACP `McpServerStdio`: stdio is the baseline transport, so it needs no capability.
     fn acp_entry(&self) -> Value {
@@ -1488,7 +1495,7 @@ impl Context {
                         }
                         Ok(())
                     }
-                    _ => Err("App approval expired or was cancelled".into()),
+                    _ => Err(host_tools::APPROVAL_UNANSWERED.into()),
                 }
             }
         }
@@ -2144,6 +2151,9 @@ mod tests {
         assert_eq!(entry["type"], "http");
         assert_eq!(entry["url"], format!("http://{}/mcp", server.authority));
         assert_eq!(entry["headers"], json!({"Authorization": format!("Bearer {}", server.token)}));
+        let timeout = Duration::from_millis(entry["timeout"].as_u64().unwrap());
+        assert!(timeout > APPROVAL_ROOM, "a script's call must outlive the approval wait, not end at Claude Code's 90 s");
+        assert_eq!(timeout.as_secs(), server.codex_config()[SERVER_NAME]["tool_timeout_sec"].as_u64().unwrap());
     }
 
     /// A portable listing serves the projection and says so once; other harnesses see the catalog verbatim.
@@ -4023,10 +4033,10 @@ mod protocol_tests {
         let claude = json!({"mcpServers":{SERVER_NAME:{"type":"http","url":"http://127.0.0.1:1/mcp"}}});
         let merged = claude_mcp_config(Some(claude.clone()), &colab()).unwrap();
         assert_eq!(merged["mcpServers"][SERVER_NAME], claude["mcpServers"][SERVER_NAME]);
-        assert_eq!(merged["mcpServers"]["colab-mcp"], json!({"command":"/bin/uvx","args":["colab-mcp"]}));
+        assert_eq!(merged["mcpServers"]["colab-mcp"], json!({"command":"/bin/uvx","args":["colab-mcp"],"timeout":300_000}));
         assert_eq!(
             claude_mcp_config(None, &colab()).unwrap(),
-            json!({"mcpServers":{"colab-mcp":{"command":"/bin/uvx","args":["colab-mcp"]}}})
+            json!({"mcpServers":{"colab-mcp":{"command":"/bin/uvx","args":["colab-mcp"],"timeout":300_000}}})
         );
         let codex_entry = json!({"command":"/bin/uvx","args":["colab-mcp"],"enabled":true,"required":false,"startup_timeout_sec":90,"tool_timeout_sec":300});
         let codex = json!({SERVER_NAME:{"url":"http://127.0.0.1:1/mcp"}});
