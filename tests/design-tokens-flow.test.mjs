@@ -34,18 +34,18 @@ test('shared base sheet flow is traced through the AST, not variable names', () 
     ['sheet without shadow-base', gu.replace('${typeBase}\\n${shadowBase}\\n', '${typeBase}\\n'), rich],
     ['sheet without type-base', gu.replace('${typeBase}\\n${shadowBase}\\n', '${shadowBase}\\n'), rich],
     ['sheet with the shared reset after generative CSS', gu.replace('`${typeBase}\\n${shadowBase}\\n${richCss}\\n${css}\\n${boardCss}`', '`${richCss}\\n${css}\\n${boardCss}\\n${typeBase}\\n${shadowBase}`'), rich],
-    ['renderBlock without shadow-base', gu.replace('renderBlock(kind, source, typeBase + shadowBase)', 'renderBlock(kind, source, typeBase)'), rich],
-    ['renderBlock without type-base', gu.replace('renderBlock(kind, source, typeBase + shadowBase)', 'renderBlock(kind, source, shadowBase)'), rich],
+    ['renderBlock without shadow-base', gu.replace('renderBlock(kind, source, typeBase + shadowBase, named)', 'renderBlock(kind, source, typeBase, named)'), rich],
+    ['renderBlock without type-base', gu.replace('renderBlock(kind, source, typeBase + shadowBase, named)', 'renderBlock(kind, source, shadowBase, named)'), rich],
     ['shadow-base import removed', gu.replace("import shadowBase from './shadow-base.css?inline';", "const shadowBase = '';"), rich],
     ['rich-html without type-base', gu, rich.replace('base.textContent = typeBase + shadowBase +', 'base.textContent = shadowBase +')],
     ['rich-html without shadow-base', gu, rich.replace('base.textContent = typeBase + shadowBase +', 'base.textContent = typeBase +')],
     ['rich-html style not appended to the shadow root', gu, rich.replace('root.append(base, clean, guard)', 'root.append(clean, guard)')],
     ['rich CSS precedes shared resets', gu.replace('`${typeBase}\\n${shadowBase}\\n${richCss}\\n${css}\\n${boardCss}`', '`${richCss}\\n${typeBase}\\n${shadowBase}\\n${css}\\n${boardCss}`'), rich],
-    ['conditional operand is not a shared prefix', gu.replace('typeBase + shadowBase)', 'typeBase ? shadowBase : "")'), rich],
-    ['false branch drops both resets', gu.replace('typeBase + shadowBase)', 'false ? typeBase + shadowBase : "")'), rich],
+    ['conditional operand is not a shared prefix', gu.replace('typeBase + shadowBase,', 'typeBase ? shadowBase : "",'), rich],
+    ['false branch drops both resets', gu.replace('typeBase + shadowBase,', 'false ? typeBase + shadowBase : "",'), rich],
     ['array slice discards shared resets', gu.replace('`${typeBase}\\n${shadowBase}\\n${richCss}\\n${css}\\n${boardCss}`', '[typeBase, shadowBase, richCss, css, boardCss].slice(2)'), rich],
     ['style overwritten before append', gu, rich.replace('root.append(base, clean, guard)', 'base.textContent = ""; root.append(base, clean, guard)')],
-    ['sheet lengths are not sheet contents', gu.replace('typeBase + shadowBase)', 'String(typeBase.length + shadowBase.length))'), rich],
+    ['sheet lengths are not sheet contents', gu.replace('typeBase + shadowBase,', 'String(typeBase.length + shadowBase.length),'), rich],
 
   ]) {
     assert.notEqual(guSource + richSource, gu + rich, `${label}: sample changes the source`);

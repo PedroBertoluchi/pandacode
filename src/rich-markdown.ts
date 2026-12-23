@@ -3,6 +3,7 @@ import shadowBase from './shadow-base.css?inline';
 import './rich-markdown.css';
 import { markdownHtml, scheduleUnobserveCodeScrollIn, syncCodeScrollIn, unobserveCodeScrollIn } from './dom';
 import { HOST_GUARD, stripHostSelectors } from './generative-ui-components';
+import { readableSource } from './readable-json.ts';
 import { offlineCss, previewImageBudget, previewUrl } from './design-tokens.ts';
 
 /* Rich Markdown for an agent's questions: ordinary Markdown plus images from the task's
@@ -234,9 +235,8 @@ function block({ kind, code }: Block, pending: Promise<void>[]): HTMLElement {
 function failed(figure: HTMLElement, message: string, code: string): void {
   figure.classList.add('rich-failed');
   const note = document.createElement('p'); note.textContent = message;
-  const pre = document.createElement('pre'); pre.textContent = code.slice(0, 2000);
-  figure.replaceChildren(note, pre);
-  syncCodeScrollIn(pre);
+  figure.replaceChildren(note, ...readableSource(code, 2000));
+  syncCodeScrollIn(figure);
 }
 
 /* ---------- charts ---------- */

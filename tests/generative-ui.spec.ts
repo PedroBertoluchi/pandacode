@@ -418,10 +418,27 @@ test('custom views are sanitized and keep the keyboard focus ring inside an over
   expect(colors.interior).not.toEqual(colors.outline);
 });
 
+// The reply that once showed 'A view needs a "type".' over raw JSON: the type is on the fence line only.
+const NAMED_ON_FENCE = "{\"title\":\"Caminho até a publicação\",\"items\":[{\"title\":\"Texto revisado, versão 3\",\"status\":\"done\"},{\"title\":\"Capa pronta\",\"status\":\"done\"},{\"title\":\"Você: escolher a capa\",\"status\":\"active\"},{\"title\":\"Eu: trocar o link na página\",\"status\":\"pending\"},{\"title\":\"Você: conferir e aprovar\",\"status\":\"pending\"},{\"title\":\"Site publicado\",\"status\":\"pending\"}]}";
+test('a view named on its fence line is drawn, and one that cannot be drawn lists its words with the source folded', async ({ page }) => {
+  await render(page, '```ui timeline\n' + NAMED_ON_FENCE + '\n```\n\n```ui\n' + NAMED_ON_FENCE + '\n```');
+  await expect(view(page, 0).locator('.gu-failed')).toHaveCount(0);
+  await expect(view(page, 0)).toContainText('Caminho até a publicação');
+  await expect(view(page, 0).locator('.gu-step-title', { hasText: 'Site publicado' })).toBeVisible();
+  const failed = view(page, 1).locator('.gu-failed');
+  await expect(failed).toContainText('A view needs a "type".');
+  await expect(failed.locator('.view-text li')).toHaveCount(7);
+  await expect(failed.locator('.view-text li').nth(1)).toHaveText('Texto revisado, versão 3 · done');
+  await expect(failed.locator('pre')).toBeHidden();
+  await failed.locator('summary').click();
+  await expect(failed.locator('pre')).toContainText('"items"');
+});
+
 test('invalid specs fall back to their source, unknown types to their data, open fences wait', async ({ page }) => {
   await render(page, '```ui\n{"type": "table",\n```\n\n' + fence({ type: 'hologram', depth: 3 }) + '\n\n```chart\n{"type":"pie","labels":["a","b"],"series":[{"values":[1,3]}]}\n```');
   await expect(view(page, 0).getByText('This view is not valid JSON.')).toBeVisible();
   await expect(view(page, 0).locator('.gu-failed pre')).toContainText('"type": "table"');
+  await expect(view(page, 0).locator('.gu-failed details')).toHaveCount(0);
   await expect(view(page, 1)).toContainText('no “hologram” view');
   await expect(view(page, 2).locator('svg path')).toHaveCount(2);
   await render(page, 'Working on it\n\n```ui\n{"type":"callout","body":"half');

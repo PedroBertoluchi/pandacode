@@ -102,6 +102,10 @@ export async function parserMemory(): Promise<number> {
   return engine ? (await engine).memory?.buffer.byteLength ?? 0 : 0;
 }
 
+const NAMED_VIEW = /^((?:[ \t>]|[-*+] |\d{1,9}[.)] )*(?:`{3,}|~{3,})[ \t]*ui)([ \t]{1,8})(?=\{?[a-z-]{1,24}\}?[ \t\r]*$)/gim;
+/** Hold the place of the spaces and tabs between `ui` and a view's name while the parser runs. */
+const NAME_MARK = /[\uE000\uE001]/;
+
 /** CommonMark with GitHub extensions, LaTeX math and admonitions; no syntax that changes
  * the meaning of ordinary agent text (`_underline_`, `^sup^`, `~sub~`, `==mark==`). */
 export async function parseMarkdown(markdown: string): Promise<MarkdownNode> {
@@ -109,7 +113,11 @@ export async function parseMarkdown(markdown: string): Promise<MarkdownNode> {
   const pending = large ? createEngine() : load();
   const current = await pending;
   // underline, latexMath, superscript, subscript, highlight, hardSoftBreaks, preserveBlankLines, admonitions
-  const json = current.parse(markdown, 0, 1, 0, 0, 0, 0, 0, 1);
+  // Agents sometimes name a view on its fence line (```ui timeline) and leave `type` out of the JSON. The parser keeps only
+  // the first word there, so the name rides on it (`ui:timeline`); the same line inside other code gets its spaces back.
+  const named = NAME_MARK.test(markdown) ? markdown : markdown.replace(NAMED_VIEW, (_, lead: string, gap: string) => lead + gap.replaceAll(' ', '\uE000').replaceAll('\t', '\uE001'));
+  const parsed = current.parse(named, 0, 1, 0, 0, 0, 0, 0, 1);
+  const json = named === markdown ? parsed : parsed.replace(/("language":"ui)[\uE000\uE001]+/gi, '$1:').replaceAll('\uE000', ' ').replaceAll('\uE001', '\\t');
   if (engine === pending && (current.memory?.buffer.byteLength ?? 0) > MEMORY_CAP) engine = undefined;
   const node = JSON.parse(json) as MarkdownNode;
   if (!node || typeof node.type !== 'string') throw new Error('Markdown could not be parsed.');
@@ -197,8 +205,10 @@ export function renderMarkdown(root: MarkdownNode, options: RenderOptions = {}):
         return `<li dir="auto" class="md-task${done ? ' md-task-done' : ''}"><span class="md-checkbox" role="img" aria-label="${done ? 'Done' : 'Not done'}"></span>${kids(node)}</li>\n`;
       }
       case 'CodeBlock': {
-        const language = (a.language ?? '').trim().split(/\s/)[0];
-        const code = `<pre dir="ltr"><code dir="ltr"${language ? ` class="language-${escapeAttr(language)}"` : ''}>${escapeText(text(node))}</code></pre>`;
+        const written = (a.language ?? '').trim().split(/\s/)[0];
+        const named = written.match(/^ui:\{?([a-z-]{1,24})\}?$/i)?.[1].toLowerCase();
+        const language = named ? 'ui' : written;
+        const code = `<pre dir="ltr"><code dir="ltr"${language ? ` class="language-${escapeAttr(language)}${named ? ` view-${named}` : ''}"` : ''}>${escapeText(text(node))}</code></pre>`;
         // Generative UI: the source stays in the light DOM; <pandacode-ui> draws it in a shadow root.
         // Other code gets a copy button from <pandacode-code>, which slots the block unchanged.
         return GENERATIVE.has(language.toLowerCase()) ? `<pandacode-ui>${code}</pandacode-ui>\n` : `<pandacode-code>${code}</pandacode-code>\n`;

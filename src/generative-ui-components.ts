@@ -6,6 +6,7 @@ import { copyToClipboard } from './clipboard.ts';
 
 import { boardSpecFrom, galleryCheckoutReaders, OWNER_ATTRIBUTES, parseBoardSource, renderBoardEmbed, renderBoardEmbedError, type BoardEmbedSpec } from './design-board-embed.ts';
 import { offlineCss, previewImageBudget, previewUrl } from './design-tokens.ts';
+import { readableSource } from './readable-json.ts';
 // Explicit .ts extension for Node's direct test import (tests/generative-ui.test.mjs).
 import { markTightCustom } from './generative-ui-selectors.ts';
 
@@ -196,11 +197,23 @@ export function normalize(value: unknown, depth = 0, budget = new Budget()): Vie
   }
 }
 
-/** Parses a fence's JSON and validates it. */
-export function parseSpec(source: string): View {
+/** Lists that dress a view rather than fill it. */
+const DRESSING = ['columns', 'labels', 'actions'];
+const hasEntries = (value: object) => Object.entries(value).some(([key, entry]) => Array.isArray(entry) && entry.length > 0 && !DRESSING.includes(key));
+/** A view named only by its fence. JSON that lists things under keys the view does not read would draw without them. */
+function namedView(value: object, type: string): View {
+  const view = normalize({ ...value, type });
+  if (hasEntries(value) && !hasEntries(view)) throw new Error(`This ${type} has no entries it can draw.`);
+  return view;
+}
+
+/** Parses a fence's JSON and validates it. `named`: the view the fence line names (```ui timeline), used when the JSON
+ *  carries no `type` of its own. */
+export function parseSpec(source: string, named = ''): View {
   if (source.length > LIMITS.source) throw new Error('This view is larger than 64 KB.');
   let value: unknown;
   try { value = JSON.parse(source); } catch { throw new Error('This view is not valid JSON.'); }
+  if (named && value && typeof value === 'object' && !Array.isArray(value) && !('type' in value)) return namedView(value, named);
   return normalize(value);
 }
 
@@ -304,7 +317,7 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, ...
 /** Draws a fence: ```ui JSON, a ```board embed, or ```chart/```svg/```html through the questions' renderer.
  * baseCss carries src/type-base.css and src/shadow-base.css, passed in because this module
  * must stay importable in Node and cannot import CSS. */
-export async function renderBlock(kind: string, source: string, baseCss: string): Promise<HTMLElement> {
+export async function renderBlock(kind: string, source: string, baseCss: string, named = ''): Promise<HTMLElement> {
   const host = h('div', { class: 'gu' });
   if (kind === 'mermaid') {
     // No diagram renderer ships with PandaCode: show the source, labelled and copyable.
@@ -328,7 +341,7 @@ export async function renderBlock(kind: string, source: string, baseCss: string)
     return host;
   }
   let spec: View;
-  try { spec = parseSpec(source); }
+  try { spec = parseSpec(source, named); }
   catch (error) { host.append(failure(error instanceof Error ? error.message : 'This view could not be shown.', source)); return host; }
   host.append(await view(spec, baseCss));
   markTightCustom(host);
@@ -340,7 +353,7 @@ export async function renderBlock(kind: string, source: string, baseCss: string)
 }
 
 function failure(message: string, source: string): HTMLElement {
-  return h('div', { class: 'gu-failed' }, h('p', { class: 'gu-error' }, message), h('pre', {}, h('code', {}, source.slice(0, 4000))));
+  return h('div', { class: 'gu-failed' }, h('p', { class: 'gu-error' }, message), ...readableSource(source, 4000));
 }
 
 async function workspaceImage(gallery: HTMLElement, path: string): Promise<string> {
@@ -494,7 +507,7 @@ async function view(spec: View, baseCss: string): Promise<HTMLElement> {
     case 'stack': case 'grid': return h('div', { class: `gu-${spec.type}`, style: spec.type === 'grid' ? `--gu-columns:${spec.columns}` : undefined }, ...(await Promise.all(spec.children.map(child => view(child, baseCss)))));
     case 'custom': return custom(spec, baseCss);
     case 'design-board': return spec.valid ? renderBoardEmbed(spec.board) : renderBoardEmbedError(spec.error);
-    case 'unknown': return h('div', { class: 'gu-failed' }, h('p', { class: 'gu-error' }, `PandaCode has no “${spec.name}” view. Showing its data instead.`), h('pre', {}, h('code', {}, spec.raw)));
+    case 'unknown': return failure(`PandaCode has no “${spec.name}” view. Showing its data instead.`, spec.raw);
   }
 }
 
