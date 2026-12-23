@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { parseMarkdown, renderMarkdown } from '../src/enriched-markdown.ts';
+import { readableLines } from '../src/readable-json.ts';
 import { formPrompt, interpolate, LIMITS, normalize, parseSpec, scrubCss, treeFromPaths, VIEW_TYPES } from '../src/generative-ui-components.ts';
 
 test('every documented type validates, and unknown types fall back instead of failing', () => {
@@ -17,6 +20,48 @@ test('every documented type validates, and unknown types fall back instead of fa
   assert.deepEqual([followups.type, followups.label, followups.options[0].prompt], ['chips', 'Suggested follow-ups', 'Run the tests']);
   assert.throws(() => normalize({}), /needs a "type"/);
   assert.throws(() => parseSpec('{"type":'), /not valid JSON/);
+});
+
+// The reply that showed 'A view needs a "type".' over raw JSON: ```ui timeline with no "type" inside.
+const NAMED_ON_FENCE = "{\"title\":\"Caminho até a publicação\",\"items\":[{\"title\":\"Texto revisado, versão 3\",\"status\":\"done\"},{\"title\":\"Capa pronta\",\"status\":\"done\"},{\"title\":\"Você: escolher a capa\",\"status\":\"active\"},{\"title\":\"Eu: trocar o link na página\",\"status\":\"pending\"},{\"title\":\"Você: conferir e aprovar\",\"status\":\"pending\"},{\"title\":\"Site publicado\",\"status\":\"pending\"}]}";
+
+test('a view named on the fence line draws when its JSON carries no type', async () => {
+  const spec = parseSpec(NAMED_ON_FENCE, 'timeline');
+  assert.equal(spec.type, 'timeline');
+  assert.deepEqual([spec.items.length, spec.items[0].title, spec.items[2].status], [6, 'Texto revisado, versão 3', 'active']);
+  assert.throws(() => parseSpec(NAMED_ON_FENCE), /needs a "type"/);
+  assert.equal(parseSpec('{"type":"callout","body":"x"}', 'timeline').type, 'callout', 'the JSON wins');
+  const quoted = '````md\n```ui timeline\n{}\n```\n````';
+  assert.match(renderMarkdown(await parseMarkdown(quoted)), /```ui timeline\n/, 'an example inside another block stays as written');
+  for (const kept of ['    ```ui timeline\n', '```md\n> ```\n```ui timeline\n{}\n```\n']) assert.match(renderMarkdown(await parseMarkdown(kept)), /```ui timeline\n/, kept);
+  assert.match(renderMarkdown(await parseMarkdown('> ```ts\n> let a\n\n```ui timeline\n{}\n```')), /view-timeline/, 'an unclosed fence in a quote ends with it');
+  assert.match(renderMarkdown(await parseMarkdown('- ```ui timeline\n  {}\n  ```')), /view-timeline/, 'inside a list');
+  assert.throws(() => parseSpec('[{"title":"a"}]', 'timeline'), /needs a "type"/, 'a list is no view: its words show instead of an empty one');
+  for (const unread of ['{"title":"Plan","events":[{"title":"a"}]}', '{"items":[{"name":"a"}]}']) assert.throws(() => parseSpec(unread, 'timeline'), /no entries it can draw/, unread);
+  assert.throws(() => parseSpec('{"items":[{"name":"a"}]}', 'card'), /no entries it can draw/);
+  for (const [name, kept] of [['card', '{"title":"Plan","body":"x"}'], ['table', '{"columns":["File"],"rows":[]}'], ['plan', '{"title":"P","summary":"s","actions":[{"label":"Run"}]}'], ['tree', '{"paths":["src/a.ts"]}'], ['chart', '{"chart":"bar","labels":["a"],"series":[{"values":[1]}]}']]) assert.equal(parseSpec(kept, name).type, name, kept);
+  assert.match(renderMarkdown(await parseMarkdown('````md\n```ui \ttimeline\n{}\n```\n````')), /```ui \ttimeline\n/, 'spaces and tabs come back');
+  for (const [info, classes] of [['ui timeline\r', 'language-ui view-timeline'], ['ui timeline', 'language-ui view-timeline'], ['ui {timeline}', 'language-ui view-timeline'], ['ui  timeline', 'language-ui view-timeline'], ['ui\ttimeline', 'language-ui view-timeline'], ['ui', 'language-ui'], ['ui title="x"', 'language-ui'], ['ts timeline', 'language-ts']]) {
+    const html = renderMarkdown(await parseMarkdown(`\`\`\`${info}\n${NAMED_ON_FENCE}\n\`\`\``));
+    assert.ok(html.includes(`class="${classes}"`), `${info}: ${html.slice(0, 120)}`);
+  }
+});
+
+test('a view that cannot be drawn lists its words, whole or cut short', () => {
+  const lines = readableLines(NAMED_ON_FENCE);
+  assert.equal(lines.length, 7);
+  assert.deepEqual(lines.slice(0, 2), ['Caminho até a publicação', 'Texto revisado, versão 3 · done']);
+  assert.deepEqual(readableLines(NAMED_ON_FENCE.slice(0, 200)).slice(0, 3), readableLines(NAMED_ON_FENCE).slice(0, 3));
+  assert.deepEqual(readableLines('{"type":"table","columns":[{"label":"A","align":"right"},"B"],"rows":[[1,"x"]],"items":[{"text":"ok","done":true}]}'), ['A', 'B', '1 · x', 'ok · done']);
+  for (const source of ['{"type": "table",', '{nope', '<svg "a"/>', 'graph TD']) assert.deepEqual(readableLines(source), [], source);
+  const started = performance.now();
+  readableLines(`{"${'\\'.repeat(20_000)}`); readableLines(`{"${'\\"'.repeat(9_999)}\\`); readableLines(`{${'"   '.repeat(9000)}`);
+  assert.ok(performance.now() - started < 500);
+});
+
+test('the phone lists the same words', () => {
+  const body = path => readFileSync(new URL(path, import.meta.url), 'utf8').match(/const HIDDEN[\s\S]*?\n  return lines;\n}/)[0];
+  assert.equal(body('../mobile/src/store/readable-json.ts'), body('../src/readable-json.ts'));
 });
 
 test('specs are clipped to their limits and coerced to safe values', () => {

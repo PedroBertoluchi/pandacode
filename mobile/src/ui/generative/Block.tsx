@@ -2,9 +2,10 @@
 // Parsing is pure and memoized by source (parseBlock in src/store/generative.ts); a view that
 // throws while drawing falls back to its source, so a row never crashes.
 import { router } from 'expo-router';
-import { Component, memo, useContext, useState, type ReactNode } from 'react';
+import { Component, memo, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, type ColorValue } from 'react-native';
 import { boardRoute, parseBlock, type Block as Parsed, type Panel, type Status, type TreeItem, type View as Spec } from '../../store/generative.ts';
+import { readableLines } from '../../store/readable-json.ts';
 import { ReplyImage, ThreadContext } from '../Attachments.tsx';
 import { useColors } from '../theme.ts';
 import { Card, CardSection, Chevron, Collapse, geometry, InnerCard, PressScale, Row, Segmented, Skeleton, type as textStyle } from '../ds/index.ts';
@@ -16,9 +17,9 @@ import { Actions, Chips, styles as shared, Title } from './common.tsx';
 import { Form } from './Form.tsx';
 import { Body } from './MarkdownText.tsx';
 
-export const GenerativeBlock = memo(function GenerativeBlock({ lang, source, pending }: { lang: string; source: string; pending: boolean }) {
+export const GenerativeBlock = memo(function GenerativeBlock({ lang, named, source, pending }: { lang: string; named?: string; source: string; pending: boolean }) {
   if (pending) return <View style={styles.pending} accessible accessibilityLabel="Building view"><Skeleton height={64} radius={geometry.innerRadius} /></View>;
-  const block = parseBlock(lang, source);
+  const block = parseBlock(lang, source, named);
   const fallback = <Failed message="This view could not be shown." source={source} />;
   return (
     <Guard fallback={fallback}>
@@ -42,7 +43,21 @@ class Guard extends Component<{ fallback: ReactNode; children: ReactNode }, { fa
 
 function Failed({ message, source }: { message: string; source: string }) {
   const colors = useColors();
-  return <View style={styles.gap}><Text style={[styles.small, { color: colors.danger }]}>{message}</Text><CodeBox code={source} /></View>;
+  const lines = useMemo(() => readableLines(source), [source]);
+  const [open, setOpen] = useState(false);
+  return (
+    <View style={styles.gap}>
+      <Text style={[styles.small, { color: colors.danger }]}>{message}</Text>
+      {lines.map((line, i) => <Text key={i} selectable style={[styles.body, { color: colors.text }]}>{`•  ${line}`}</Text>)}
+      {lines.length > 0 && (
+        <PressScale onPress={() => setOpen(o => !o)} accessibilityRole="button" accessibilityState={{ expanded: open }} style={[styles.between, styles.sourceHead]}>
+          <Text style={[styles.small, { color: colors.muted }]}>Source</Text>
+          <Chevron expanded={open} />
+        </PressScale>
+      )}
+      {(open || !lines.length) && <CodeBox code={source} />}
+    </View>
+  );
 }
 
 function Note({ icon, title, body }: { icon: Parameters<typeof Icon>[0]['ios']; title?: string; body: string }) {
@@ -260,6 +275,7 @@ const styles = StyleSheet.create({
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   panel: { padding: 12, gap: 8 },
   foldHead: { minHeight: 40, paddingHorizontal: 10 },
+  sourceHead: { minHeight: 44 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   stat: { flexGrow: 1, flexBasis: '45%', gap: 2, padding: 10 },
   value: textStyle.title3,

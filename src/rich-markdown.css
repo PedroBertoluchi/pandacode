@@ -19,6 +19,12 @@
 .rich-chart-legend span::before{content:"";display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:var(--radius-hair);background:var(--swatch);vertical-align:-1px}
 .rich-failed{padding:8px 10px;border-radius:var(--ds-inner-radius);background:var(--raised);font-size:var(--type-meta);line-height:var(--type-meta-leading);color:var(--muted)}
 .rich-failed p{margin:0 0 6px}
+.view-text{margin:0;padding-inline-start:1.3em;color:var(--text);font-size:var(--type-body);line-height:var(--type-body-leading)}
+.view-text li{margin:2px 0;overflow-wrap:anywhere}
+.view-source{margin-top:6px}
+.view-source>summary{cursor:pointer;width:fit-content;color:var(--muted);font-size:var(--type-meta);line-height:var(--type-meta-leading)}
+.view-source>summary::after{content:"Source"}
+.view-source[open]>summary{margin-bottom:6px}
 .rich-failed pre{margin:0;max-height:140px;overflow:auto;font-family:var(--mono);font-size:var(--mono-size);line-height:var(--leading-code);white-space:pre-wrap}
 :is(.turn-card-reply,.bc-message-text,.launcher-thread-user,blockquote,.md-admonition) :is(.rich-chart,.rich-failed,.rich-html,.rich-image img){border-radius:var(--ds-control-radius)}
 :is(.agent-input-option,.gh-job-summary) :is(.rich-image img,.rich-chart,.rich-html,.rich-failed),:is(.turn-card-reply,dialog,.bc-message-text,.launcher-thread-user) :is(blockquote,.md-admonition) :is(.rich-chart,.rich-html,.rich-failed,.rich-image img),:is(blockquote,.md-admonition) :is(blockquote,.md-admonition) :is(.rich-chart,.rich-html,.rich-failed,.rich-image img){border-radius:var(--radius-chip)}

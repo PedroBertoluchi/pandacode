@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { appendDraft } from '../src/store/draft.ts';
+import { readableLines } from '../src/store/readable-json.ts';
 import { extractFollowups, formPrompt, generativeParts, normalize, parseBlock, sanitizeSvg, type View } from '../src/store/generative.ts';
 
 const ui = (spec: unknown) => {
@@ -50,6 +51,19 @@ test('chart fences use the questions spec', () => {
   const block = parseBlock('chart', '{"type":"pie","labels":["a","b"],"series":[{"values":[1,3]}]}');
   assert.equal(block.kind === 'view' && block.view.type === 'chart' && block.view.chart, 'pie');
   assert.equal(parseBlock('chart', '{"type":"radar","labels":["a"],"series":[{"values":[1]}]}').kind, 'error');
+});
+
+test('a view named on its fence line draws when its JSON has no type', () => {
+  const json = '{"title":"Plan","items":[{"title":"One","status":"done"}]}';
+  for (const info of ['ui timeline', 'ui {timeline}']) {
+    const [part] = generativeParts('```' + info + '\n' + json + '\n```');
+    assert.deepEqual(part, { kind: 'block', lang: 'ui', named: 'timeline', source: json, pending: false });
+    const block = parseBlock('ui', json, 'timeline');
+    assert.equal(block.kind === 'view' && block.view.type, 'timeline');
+  }
+  assert.equal(parseBlock('ui', json).kind, 'error');
+  assert.equal(parseBlock('ui', '{"title":"Plan","events":[{"title":"One"}]}', 'timeline').kind, 'error');
+  assert.deepEqual(readableLines(json), ['Plan', 'One · done']);
 });
 
 test('invalid JSON, missing types and limits fall back to errors', () => {

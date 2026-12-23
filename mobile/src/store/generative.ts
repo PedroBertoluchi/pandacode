@@ -268,7 +268,17 @@ export function parseBoard(source: string): BoardBlock | null {
 export const boardRoute = (thread: { deviceId: string; sessionId: string }, name: string) =>
   ({ pathname: '/design' as const, params: { device: thread.deviceId, session: thread.sessionId, name } });
 
-function parseFence(lang: string, source: string): Block {
+/** Lists that dress a view rather than fill it. */
+const DRESSING = ['columns', 'labels', 'actions'];
+const hasEntries = (value: object) => Object.entries(value).some(([key, entry]) => Array.isArray(entry) && entry.length > 0 && !DRESSING.includes(key));
+/** A view named only by its fence. JSON that lists things under keys the view does not read would draw without them. */
+function namedView(value: object, type: string): View {
+  const view = normalize({ ...value, type });
+  if (hasEntries(value) && !hasEntries(view)) throw new Error(`This ${type} has no entries it can draw.`);
+  return view;
+}
+
+function parseFence(lang: string, source: string, named: string): Block {
   if (lang === 'board') return parseBoard(source) ?? { kind: 'boardError', message: BOARD_UNAVAILABLE };
   if (lang === 'mermaid') return { kind: 'code', label: 'Diagram · Mermaid', code: source };
   if (lang === 'html') return { kind: 'html' };
@@ -283,6 +293,8 @@ function parseFence(lang: string, source: string): Block {
       if (!['bar', 'line', 'pie'].includes(raw.type as string)) throw new Error('A chart needs "type": "bar", "line" or "pie".');
       value = { ...raw, type: 'chart', chart: raw.type };
     }
+    // ```ui timeline: agents name the view on the fence line and leave it out of the JSON.
+    if (named && value && typeof value === 'object' && !Array.isArray(value) && !('type' in value)) return { kind: 'view', view: namedView(value, named) };
     return { kind: 'view', view: normalize(value) };
   } catch (error) {
     return { kind: 'error', message: (error as Error).message, source: source.slice(0, 4000) };
@@ -292,11 +304,11 @@ function parseFence(lang: string, source: string): Block {
 const cache = new Map<string, Block>();
 const CACHE_SIZE = 200;
 /** One fence's view, memoized by language and source so a re-render never re-parses. */
-export function parseBlock(lang: string, source: string): Block {
-  const key = `${lang}\u0000${source}`;
+export function parseBlock(lang: string, source: string, named = ''): Block {
+  const key = `${lang}\u0000${named}\u0000${source}`;
   const hit = cache.get(key);
   if (hit) return hit;
-  const block = parseFence(lang, source);
+  const block = parseFence(lang, source, named);
   if (cache.size >= CACHE_SIZE) cache.delete(cache.keys().next().value!);
   cache.set(key, block);
   return block;
@@ -304,10 +316,10 @@ export function parseBlock(lang: string, source: string): Block {
 
 export type GenerativePart =
   | { kind: 'text'; text: string }
-  | { kind: 'block'; lang: string; source: string; pending: boolean }
+  | { kind: 'block'; lang: string; named?: string; source: string; pending: boolean }
   | { kind: 'chips'; options: Action[] };
 
-const FENCE = /^(```|~~~)[ \t]*([\w-]*)[^\n]*\n([\s\S]*?)(?:^\1[ \t]*$|(?![\s\S]))/gm;
+const FENCE = /^(```|~~~)[ \t]*([\w-]*)([^\n]*)\n([\s\S]*?)(?:^\1[ \t]*$|(?![\s\S]))/gm;
 // Follow-up suggestions written as an inline directive, e.g. :codex-followup[Run tests]{prompt="Run the tests"}.
 const FOLLOWUP = /:(?:codex-)?followup\[([^\]\n]{1,80})\](?:\{prompt=("|&quot;)([\s\S]*?)\2\})?/g;
 
@@ -345,8 +357,9 @@ export function generativeParts(text: string): GenerativePart[] {
     if (!GENERATIVE.has(lang)) { buffer += m[0]; continue; }
     flush();
     // Past the header and body there is only the closing fence, if the agent has written it.
-    const closed = m[0].length > m[0].indexOf('\n') + 1 + m[3].length;
-    parts.push({ kind: 'block', lang, source: m[3].replace(/\n$/, ''), pending: !closed });
+    const closed = m[0].length > m[0].indexOf('\n') + 1 + m[4].length;
+    const named = lang === 'ui' ? m[3].trim().split(/\s/)[0].match(/^\{?([a-z-]{1,24})\}?$/i)?.[1].toLowerCase() : undefined;
+    parts.push({ kind: 'block', lang, ...(named ? { named } : {}), source: m[4].replace(/\n$/, ''), pending: !closed });
   }
   buffer += text.slice(last);
   flush();

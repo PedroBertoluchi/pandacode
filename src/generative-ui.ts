@@ -119,9 +119,10 @@ class GenerativeView extends HTMLElement {
   private async draw(): Promise<void> {
     const code = this.querySelector('code');
     const kind = (code?.className.match(/language-(\w+)/)?.[1] ?? 'ui').toLowerCase();
+    const named = code?.className.match(/(?:^|\s)view-([a-z-]+)/)?.[1] ?? '';
     const source = code?.textContent ?? '';
     const pending = this.classList.contains('pending');
-    const key = `${pending}\u0000${kind}\u0000${source}`;
+    const key = `${pending}\u0000${kind}\u0000${named}\u0000${source}`;
     const tier = hostTier(this);
     if (key === this.drawn) {
       markNested(this.shadowRoot?.firstElementChild, tier, inDialog(this));
@@ -145,7 +146,7 @@ class GenerativeView extends HTMLElement {
       root.append(note);
     }
     try {
-      const view = await (await components()).renderBlock(kind, source, typeBase + shadowBase);
+      const view = await (await components()).renderBlock(kind, source, typeBase + shadowBase, named);
       // Removed while it drew: its cards are never shown. Forget the key so a reattach draws again.
       if (!this.isConnected) { disposeBoardEmbeds(view); if (this.drawn === key) this.drawn = ''; return; }
       // A newer draw won: the cards this one built are never shown, so they never hold a frame or an observer.

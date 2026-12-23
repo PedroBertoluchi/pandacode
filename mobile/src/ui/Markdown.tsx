@@ -14,6 +14,6 @@ export const Markdown = memo(function Markdown({ text, streaming }: { text: stri
   return <>{parts.map((part, i) => (
     part.kind === 'text' ? <Body key={i} text={part.text} streaming={streaming} />
       : part.kind === 'chips' ? <Chips key={i} options={part.options} />
-        : <GenerativeBlock key={i} lang={part.lang} source={part.source} pending={part.pending} />
+        : <GenerativeBlock key={i} lang={part.lang} named={part.named} source={part.source} pending={part.pending} />
   ))}</>;
 });

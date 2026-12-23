@@ -44,7 +44,7 @@ Type sizes use rem. `--root-size` is `calc(14px * var(--ui-scale, 1))`, so 1rem 
   - Heading resets, heading bold and heading code are not restated here: type-base and the shared code rules already cover them. The bare rules also reach Markdown, so shadow-base has no `.markdown` copies of the heading, code or `pre` rules (`.markdown :is(h1,h2,h3,h4,h5,h6)`, `.markdown :is(h1,h2)`, `.markdown code`, `.markdown pre`); the base-reset test keeps them absent.
 - Every Shadow DOM builder adopts both sheets, type-base first:
   - `generativeSheet()` constructs type-base, shadow-base, `rich-markdown.css` and then `generative-ui.css`.
-  - Generative UI passes both sheets as `baseCss` to `renderBlock(kind, source, baseCss)` for custom views, whose own styles follow it.
+  - Generative UI passes both sheets as `baseCss` to `renderBlock(kind, source, baseCss, named)` for custom views, whose own styles follow it.
   - Rich-HTML shadow roots append a `<style>` that starts with both.
   - The static guard traces the imported sheet bindings through the TypeScript AST into those three places, so local names may change but dropping or shadowing either sheet fails, and it inventories every `attachShadow` under `src/`, escaped spellings included (see [Static guard](#static-guard)).
 - The desktop wordmark (`.desktop-brand-word` in `src/brand-mark.css`) keeps its fixed 20px logo size, 24px line box and rounded display family, listed as logo literals, and uses `--weight-strong` with the `--tracking-tight` wordmark exception.
