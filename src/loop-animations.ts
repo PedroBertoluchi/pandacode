@@ -10,7 +10,7 @@ let timer = 0;
 const view = new IntersectionObserver(entries => {
   for (const { target, isIntersecting } of entries) for (const [animation, loop] of loops) {
     if (loop.anchor !== target || loop.seen === isIntersecting) continue;
-    if (!target.isConnected) { drop(animation); continue; }
+    if (!target.isConnected || animation.playState === 'idle') { drop(animation); continue; }
     loop.seen = isIntersecting;
     if (isIntersecting) show(animation, loop.kind);
   }

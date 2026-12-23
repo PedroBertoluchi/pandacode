@@ -75,6 +75,26 @@ test('a loop scrolled out of view holds still, and moves again once it is back',
   expect(Math.min(...(await watch(page, 1000)).poses)).toBeGreaterThan(3);
 });
 
+test('a loop that ends while scrolled out of view stays ended when it is back', async ({ page }) => {
+  await page.route('**/loop-alone.html', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><style>@keyframes beat{50%{opacity:.3}}.running{animation:beat 1.6s infinite}i{position:fixed;top:0;width:9px;height:9px}</style><i></i>' }));
+  await page.goto('/loop-alone.html');
+  const seen = await page.evaluate(async () => {
+    const dot = document.querySelector('i')!, rest = () => new Promise(done => setTimeout(done, 400));
+    (await import('/src/loop-animations.ts' as string)).startLoopAnimations();
+    dot.classList.add('running');
+    await rest();
+    const running = dot.getAnimations().map(loop => loop.playState);
+    dot.style.top = '5000px';
+    await rest();
+    dot.classList.remove('running');
+    await rest();
+    dot.style.top = '0px';
+    await rest();
+    return { running, left: dot.getAnimations().length };
+  });
+  expect(seen).toEqual({ running: ['paused'], left: 0 });
+});
+
 test('a calm window keeps the dots beating and the lead lines still', async ({ page }) => {
   await open(page);
   await setFocus(page, false);
