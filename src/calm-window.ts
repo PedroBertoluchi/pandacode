@@ -10,7 +10,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 function sync(): void {
   clearTimeout(timer);
   timer = undefined;
-  const focused = windowFocused(), left = used + CALM_AFTER_MS - performance.now();
+  const focused = windowFocused(), left = document.hasFocus() ? used + CALM_AFTER_MS - performance.now() : CALM_AFTER_MS;
   if (focused && left > 0) timer = setTimeout(sync, left + 1);
   const next = !focused || left <= 0;
   if (next === calm) return;

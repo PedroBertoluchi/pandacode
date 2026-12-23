@@ -22,7 +22,6 @@ async function open(page: Page, extra = ''): Promise<void> {
   await expect.poll(() => page.evaluate(() => document.querySelector('#loop-probe')!.getAnimations({ subtree: true }).every(a => a.playState === 'paused'))).toBe(true);
 }
 
-/** Distinct poses each loop took, and the frames in which any loop changed pose. */
 const watch = (page: Page, ms: number) => page.evaluate(async ms => {
   const loops = document.querySelector('#loop-probe')!.getAnimations({ subtree: true });
   const poses = loops.map(() => new Set<number>());
@@ -72,6 +71,32 @@ test('two minutes without input calm a focused window, and the first key wakes i
   expect(await calm()).toBe(true);
   await page.keyboard.press('Shift');
   expect(await calm()).toBe(false);
+});
+
+test('the in-app browser holding the focus is use of the window, not two idle minutes', async ({ page }) => {
+  await page.clock.install();
+  await open(page);
+  await setFocus(page, true);
+  await page.evaluate(() => { document.hasFocus = () => false; window.dispatchEvent(new Event('blur')); });
+  await page.clock.runFor(125_000);
+  expect(await page.evaluate(async () => (await import('/src/calm-window.ts' as string)).windowCalm())).toBe(false);
+});
+
+test('a result card opened in a calm window still rests before its trace folds', async ({ page }) => {
+  await open(page);
+  await setFocus(page, false);
+  const wait = await page.evaluate(async () => {
+    const { choreograph, foldWait } = await import('/src/trace-motion.ts' as string);
+    const activity = document.createElement('details');
+    activity.className = 'turn-activity';
+    activity.open = true;
+    activity.innerHTML = '<summary>Turn</summary><div class="turn-activity-body"><details class="tool-trace" data-tool-key="a" data-tool-status="done"><summary>Step</summary><div class="tool-activity-body"><p>Result</p></div></details></div>';
+    document.body.append(activity);
+    choreograph(activity, 'calm-rest', { answering: false, expandAll: false });
+    return { open: activity.querySelector<HTMLDetailsElement>('.tool-trace')!.open, wait: foldWait(activity) };
+  });
+  expect(wait.open).toBe(true);
+  expect(wait.wait).toBeGreaterThan(200);
 });
 
 test('a hidden window holds every loop still and shows them again when it comes back', async ({ page }) => {
