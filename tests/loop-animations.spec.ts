@@ -17,6 +17,7 @@ async function open(page: Page, extra = ''): Promise<void> {
     probe.id = 'loop-probe';
     probe.className = 'sidebar';
     probe.innerHTML = html;
+    probe.style.cssText = 'position:fixed;inset:0 auto auto 0;width:240px;height:200px;z-index:9999';
     document.body.append(probe);
   }, PROBE + extra);
   await expect.poll(() => page.evaluate(() => document.querySelector('#loop-probe')!.getAnimations({ subtree: true }).every(a => a.playState === 'paused'))).toBe(true);
@@ -60,6 +61,28 @@ test('without focus the loops slow to 2 fps, and quicken again when focus return
   expect(calm.changes).toBeLessThanOrEqual(6);
   await setFocus(page, true);
   expect((await watch(page, 2000)).changes).toBeGreaterThan(6);
+});
+
+test('a loop scrolled out of view holds still, and moves again once it is back', async ({ page }) => {
+  await open(page);
+  const move = (top: string) => page.evaluate(async top => {
+    document.querySelector<HTMLElement>('#loop-probe')!.style.top = top;
+    await new Promise(done => setTimeout(done, 300));
+  }, top);
+  await move('5000px');
+  expect((await watch(page, 1000)).changes).toBeLessThanOrEqual(1);
+  await move('0px');
+  expect(Math.min(...(await watch(page, 1000)).poses)).toBeGreaterThan(3);
+});
+
+test('a calm window keeps the dots beating and the lead lines still', async ({ page }) => {
+  await open(page);
+  await setFocus(page, false);
+  const [dot, ...lines] = (await watch(page, 2000)).poses;
+  expect(dot).toBeGreaterThan(1);
+  for (const line of lines) expect(line).toBe(1);
+  await setFocus(page, true);
+  expect(Math.min(...(await watch(page, 1000)).poses)).toBeGreaterThan(3);
 });
 
 test('two minutes without input calm a focused window, and the first key wakes it', async ({ page }) => {

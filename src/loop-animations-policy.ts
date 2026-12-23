@@ -11,6 +11,10 @@ export function loopKind(keyframes: readonly Record<string, unknown>[]): LoopKin
   return keyframes.every(frame => Object.keys(frame).every(key => META.has(key) || PULSE_PROPERTIES.has(key))) ? 'pulse' : 'motion';
 }
 
+export function loopFlows(keyframes: readonly Record<string, unknown>[]): boolean {
+  return keyframes.every(frame => Object.keys(frame).every(key => META.has(key) || key === 'strokeDashoffset'));
+}
+
 export function loopFrameMs(kind: LoopKind, calm: boolean): number {
   return FRAME_MS[kind][calm ? 'calm' : 'live'];
 }
