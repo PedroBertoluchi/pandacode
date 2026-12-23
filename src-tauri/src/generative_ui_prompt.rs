@@ -1,15 +1,15 @@
 //! Compact Generative UI schema guide sent in lead task instructions.
 //!
-//! Kept single-line (after the leading paragraph break), ASCII-only and free of double quotes so
-//! JSON request encoding adds no escape expansion while still naming every renderer view type,
+//! Kept single-line (after the leading paragraph break), ASCII-only and free of double quotes (bar the one
+//! JSON example) so JSON request encoding adds little escape expansion while still naming every renderer view type,
 //! field, non-obvious enum and declarative `custom` attribute from `src/generative-ui-components.ts`.
 
 #[cfg(test)]
-pub(crate) const MAX_BYTES: usize = 1312;
+pub(crate) const MAX_BYTES: usize = 1408;
 
 /// Replies may carry generative UI blocks that PandaCode draws in the thread.
 pub(crate) const GENERATIVE_UI: &str = concat!(
-    "\n\nGenerative UI: fences chart|svg|html(no JS)|ui {type};mermaid=labelled source;md text;clicks/forms->composer;no remote URLs;JS:pandacode_preview_file:",
+    "\n\nGenerative UI: fences chart|svg|html(no JS)|ui;the type goes in the ui JSON,not on the fence line:{\"type\":\"timeline\",\"items\":[{\"title\":\"Ship\"}]};mermaid=labelled source;md text;clicks/forms->composer;no remote URLs;JS:pandacode_preview_file:",
     "markdown(text)",
     "callout(tone info|success|warning|danger|note,title,body)",
     "card(title,body,footer,actions,children)",
@@ -112,6 +112,20 @@ mod tests {
         attrs
     }
 
+    /// The one ui spec the guide shows: agents once read `ui {type}` as "name the type on the fence line".
+    fn example() -> &'static str {
+        let start = GENERATIVE_UI.find("{\"type\"").expect("a ui example");
+        let end = GENERATIVE_UI[start..].find("};").expect("example end") + start + 1;
+        &GENERATIVE_UI[start..end]
+    }
+
+    #[test]
+    fn shows_one_valid_ui_spec_with_its_type_inside() {
+        let spec: serde_json::Value = serde_json::from_str(example()).unwrap();
+        assert!(extract_view_types(COMPONENTS_TS).contains(spec["type"].as_str().unwrap()));
+        assert!(!GENERATIVE_UI.contains("ui {type}"));
+    }
+
     #[test]
     fn stays_within_byte_budget_and_json_clean() {
         assert!(
@@ -121,7 +135,8 @@ mod tests {
         );
         assert!(GENERATIVE_UI.starts_with("\n\nGenerative UI: "));
         assert!(GENERATIVE_UI.is_ascii(), "avoid multi-byte UTF-8 in system prompt");
-        assert!(!GENERATIVE_UI.contains('"'), "avoid JSON quote-escaping inflation");
+        let example = example();
+        assert!(!GENERATIVE_UI.replacen(example, "", 1).contains('"'), "avoid JSON quote-escaping inflation");
         assert!(
             !GENERATIVE_UI[2..].contains('\n'),
             "avoid internal newlines that double to \\n in JSON requests"

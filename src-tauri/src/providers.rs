@@ -297,6 +297,14 @@ pub struct AgentEvent {
     pub tool: Option<ToolActivity>,
 }
 
+/// A tool lookup Claude Code reports for a running script (`searchTools`, `describeTool`): it streams the call and never
+/// a result, so waiting for one would show it as interrupted once the turn ends.
+fn claude_lookup(message: &Value, block: &Value) -> bool {
+    message["model"] == "<synthetic>"
+        && field(block, "id").starts_with("repl_")
+        && matches!(field(block, "name"), "searchTools" | "describeTool")
+}
+
 fn explicit_write_paths(name: &str, input: &Value) -> Option<Vec<String>> {
     match name {
         "Write" | "Edit" | "MultiEdit" => Some(input["file_path"].as_str().filter(|p| p.len() <= 4096).map(str::to_owned).into_iter().collect()),
@@ -4438,7 +4446,7 @@ impl Protocol {
                             self.tool_update(
                                 field(block, "id"),
                                 block["name"].as_str(),
-                                Some("running"),
+                                Some(if claude_lookup(&value["message"], block) { "completed" } else { "running" }),
                                 block
                                     .get("input")
                                     .map(|input| preview_json(input, TOOL_INPUT_LIMIT)),
@@ -9359,6 +9367,21 @@ echo --include-hook-events
             .as_str()
             .unwrap()
             .contains("DO_NOT_EXPORT_BASE64"));
+    }
+
+    #[test]
+    fn claude_script_lookups_settle_on_arrival() {
+        let mut p = Protocol::new(config("claude"));
+        let frame = |model: &str, id: &str, name: &str| json!({"type":"assistant","message":{"id":"m","model":model,"content":[{"type":"tool_use","id":id,"name":name,"input":{"query":"slow","max":2}}]},"parent_tool_use_id":null});
+        for (model, id, name, status) in [
+            ("<synthetic>", "repl_ca4d3401", "searchTools", "completed"),
+            ("<synthetic>", "repl_ea7a5fe6", "describeTool", "completed"),
+            ("<synthetic>", "toolu_cc_1", "Bash", "running"),
+            ("claude-opus-5-6", "toolu_2", "searchTools", "running"),
+        ] {
+            let step = p.receive(frame(model, id, name)).unwrap();
+            assert_eq!(activity(&step)["status"], status, "{name} {id}");
+        }
     }
 
     #[test]

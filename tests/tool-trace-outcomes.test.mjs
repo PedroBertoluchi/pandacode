@@ -524,6 +524,18 @@ test('an interrupted call is quiet, not failed: `Interrupted: [npm] test`, talli
   assert.match(renderToolGroup([{ key: 'a', content: { id: 'a', ...ls } }, { key: 'b', content: { id: 'b', ...npm } }]), /tool-group-status is-blocked"> · 1 interrupted/);
 });
 
+test('a script\'s tool lookup saved without a result counts as done; any other call without one stays interrupted', () => {
+  const ended = '\n\n[The turn ended before this tool reported a result.]';
+  const lookups = ['searchTools', 'describeTool'].map(name => tool(name, { query: 'x' }, { status: 'failed', output: ended }));
+  for (const lookup of lookups) {
+    assert.equal(describeTool(lookup).interrupted, undefined);
+    assert.doesNotMatch(toolPreview(lookup), /Interrupted|turn ended/);
+  }
+  assert.doesNotMatch(summarizeTools(lookups), /interrupted|failed|stopped/);
+  assert.match(summarizeTools([...lookups, tool('Bash', { command: 'npm test' }, { status: 'failed', output: ended })]), /1 interrupted/);
+  assert.match(summarizeTools([tool('Bash', { command: 'ls' }), tool('searchTools', {}, { status: 'failed', output: `half${ended}` })]), /1 interrupted/);
+});
+
 test('interrupted non-shell calls read `Interrupted: write a.ts`, and the card says it never reported', () => {
   const write = tool('Write', { file_path: '/r/a.ts', content: 'x' }, { status: 'failed', output: TURN_ENDED });
   assert.equal(row(describeTool(write)), 'Interrupted: write a.ts · 1 line');

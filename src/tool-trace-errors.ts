@@ -11,8 +11,11 @@ const TOOL_ERROR = /<\/?tool_use_error>/g;
 const BLOCKED = /^\s*<tool_use_error>\s*Blocked:/;
 /** A Claude Code PreToolUse hook said no (`PreToolUse:Bash hook error: [guard.sh]: …`): blocked before it ran, like a rule. */
 const HOOK = /^\s*(?:<tool_use_error>\s*)?(?:Hook\s+)?PreToolUse:[^\s:]+[\s:]/;
+/** The same refusal of a call a Claude Code script made (`Permission denied for Bash: PreToolUse:Bash hook error: …`, or
+ *  the reason alone). A shell's own `Permission denied` never names a tool this way. */
+const SCRIPT_DENIAL = /^\s*(?:<tool_use_error>\s*)?Permission denied for [A-Z]\w{0,79}: /;
 /** The hook's own lead (`PreToolUse:Bash hook error: [guard.sh]: `), so the reason starts at the hook's words. */
-const HOOK_LEAD = /^(?:Hook\s+)?PreToolUse:[^\s:]+(?: hook(?: error)?)?:?\s*(?:\[[^\]\n]{0,400}\]:?\s*)?/;
+const HOOK_LEAD = /^(?:Permission denied for [A-Z]\w{0,79}: )?(?:(?:Hook\s+)?PreToolUse:[^\s:]+(?: hook(?: error)?)?:?\s*(?:\[[^\]\n]{0,400}\]:?\s*)?)?/;
 /** PandaCode computer use leads every result that is not a real failure with a stable prefix (docs/computer-use.md):
  *  `Denied: ` (the user said no or let the prompt time out) reads as denied; `Not done: ` (stopped, turned off, handoff
  *  unfinished) is its own outcome, never a denial; `Refused: ` (a safety or policy refusal) reads as blocked. Only for any
@@ -57,7 +60,7 @@ export function isDeniedOutput(status: string, output: string, name?: string): b
 
 /** A call refused before it ran: by a harness rule (`Blocked: …`) or by the user (a denied permission). */
 export function isBlockedOutput(status: string, output: string, name?: string): boolean {
-  return status === 'failed' && (BLOCKED.test(output) || HOOK.test(output) || isDeniedOutput(status, output) || !!computerOutcome(status, output, name));
+  return status === 'failed' && (BLOCKED.test(output) || HOOK.test(output) || SCRIPT_DENIAL.test(output) || isDeniedOutput(status, output) || !!computerOutcome(status, output, name));
 }
 
 /** `Couldn't read` → `Blocked: read` (or `Denied: read`); a verb with no `Couldn't` lead (already an outcome) reads `Blocked: <verb>`. */
@@ -113,6 +116,15 @@ function interruptTail(output: string): string | undefined {
 /** A call that never reported a result because the turn stopped: neither a success nor a failure. */
 export function isInterruptedOutput(status: string, output: string): boolean {
   return status !== 'running' && (interruptTail(output) !== undefined || USER_INTERRUPT.test(output.slice(0, 200)));
+}
+
+/** Claude Code reports a script's tool lookup (`searchTools`, `describeTool`) when it starts and never when it ends, so
+ *  tasks saved before providers.rs settled them read as cut short. The lookup had answered: a completed call. */
+const LOOKUPS = new Set(['searchTools', 'describeTool']);
+export function settledLookup<T extends { name: string; status: string; output: string }>(tool: T): T {
+  if (!LOOKUPS.has(tool.name) || tool.status === 'running') return tool;
+  const tail = interruptTail(tool.output);
+  return tail && tool.output.trim() === tail ? { ...tool, status: 'completed', output: '' } : tool;
 }
 
 /** What the call printed before it was interrupted, without the marker. */

@@ -391,6 +391,21 @@ test('a Claude Code PreToolUse hook refusal reads Blocked, names the refused com
   assert.equal(summarizeTools([blockedEdit]), 'Blocked 1 call');
 });
 
+test('a hook refusal of a call made from a script reads Blocked, and a shell\'s own Permission denied stays a failure', () => {
+  for (const [output, reason] of [
+    ['Permission denied for Bash: PreToolUse:Bash hook error: Fila de build: 300 s sem vaga', /Fila de build/],
+    ['Permission denied for Bash: PreToolUse:Bash hook error: [node C:/hooks/guard.mjs]: repeated read', /repeated read/i],
+    ['Permission denied for Read: Leitura repetida da saida', /Leitura repetida/],
+  ]) {
+    const call = tool(output.includes('Read:') ? 'Read' : 'Bash', output.includes('Read:') ? { file_path: '/a.txt' } : { command: 'npm run build' }, { status: 'failed', output });
+    assert.equal(describeTool(call).blocked, true, output);
+    assert.equal(summarizeTools([call]), 'Blocked 1 call');
+    assert.match(toolPreview(call), reason);
+    assert.doesNotMatch(toolPreview(call), /Permission denied for|PreToolUse|guard\.mjs/);
+  }
+  for (const output of ['Permission denied for user root', 'Permission denied (publickey).', 'bash: ./x: Permission denied', 'ok\nPermission denied for Bash: x']) assert.equal(describeTool(failedBash('./x', output)).blocked, undefined, output);
+});
+
 test('diff and code gutters size to their widest line number', () => {
   const diff = 'diff --git a/src/main.ts b/src/main.ts\n--- a/src/main.ts\n+++ b/src/main.ts\n@@ -3413,3 +3413,4 @@\n a\n-b\n+c\n+d\n e';
   const card = toolPreview(tool('Bash', { command: 'git diff src/main.ts' }, { output: diff }));

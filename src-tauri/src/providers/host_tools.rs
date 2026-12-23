@@ -6,6 +6,9 @@ use tokio::time::Instant;
 
 use crate::cloud::colab_tools::{host_timeout as colab_host_timeout, CALL_DEADLINE, DEADLINE_ERROR};
 
+/// What the agent reads when nobody approved a call in time.
+pub(super) const APPROVAL_UNANSWERED: &str = "The user has not answered this approval, so nothing was done. Tell them what is waiting for their approval instead of retrying right away.";
+
 pub type ToolFuture = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
 pub type ToolHandler = Arc<dyn Fn(String, Value) -> ToolFuture + Send + Sync>;
 #[derive(Clone)]
@@ -584,7 +587,7 @@ impl Protocol {
                     let error = if colab_expired {
                         DEADLINE_ERROR
                     } else {
-                        "App approval expired or was cancelled"
+                        APPROVAL_UNANSWERED
                     };
                     step.write.push(reply(rpc_id.clone(), Err(error.into())));
                 }
