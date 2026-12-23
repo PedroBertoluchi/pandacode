@@ -11,6 +11,7 @@ import { MEMORY_SHED } from './streaming-markdown.ts';
 import { onTypingStart, typingRecently } from './stream-priority.ts';
 import { isOpeningTranscript } from './transcript-window.ts';
 import { animateMotion, prefersReducedMotion } from './reduced-motion';
+import { windowCalm } from './calm-window.ts';
 import './turn-card.css';
 
 export const REPLY_LINES = 6;
@@ -26,7 +27,7 @@ const BRIDGE_MAX_MS = 480;
 /** The footer's arrival fades in while its row grows into place. */
 const FOOT_MS = 160;
 
-const still = (): boolean => document.hidden || !document.documentElement.hasAttribute('data-ready') || prefersReducedMotion();
+const still = (): boolean => document.hidden || windowCalm() || !document.documentElement.hasAttribute('data-ready') || prefersReducedMotion();
 
 /** Replies the reader opened (or watched stream in), by turn key (stable when saved ids replace live ones); they stay open across redraws. */
 const openReplies = new Set<string>();

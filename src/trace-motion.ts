@@ -4,6 +4,7 @@
  * the end. Everything uses the Web Animations API and is instant under reduced motion. */
 import { releaseOnEnd } from './motion';
 import { animateMotion, prefersReducedMotion } from './reduced-motion';
+import { windowCalm } from './calm-window';
 import { typingRecently } from './stream-priority';
 import { MEMORY_SHED } from './streaming-markdown';
 
@@ -25,7 +26,7 @@ const EASE_OUT = 'cubic-bezier(.22,1,.36,1)';
 const EASE_IN_OUT = 'cubic-bezier(.4,0,.2,1)';
 const FADE_IN: Keyframe[] = [{ opacity: 0 }, { opacity: 1 }];
 
-const still = (): boolean => document.hidden || typingRecently() || prefersReducedMotion();
+const still = (): boolean => document.hidden || windowCalm() || typingRecently() || prefersReducedMotion();
 const seen = new Map<string, Set<string>>();
 // Tools the reader opened or closed by hand keep that state for the rest of the turn.
 const pinned = new Map<string, Set<string>>();

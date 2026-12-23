@@ -64,7 +64,7 @@ export function syncPulses(): void {
   document.addEventListener('animationstart', event => {
     if (event.animationName !== 'state-pulse' || reducedMotion() || !(event.target instanceof Element)) return;
     for (const animation of event.target.getAnimations({ subtree: true })) {
-      if ((animation as CSSAnimation).animationName !== 'state-pulse' || animation.startTime === 0) continue;
+      if ((animation as CSSAnimation).animationName !== 'state-pulse' || animation.startTime === 0 || animation.playState === 'paused') continue;
       const effect = animation.effect as KeyframeEffect | null;
       if (effect?.target === event.target && (effect.pseudoElement ?? '') === event.pseudoElement) animation.startTime = 0;
     }

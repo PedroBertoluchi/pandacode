@@ -1,30 +1,94 @@
 import { expect, test, type Page } from '@playwright/test';
 
-const loops = (page: Page) => page.evaluate(() =>
-  (document.querySelector('#loop-probe')?.getAnimations({ subtree: true }) ?? [])
-    .filter(a => a.effect?.getTiming().iterations === Infinity)
-    .map(a => ({ pseudo: (a.effect as KeyframeEffect).pseudoElement, easing: a.effect!.getTiming().easing, state: a.playState }))
-    .sort((a, b) => String(a.pseudo).localeCompare(String(b.pseudo))));
 const setHidden = (page: Page, hidden: boolean) => page.evaluate(value => {
   Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
   document.dispatchEvent(new Event('visibilitychange'));
 }, hidden);
+const setFocus = (page: Page, focused: boolean) => page.evaluate(value => (window as unknown as { __windowFocus: { set(focused: boolean): void } }).__windowFocus.set(value), focused);
+const PROBE = `<div class="task-item"><div class="task-line"><span class="task-indicator running"></span></div></div>
+  <button class="lead-child" data-state="running"><svg class="lead-line" viewBox="0 0 14 100"><path class="lead-line-in" d="M3 0V50H14"/></svg></button>
+  <button class="lead-child" data-state="running"><svg class="lead-line" viewBox="0 0 14 100"><path class="lead-line-in" d="M3 0V50H14"/></svg></button>`;
 
-test('looping pulses step at 8 fps and spinners at 24, pseudo-elements included, and pause while the window is hidden', async ({ page }) => {
+async function open(page: Page, extra = ''): Promise<void> {
   await page.goto('/');
-  await page.evaluate(() => {
+  await page.waitForFunction(() => document.documentElement.hasAttribute('data-ready'));
+  await page.evaluate(html => {
     const probe = document.createElement('div');
     probe.id = 'loop-probe';
     probe.className = 'sidebar';
-    probe.innerHTML = '<div class="task-item"><div class="task-line"><span class="task-indicator running"></span></div></div><style>@keyframes probe-spin{to{transform:rotate(360deg)}}#loop-probe .spin{animation:probe-spin .9s linear infinite}</style><i class="spin"></i>';
+    probe.innerHTML = html;
     document.body.append(probe);
-  });
-  await expect.poll(() => loops(page)).toEqual([
-    { pseudo: '::before', easing: 'steps(13)', state: 'running' },
-    { pseudo: null, easing: 'steps(22)', state: 'running' },
-  ]);
+  }, PROBE + extra);
+  await expect.poll(() => page.evaluate(() => document.querySelector('#loop-probe')!.getAnimations({ subtree: true }).every(a => a.playState === 'paused'))).toBe(true);
+}
+
+/** Distinct poses each loop took, and the frames in which any loop changed pose. */
+const watch = (page: Page, ms: number) => page.evaluate(async ms => {
+  const loops = document.querySelector('#loop-probe')!.getAnimations({ subtree: true });
+  const poses = loops.map(() => new Set<number>());
+  let last = '', changes = 0;
+  const end = performance.now() + ms;
+  while (performance.now() < end) {
+    await new Promise(requestAnimationFrame);
+    const now = loops.map(loop => Number(loop.currentTime));
+    now.forEach((time, i) => poses[i].add(time));
+    if (now.join() !== last) { last = now.join(); changes++; }
+  }
+  return { loops: loops.length, changes, poses: poses.map(set => set.size) };
+}, ms);
+
+test('running dots and lead lines share one 8 fps beat, pseudo-elements included, so together they ask for no more frames than one', async ({ page }) => {
+  await open(page);
+  const seen = await watch(page, 2000);
+  expect(seen.loops).toBe(3);
+  expect(seen.changes).toBeGreaterThan(6);
+  expect(seen.changes).toBeLessThanOrEqual(18);
+  for (const poses of seen.poses) expect(poses).toBe(seen.changes);
+});
+
+test('a spinner still turns at 24 fps', async ({ page }) => {
+  await open(page, '<style>@keyframes probe-spin{to{transform:rotate(360deg)}}#loop-probe .spin{animation:probe-spin .9s linear infinite}</style><i class="spin"></i>');
+  const seen = await watch(page, 2000);
+  expect(Math.max(...seen.poses)).toBeGreaterThan(24);
+  expect(Math.max(...seen.poses)).toBeLessThanOrEqual(50);
+});
+
+test('without focus the loops slow to 2 fps, and quicken again when focus returns', async ({ page }) => {
+  await open(page);
+  await setFocus(page, false);
+  const calm = await watch(page, 2000);
+  expect(calm.changes).toBeGreaterThan(1);
+  expect(calm.changes).toBeLessThanOrEqual(6);
+  await setFocus(page, true);
+  expect((await watch(page, 2000)).changes).toBeGreaterThan(6);
+});
+
+test('two minutes without input calm a focused window, and the first key wakes it', async ({ page }) => {
+  await page.clock.install();
+  await open(page);
+  const calm = () => page.evaluate(async () => (await import('/src/calm-window.ts' as string)).windowCalm());
+  expect(await calm()).toBe(false);
+  await page.clock.runFor(121_000);
+  expect(await calm()).toBe(true);
+  await page.keyboard.press('Shift');
+  expect(await calm()).toBe(false);
+});
+
+test('a hidden window holds every loop still and shows them again when it comes back', async ({ page }) => {
+  await open(page);
   await setHidden(page, true);
-  await expect.poll(() => loops(page)).toEqual([expect.objectContaining({ state: 'paused' }), expect.objectContaining({ state: 'paused' })]);
+  expect((await watch(page, 1000)).changes).toBeLessThanOrEqual(1);
   await setHidden(page, false);
-  await expect.poll(() => loops(page)).toEqual([expect.objectContaining({ state: 'running' }), expect.objectContaining({ state: 'running' })]);
+  expect((await watch(page, 1000)).changes).toBeGreaterThan(3);
+});
+
+test('a loop whose element leaves the page is let go', async ({ page }) => {
+  await open(page);
+  const state = await page.evaluate(async () => {
+    const [loop] = document.querySelector('#loop-probe')!.getAnimations({ subtree: true });
+    document.querySelector('#loop-probe')!.remove();
+    await new Promise(done => setTimeout(done, 400));
+    return loop.playState;
+  });
+  expect(state).toBe('idle');
 });

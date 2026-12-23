@@ -5,7 +5,11 @@ import { existsSync, readFileSync } from 'node:fs';
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
 const FORK_MARKERS = {
-  'src/main.ts': ['data-action="central"', 'else if (ending && !retrying) setQueueHold(sessionId, ending);', 'data-action="schedules-panel"', 'renderCentral();\n  if (state.sessions.length) void loadLeadChildren();', "if (event.kind === 'text' || event.kind === 'usage' || event.kind === 'tool' || (event.kind as string) === 'thinking') contextControl.activity(event.sessionId);", 'startIpcHeartbeat();', 'startLoopAnimations();'],
+  'src/main.ts': ['data-action="central"', 'else if (ending && !retrying) setQueueHold(sessionId, ending);', 'data-action="schedules-panel"', 'renderCentral();\n  if (state.sessions.length) void loadLeadChildren();', "if (event.kind === 'text' || event.kind === 'usage' || event.kind === 'tool' || (event.kind as string) === 'thinking') contextControl.activity(event.sessionId);", 'startIpcHeartbeat();', 'startLoopAnimations();', 'windowCalm() ? CALM_NAVIGATION_MS : STREAM_NAVIGATION_MS'],
+  'src/stream-priority.ts': ['windowCalm() ? calmStreamWait(now) : 0'],
+  'src/turn-card.ts': ['document.hidden || windowCalm()'],
+  'src/trace-motion.ts': ['document.hidden || windowCalm()'],
+  'src/motion.ts': ["animation.playState === 'paused') continue;"],
   'src/startup-coordination.ts': ['projects.length !== state.projects.length'],
   'src/context-status.ts': ['CACHE_TTL_MS = 60 * 60_000', 'COLD_HANDOFF_TOKENS = 100_000'],
   'src/context-control.ts': ['data-alert="${expired ? \'expired\' : \'none\'}"'],
