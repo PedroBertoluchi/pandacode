@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { isLoop, loopBeat, loopFrameMs, loopKind, nextBeatIn } = await import('../src/loop-animations-policy.ts');
+const { isLoop, loopBeat, loopFlows, loopFrameMs, loopKind, nextBeatIn } = await import('../src/loop-animations-policy.ts');
 
 test('opacity pulses and the lead line flow beat at 8 fps, spinners at 24, and a calm window slows them to 2 and 8', () => {
   assert.equal(loopFrameMs('pulse', false), 125);
@@ -29,6 +29,11 @@ test('only keyframes that touch nothing but opacity or a line dash count as a pu
   assert.equal(loopKind([{ offset: 1, strokeDashoffset: '-14px' }]), 'pulse');
   assert.equal(loopKind([{ offset: 1, transform: 'rotate(360deg)' }]), 'motion');
   assert.equal(loopKind([{ offset: 1, backgroundPosition: '200% 0' }]), 'motion');
+});
+
+test('only a line dash flow counts as a flow, not an opacity pulse', () => {
+  assert.equal(loopFlows([{ offset: 0, strokeDashoffset: '0px', easing: 'linear' }, { offset: 1, strokeDashoffset: '-14px' }]), true);
+  assert.equal(loopFlows([{ offset: 0.5, opacity: '0.45' }]), false);
 });
 
 test('only infinite animations count as loops', () => {

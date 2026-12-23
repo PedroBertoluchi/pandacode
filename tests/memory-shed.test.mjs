@@ -39,6 +39,7 @@ const { BtwPanel } = await import('../src/btw-panel.ts');
 const { createDraftRestoreLedger, createResponseHandoff } = await import('../src/response-handoff.ts');
 const { teamActive } = await import('../src/architect-types.ts');
 const { CROWD_STREAMS } = await import('../src/sky-still.ts');
+const { setText } = await import('../src/set-text.ts');
 const gl = await import('../src/scenes/gl.ts');
 const { mountStill } = await import('../src/sky-capture.ts');
 const observedReplies = new Set();
@@ -959,7 +960,7 @@ test('idle shed parks #navigation, parks background work timers, and sets data-i
     'configuringSessions', 'finishingStreams', 'state', 'modelCatalogs', 'composerDevice',
     'clearRemoteCatalog', 'remoteCatalogs', 'remoteModelCatalogs', 'isRunning', 'runHides',
     'openLiveErrors', 'mirrorPrompts', 'wakeHolds', 'stepImageForced', 'lastErrorToasts',
-    'transcriptVisible', 'afterTypingQuiet', 'typingRecently', 'typingQuietWait', 'formatDuration', 'workStart',
+    'transcriptVisible', 'afterTypingQuiet', 'typingRecently', 'typingQuietWait', 'formatDuration', 'workStart', 'setText',
     'requestAnimationFrame', 'cancelAnimationFrame', 'setTimeout', 'clearTimeout', 'Date',
     `let reusableMarkdown, navParked = false, workTimerParked = false, cancelWorkTimer, idleShed = false, cancelIdleWake;
      ${functionSource('main.ts', 'shedThreadCaches')}
@@ -979,7 +980,7 @@ test('idle shed parks #navigation, parks background work timers, and sets data-i
     new Set(), new Map(), state, new Map(), () => false,
     () => {}, new Map(), new Map(), id => state.streams.has(id), new Map(),
     new Map(), new Map(), new Map(), new Map(), new Map(),
-    () => true, afterTypingQuiet, () => typing, () => 0, formatDuration, s => s.startedAt,
+    () => true, afterTypingQuiet, () => typing, () => 0, formatDuration, s => s.startedAt, setText,
     schedule(frames), id => frames.delete(id), schedule(timers), id => timers.delete(id), { now: () => now },
   );
 

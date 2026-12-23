@@ -187,6 +187,7 @@ import { autoSettleEnabled, autoSettleRemoveEnabled, mergedTransition, shouldAut
 import { startIpcHeartbeat } from './ipc-heartbeat';
 import { startLoopAnimations } from './loop-animations';
 import { onWindowCalm, windowCalm } from './calm-window';
+import { setText } from './set-text';
 import { addToastClose, labelToastShortcut, wireToastKeys } from './toast-keys';
 import { keepToastClear, onTranscriptClearanceChange, setTranscriptRoom, transcriptRoom, transcriptTailSpacer } from './toast-clearance';
 import { createTailEase } from './tail-room';
@@ -5336,13 +5337,13 @@ function refreshWorkTimers(): void {
   const time = document.querySelector<HTMLElement>('#stream-region .turn-card-time[data-live]');
   if (current && time) {
     const elapsed = formatDuration(now - workStart(current));
-    if (time.textContent !== elapsed) time.textContent = elapsed;
+    if (time.textContent !== elapsed) setText(time, elapsed);
   }
   for (const timer of document.querySelectorAll<HTMLElement>('.task-runtime')) {
     const elapsed = formatDuration(now - Number(timer.dataset.startedAt));
     const previous = timer.textContent;
     if (previous === elapsed) continue;
-    timer.textContent = elapsed;
+    setText(timer, elapsed);
     timer.title = `Working for ${elapsed}`;
     const row = timer.closest<HTMLElement>('.task-item');
     // Only the elapsed suffix changes. Preserve the shared tip's compact project and agent line.
