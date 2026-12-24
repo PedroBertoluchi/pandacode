@@ -15345,6 +15345,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(|invoke: tauri::ipc::Invoke<tauri::Wry>| {
+            let Some(invoke) = once_started(invoke) else { return true };
             if invoke.message.webview_ref().label() == "browser-guest"
                 && invoke.message.command() == "browser_dispatch_exchange"
             {
