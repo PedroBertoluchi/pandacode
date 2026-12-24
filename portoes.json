@@ -1,0 +1,55 @@
+{
+  "versao": 1,
+  "superficie": "desktop",
+  "tamanhos": [
+    "1280x800",
+    "1440x900",
+    "1920x1080"
+  ],
+  "controles": {
+    "autenticacao": {
+      "teste": "tests/web-bridge.test.mjs::extractTokenFromHash takes a lone token"
+    },
+    "autorizacao-por-dono": {
+      "naoSeAplica": "App local de um usuario so, sem contas nem registros de outras pessoas neste codigo."
+    },
+    "regra-no-servidor": {
+      "teste": "tests/web-attended.test.mjs::the scan catches a missing flag, an unlisted wrapper"
+    },
+    "limite": {
+      "teste": "tests/zip-limit.test.mjs::an archive claiming more than 512 MB once unpacked is refused"
+    },
+    "entrada": {
+      "teste": "tests/web-server-settings.test.mjs::accepts every port from 0"
+    },
+    "segredos": {
+      "naoSeAplica": "Segredos ficam no secret_store.rs do lado Rust e nunca chegam ao JavaScript conferido aqui."
+    },
+    "exposicao": {
+      "teste": "tests/csp-inline-style.test.mjs::style-src keeps 'unsafe-inline' working"
+    },
+    "backup": {
+      "naoSeAplica": "Aplicativo de desktop: esta mudanca nao altera esquema nem dado guardado em servidor."
+    }
+  },
+  "telas": [
+    {
+      "nome": "sidebar",
+      "arquivos": [
+        "src/redesign/sidebar.css"
+      ],
+      "estados": {
+        "sucesso": true,
+        "carregando": {
+          "naoSeAplica": "A mudanca so desliga a animacao de um pseudo-elemento ja oculto; nao toca o carregamento."
+        },
+        "vazio": {
+          "naoSeAplica": "A regra so existe em linha de tarefa rodando; lista vazia nao tem o elemento."
+        },
+        "erro": {
+          "naoSeAplica": "A regra so vale para o indicador de tarefa rodando durante a resposta; nao ha estado de erro."
+        }
+      }
+    }
+  ]
+}
