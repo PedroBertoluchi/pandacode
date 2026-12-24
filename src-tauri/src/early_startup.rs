@@ -115,6 +115,17 @@ pub(crate) fn defer_startup(app: &tauri::AppHandle, name: &'static str, work: im
     });
 }
 
+/// The invoke back once setup has managed the app state; before that it is rejected. A setup that
+/// fails shows a native dialog, whose message loop serves the window already built: a command
+/// reaching for the state there panicked and took the process down.
+pub(crate) fn once_started<R: tauri::Runtime>(invoke: tauri::ipc::Invoke<R>) -> Option<tauri::ipc::Invoke<R>> {
+    if invoke.message.webview_ref().try_state::<AppState>().is_some() {
+        return Some(invoke);
+    }
+    invoke.resolver.reject("PandaCode is still starting.");
+    None
+}
+
 /// Startup housekeeping that must not hold the window back.
 pub(crate) fn background_startup(name: &str, work: impl FnOnce() + Send + 'static) {
     if let Err(error) = std::thread::Builder::new().name(name.into()).spawn(work) {
@@ -262,4 +273,44 @@ pub(crate) fn boot_painted(app: tauri::AppHandle, marks: Vec<(String, f64)>) {
     #[cfg(target_os = "macos")]
     app_menu::install(&app);
     start_tray(&app);
+}
+
+#[cfg(test)]
+mod once_started_tests {
+    use super::*;
+    use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY};
+
+    #[test]
+    fn a_command_that_arrives_before_setup_managed_the_state_is_rejected_not_fatal() {
+        let app = mock_builder()
+            .invoke_handler(|invoke| {
+                let Some(invoke) = once_started(invoke) else { return true };
+                let _ = invoke.message.webview_ref().state::<AppState>();
+                invoke.resolver.resolve(());
+                true
+            })
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let ask = || {
+            get_ipc_response(&window, tauri::webview::InvokeRequest {
+                cmd: "bootstrap_state".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: if cfg!(any(windows, target_os = "android")) { "http://tauri.localhost" } else { "tauri://localhost" }.parse().unwrap(),
+                body: Default::default(),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_string(),
+            })
+            .map(drop)
+        };
+        assert_eq!(ask(), Err(serde_json::json!("PandaCode is still starting.")));
+        app.manage(AppState {
+            store: Arc::new(Mutex::new(Store::open(std::path::Path::new(":memory:")).unwrap())),
+            agents: Arc::new(Mutex::new(HashMap::new())),
+            terminals: Arc::new(Mutex::new(HashMap::new())),
+            shutdown: AtomicU8::new(0),
+        });
+        assert_eq!(ask(), Ok(()));
+    }
 }

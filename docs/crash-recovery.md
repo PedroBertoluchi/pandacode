@@ -1,5 +1,7 @@
 # Crash recovery
 
+A crash on Windows can leave the dead process's snapshot holding the database's `-shm` mapped, so every later open said "disk I/O error". `Store::open` now renames that file aside and opens again (`storage/stuck_shm.rs`). Commands that reach the app before setup managed its state are rejected (`once_started`), so the "could not start" dialog can no longer take the process down.
+
 ## What you'll see
 
 If PandaCode crashes, it opens again by itself after about a second and a half and shows one notice in the conversation pane. The notice stays until you close it. It starts with one of these:

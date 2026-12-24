@@ -262,6 +262,8 @@ mod queued_unattended;
 mod schema_v38;
 mod sessions;
 mod sql;
+#[cfg(windows)]
+mod stuck_shm;
 // Opt-in sidecar API. v37 continues to own all historical payloads.
 pub(crate) mod strata_guardian;
 mod subagents;
@@ -556,7 +558,12 @@ impl Store {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        Self::open_with_before_recovery(path, || {})
+        let opened = Self::open_with_before_recovery(path, || {});
+        #[cfg(windows)]
+        if opened.is_err() && stuck_shm::set_aside(path) {
+            return Self::open_with_before_recovery(path, || {});
+        }
+        opened
     }
 
     fn open_with_before_recovery(path: &Path, before_recovery: impl FnOnce()) -> Result<Self> {
