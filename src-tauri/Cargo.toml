@@ -121,6 +121,9 @@ tauri = { version = "2", features = ["test"] }
 rusqlite = { version = "0.38", features = ["functions"] }
 
 # Full optimization for release builds; thin LTO across one codegen unit keeps build times tractable.
+[profile.dev.package.pandacode]
+debug = "line-tables-only"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
