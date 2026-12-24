@@ -316,7 +316,7 @@ async fn deliver_inner(app: &tauri::AppHandle, schedule: &TaskSchedule, manual: 
         },
     )
     .await?;
-    if completed && run.as_ref().is_some_and(|run| run.outcome != "queued") {
+    if completed && run.as_ref().is_none_or(|run| run.outcome != "queued") {
         let _ = app.emit("sessions-changed", ());
     }
     // A usage limit held the queue for the agent that hit it; the thread now runs on another one.
@@ -618,6 +618,10 @@ async fn start_new_task(app: &tauri::AppHandle, schedule: &TaskSchedule, manual:
             drop(store);
             changed(app, Some(&schedule.session_id));
             return Ok(Some(run));
+        }
+        // Before the task exists: a deferred run must not leave an empty task behind.
+        if !manual && crate::agent_updates::ensure_not_installing().is_err() {
+            return Ok(None);
         }
         let task_id = create_run_task(&store, schedule, now)?;
         let task = store.session(&task_id)?;
@@ -1575,6 +1579,14 @@ mod tests {
         }, || {}).await.unwrap();
 
         assert!(run.is_none(), "deferred, so the clock restores the claim");
+    }
+
+    #[test]
+    fn a_new_task_run_waits_for_the_agent_update_before_making_its_task() {
+        let source = include_str!("firing.rs");
+        let run = &source[source.find("async fn start_new_task(").unwrap()..];
+        let wait = run.find("ensure_not_installing().is_err()").expect("waits for the install");
+        assert!(wait < run.find("create_run_task(&store").unwrap());
     }
 
     /// The other computer may have taken the message before the link dropped: sending it again on

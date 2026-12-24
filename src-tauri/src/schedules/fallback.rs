@@ -265,6 +265,11 @@ fn queued_text(store: &Store, session_id: &str, retry: &FallbackRetry, failed: &
 
 /// Leaves the run in the thread's queue when the thread is not free for the next agent (another
 /// turn or a harness console has it, or PandaCode is closing): that is no failure of an agent.
+/// A refusal that ends by itself: the retry waits for it rather than spend the next agent.
+fn passes_on_its_own(error: &str) -> bool {
+    matches!(error, crate::ALREADY_RUNNING_ERROR | crate::CONSOLE_RUNNING_ERROR | crate::SHUTDOWN_ERROR | crate::agent_updates::INSTALLING_ERROR)
+}
+
 fn queue_retry(app: &tauri::AppHandle, store: &Mutex<Store>, session_id: &str, retry: &FallbackRetry, failed: &AgentTarget, reason: &str) {
     if let Ok(store) = store.lock() {
         let text = queued_text(&store, session_id, retry, failed, reason);
@@ -373,7 +378,7 @@ pub(crate) fn launch(
                 super::changed(&app, Some(&retry.schedule.session_id));
                 return;
             }
-            Err(error) if matches!(error.as_str(), crate::ALREADY_RUNNING_ERROR | crate::CONSOLE_RUNNING_ERROR | crate::SHUTDOWN_ERROR) => {
+            Err(error) if passes_on_its_own(&error) => {
                 clear_pending(&session_id);
                 return queue_retry(&app, &state.store, &session_id, &retry, &failed_target, &last_error);
             }
@@ -411,6 +416,12 @@ pub(crate) fn launch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fallback_retry_waits_out_an_agent_update() {
+        assert!(passes_on_its_own(crate::agent_updates::INSTALLING_ERROR));
+        assert!(!passes_on_its_own("API Error: 429 Too Many Requests"));
+    }
 
     fn target(provider: &str) -> AgentTarget {
         AgentTarget::new(provider, "default", None)
