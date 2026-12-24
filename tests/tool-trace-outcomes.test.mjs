@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 // dom.ts's fileIcon reads the theme once its lazy icon chunk has loaded.
 globalThis.document ??= { documentElement: { dataset: {} } };
-import { describeTool, summarizeTools, toolFailed, toolPreview, traceRowHtml } from '../src/tool-trace.ts';
+import { describeTool, summarizeTools, toolBlocked, toolFailed, toolInterrupted, toolPreview, traceRowHtml } from '../src/tool-trace.ts';
 import { renderToolActivity, renderToolGroup } from '../src/tool-activity.ts';
 import { describeShell } from '../src/shell-intent.ts';
 
@@ -724,4 +724,19 @@ test('a capture whose output says it failed reads `Couldn\'t capture screenshot`
   assert.equal(toolFailed(shot), true);
   assert.match(renderToolActivity({ id: 'sc', ...shot }, 'k'), /data-tool-failed/);
   assert.doesNotMatch(traceRowHtml(trace), /tool-trace-produced/);
+});
+
+test('asking whether a file exists is answered, not failed', () => {
+  const read = fields => ({ name: 'Read', status: 'failed', input: JSON.stringify({ file_path: '/a/b.png', ...fields }), output: 'File does not exist. Note: your current working directory is /a.' });
+  assert.equal(toolFailed(read({ limit: 1, offset: 0 })), false);
+  assert.match(row(describeTool(read({ limit: 1, offset: 0 }))), /not there$/);
+  assert.equal(toolFailed(read({})), true);
+  assert.equal(toolFailed(read({ limit: 1, offset: 1 })), true);
+});
+
+test('a cancelled call was interrupted and an Antigravity hook refusal was blocked', () => {
+  assert.equal(toolInterrupted(bash('gh pr view 1', 'This tool call was cancelled.')), true);
+  assert.equal(toolFailed(bash('gh pr view 1', 'This tool call was cancelled.')), false);
+  assert.equal(toolBlocked(bash('rm -rf a', 'tool call denied by pre-tool hook: not here')), true);
+  assert.match(describeTool(bash('rm -rf a', 'tool call denied by pre-tool hook: not here')).verb, /^Blocked/);
 });
