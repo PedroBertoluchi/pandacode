@@ -73,7 +73,7 @@ async fn real_check(app: &tauri::AppHandle) -> Result<Option<String>> {
 async fn download(app: &tauri::AppHandle) -> Result<(tauri_plugin_updater::Update, Vec<u8>)> {
     let Some(update) = manifest(app).await? else { return Err(NOTHING.into()) };
     let progress = tokio::sync::Notify::new();
-    let bytes = app_updates::phone_download(&progress, async {
+    let bytes = app_updates::idle_download(&progress, async {
         update.download(|size, _| {
             if size > 0 {
                 progress.notify_one();

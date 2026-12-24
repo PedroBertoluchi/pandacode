@@ -24,7 +24,7 @@ const MAX_ERROR: usize = 300;
 /// Limit gaps between chunks, never the total time for a large signed update.
 const DOWNLOAD_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
-pub(crate) async fn phone_download<T>(
+pub(crate) async fn idle_download<T>(
     progress: &tokio::sync::Notify,
     transfer: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
@@ -292,7 +292,11 @@ async fn download<R: tauri::Runtime>(webview: &tauri::Webview<R>, rid: u32, mut 
     let update = webview.resources_table().get::<tauri_plugin_updater::Update>(rid).map_err(|e| e.to_string())?;
     let mut received = 0u64;
     let mut last = None;
-    let bytes = update.download(|chunk, total| {
+    let alive = tokio::sync::Notify::new();
+    let bytes = idle_download(&alive, async { update.download(|chunk, total| {
+        if chunk > 0 {
+            alive.notify_one();
+        }
         received += chunk as u64;
         if let Some(total) = total.filter(|n| *n > 0) {
             let percent = ((received * 100 + total / 2) / total).min(100) as u8;
@@ -301,7 +305,7 @@ async fn download<R: tauri::Runtime>(webview: &tauri::Webview<R>, rid: u32, mut 
                 progress(percent);
             }
         }
-    }, || {}).await.map_err(|e| e.to_string())?;
+    }, || {}).await.map_err(|e| e.to_string()) }).await?;
     Ok(webview.resources_table().add(Download { update, bytes }))
 }
 
@@ -756,11 +760,26 @@ mod tests {
             tokio::time::sleep(DOWNLOAD_IDLE * 2).await;
             Ok(())
         };
-        let error = phone_download(&progress, transfer).await.unwrap_err();
+        let error = idle_download(&progress, transfer).await.unwrap_err();
         phone.fail(&error);
         assert_eq!(status_json("1")["error"], "Update download stalled.");
         assert!(!engines_held());
         assert!(claim(Owner::Desktop).is_some());
+    }
+
+    #[test]
+    fn every_updater_download_has_the_idle_limit() {
+        // The mock runtime a real `Update` needs is not in normal test builds, so the wiring is read.
+        for source in [include_str!("app_updates.rs"), include_str!("remote/methods/host_methods.rs")] {
+            let production = source.split("\n#[cfg(test)]\n#[allow").next().unwrap();
+            let downloads: Vec<_> = production.match_indices("update.download(").collect();
+            assert!(!downloads.is_empty());
+            for (at, _) in downloads {
+                let before = &production[..at];
+                let body = &before[before.rfind("async fn download").expect("downloads live in a download function")..];
+                assert!(body.contains("idle_download("), "an update download without the idle limit");
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -773,6 +792,6 @@ mod tests {
             }
             Ok(5)
         };
-        assert_eq!(phone_download(&progress, transfer).await, Ok(5));
+        assert_eq!(idle_download(&progress, transfer).await, Ok(5));
     }
 }
