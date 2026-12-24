@@ -224,3 +224,16 @@ test('local universal builds fail before packaging without helpers', async () =>
     }
   }
 });
+
+test('cargo never sees the updater or Apple signing secrets', async () => {
+  const secrets = {
+    TAURI_SIGNING_PRIVATE_KEY: 'key', TAURI_SIGNING_PRIVATE_KEY_PASSWORD: 'password', APPLE_CERTIFICATE: 'certificate',
+    APPLE_CERTIFICATE_PASSWORD: 'password', APPLE_SIGNING_IDENTITY: '-', APPLE_ID: 'id', APPLE_PASSWORD: 'password',
+    APPLE_TEAM_ID: 'team', APPLE_API_KEY: 'key', APPLE_API_ISSUER: 'issuer', APPLE_API_KEY_PATH: 'path',
+  };
+  const inherited = { PATH: 'bin', ...secrets };
+  let seen;
+  await buildSidecars('linux-x86_64', { env: inherited, runCommand: async (_command, _args, { env }) => { seen = env; } });
+  assert.deepEqual(seen, { PATH: 'bin' });
+  assert.equal(inherited.TAURI_SIGNING_PRIVATE_KEY, 'key', 'the caller keeps them for tauri build');
+});

@@ -2201,6 +2201,7 @@ fn web_blocked_command(command: &str) -> bool {
 /// unreviewed. `every_main_window_command_is_reviewed_for_web` resolves the renames and keeps
 /// the two lists covering every command.
 const WEB_ALLOWED_COMMANDS: &[&str] = &[
+    "clear_limited_tasks", "restore_limited_tasks", "provider_set_claude_reserve_model",
     "architect_set_default_parallel", "architect_lead_teams", "sidebar_subagents", "project_hint_folders", "central_ensure", "task_context_stats", "handoff_to_new_chat", "feature_requests_list", "feature_request_project", "feature_request_update", "feature_request_dismiss", "feature_requests_enabled", "feature_requests_set_enabled",
     // Only caller-supplied Markdown/source. The bridge delivers raw replies as ArrayBuffer.
     "loom_compile_segment", "loom_compile_highlights",

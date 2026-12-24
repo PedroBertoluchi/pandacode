@@ -45,6 +45,7 @@ export async function buildSidecars(target, {
   // The staging source must match even when local Tauri builds use a custom
   // CARGO_TARGET_DIR for the app. Plain test builds keep the caller's directory.
   if (stage) env = { ...env, CARGO_TARGET_DIR: join(tauriDir, 'target') };
+  env = Object.fromEntries(Object.entries(env).filter(([name]) => !/^(TAURI_SIGNING_|APPLE_)/i.test(name)));
   // Only `tauri build` sets this. Without it the C++ code targets the SDK's own
   // macOS version, and the helper cannot start on older systems.
   if (platform === 'darwin') env = { ...env, MACOSX_DEPLOYMENT_TARGET: await minimumMacOS() };

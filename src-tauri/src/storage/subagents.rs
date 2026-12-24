@@ -680,9 +680,9 @@ impl Store {
         self.in_transaction_immediate(|| {
             let mut update = self.db.prepare_cached(
                 "UPDATE sessions SET task_stage=?2,completed_at=?3,updated_at=?4,
-                 limited_at=?5,limited_until=?6,resume_at_reset=?7
+                 limited_at=?5,limited_until=?6,resume_at_reset=0
                  WHERE id=?1 AND archived=0 AND task_stage='completed'
-                   AND completed_at=?8 AND updated_at=?8 AND limited_at IS NULL
+                   AND completed_at=?7 AND updated_at=?7 AND limited_at IS NULL
                    AND status NOT IN ('running','waiting','waiting_approval')",
             ).map_err(|e| e.to_string())?;
             let mut restored = 0usize;
@@ -700,7 +700,6 @@ impl Store {
                         snap.updated_at,
                         snap.limited_at,
                         snap.limited_until,
-                        snap.resume_at_reset,
                         snap.batch_at,
                     ])
                     .map_err(|e| e.to_string())?;
