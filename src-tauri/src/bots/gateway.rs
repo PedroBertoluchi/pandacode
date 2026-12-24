@@ -518,6 +518,7 @@ pub(crate) async fn run_scheduled(app: &tauri::AppHandle, bot_id: &str, label: &
         }
         crate::local_models::require_desktop_review(&bot.provider, Some(&bot.mode))?;
         let (session, _) = super::thread_session(&store, &bot, "schedule", "schedule", &format!("{} · Scheduled work", bot.name))?;
+        store.reopen_completed_task(&session)?;
         (bot, session)
     };
     // Checked outside the store lock (launch takes agents before store).

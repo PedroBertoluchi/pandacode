@@ -263,6 +263,12 @@ fn queued_text(store: &Store, session_id: &str, retry: &FallbackRetry, failed: &
     format!("{}\n\n{}", handoff_note(failed, &current, reason), retry.prompt)
 }
 
+async fn after_install(mut installing: impl FnMut() -> bool) {
+    while installing() {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
 /// Leaves the run in the thread's queue when the thread is not free for the next agent (another
 /// turn or a harness console has it, or PandaCode is closing): that is no failure of an agent.
 fn queue_retry(app: &tauri::AppHandle, store: &Mutex<Store>, session_id: &str, retry: &FallbackRetry, failed: &AgentTarget, reason: &str) {
@@ -294,6 +300,7 @@ pub(crate) fn launch(
     let mut failed_target = retry.failed.clone();
 
     while let Some(next) = retry.remaining.pop_front() {
+        after_install(|| crate::agent_updates::ensure_not_installing().is_err()).await;
         let now = crate::storage::now();
         let busy = crate::run_requests::lock_agents(&state.agents).is_ok_and(|agents| agents.contains_key(&session_id));
         {
@@ -411,6 +418,20 @@ pub(crate) fn launch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fallback_retry_waits_out_an_agent_update() {
+        let mut checks = 0;
+        after_install(|| {
+            checks += 1;
+            checks < 3
+        })
+        .await;
+        assert_eq!(checks, 3);
+        let source = include_str!("fallback.rs");
+        let launch = &source[source.find("let send_res = ").unwrap() - 4000..source.find("let send_res = ").unwrap()];
+        assert!(launch.contains("after_install(|| crate::agent_updates::ensure_not_installing().is_err()).await;"));
+    }
 
     fn target(provider: &str) -> AgentTarget {
         AgentTarget::new(provider, "default", None)

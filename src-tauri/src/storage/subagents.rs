@@ -317,6 +317,17 @@ impl Store {
             .prepare_cached("UPDATE sessions SET status=?2,updated_at=?3 WHERE id=?1")?
             .execute(params![id, status, now()])
     }
+    pub(crate) fn reopen_completed_task(&self, sid: &str) -> Result<()> {
+        self.db
+            .execute(
+                "UPDATE sessions SET task_stage='review',completed_at=NULL,updated_at=?2
+                 WHERE id=?1 AND task_stage='completed' AND archived=0 AND status NOT IN ('running','waiting')",
+                params![sid, now()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// Claim execution and save its initiating message together. A failed insert
     /// rolls the claim back; concurrent callers cannot enqueue a second run.
     pub fn begin_task_turn(&self, sid: &str, content: &str) -> Result<i64> {

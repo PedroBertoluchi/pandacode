@@ -140,6 +140,14 @@ fn queued_image_ids_are_saved_as_attachments_and_recovered() {
 }
 
 #[test]
+fn a_completed_bot_thread_is_reopened_before_its_scheduled_turn() {
+    let source = include_str!("gateway.rs");
+    let run = &source[source.find("pub(crate) async fn run_scheduled(").unwrap()..];
+    let reopen = run.find("store.reopen_completed_task(&session)?;").expect("reopens the thread");
+    assert!(reopen < run.find("start_or_queue(").unwrap());
+}
+
+#[test]
 fn only_admitted_or_failed_scheduled_runs_keep_their_entry() {
     assert!(!super::drops_scheduled_entry(&Ok(())), "started, steered or queued");
     assert!(!super::drops_scheduled_entry(&Err("The thread was deleted.".into())), "a real failure keeps its entry");
