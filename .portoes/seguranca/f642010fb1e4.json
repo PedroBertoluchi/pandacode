@@ -1,0 +1,27 @@
+{
+ "tipo": "seguranca",
+ "quando": "2026-12-24T19:08:49.177Z",
+ "arquivos": {
+  "scripts/release/sidecars.mjs": "git:7a1468539c427822dba47c328b1f068ea244cf3e"
+ },
+ "commit": "f642010fb1e4a20eee5e742949c4a0483f036b53",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "pend-seguranca.md",
+  "sha256": "7e858b765d2950ae15e77cb11cf5b9eb13d300c273a3e9f1262f14645f44d1aa"
+ },
+ "abertos": {
+  "critico": 0,
+  "alto": 0
+ },
+ "controles": {
+  "autenticacao": "conferido",
+  "autorizacao-por-dono": "conferido",
+  "regra-no-servidor": "conferido",
+  "limite": "conferido",
+  "entrada": "conferido",
+  "segredos": "conferido",
+  "exposicao": "conferido",
+  "backup": "nao-se-aplica"
+ }
+}
