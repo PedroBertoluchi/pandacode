@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { appendDraft } from '../src/store/draft.ts';
 import { readableLines } from '../src/store/readable-json.ts';
@@ -116,4 +117,11 @@ test('forms fill their template; drafts append', () => {
   assert.equal(formPrompt(undefined, fields, { area: 'login' }), 'Area: login\nUrgent: ');
   assert.equal(appendDraft('', 'Run tests'), 'Run tests');
   assert.equal(appendDraft('Hello  \n', 'Run tests'), 'Hello\n\nRun tests');
+});
+
+test('the source under a view that cannot be drawn wraps instead of running off a phone', () => {
+  const block = readFileSync(new URL('../src/ui/generative/Block.tsx', import.meta.url), 'utf8');
+  assert.match(block, /<CodeBox code=\{source\} wrap \/>/);
+  const box = readFileSync(new URL('../src/ui/generative/Code.tsx', import.meta.url), 'utf8');
+  assert.match(box, /\{wrap \? <View style=\{styles\.scroll\}>/);
 });

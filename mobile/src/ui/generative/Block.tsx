@@ -55,7 +55,7 @@ function Failed({ message, source }: { message: string; source: string }) {
           <Chevron expanded={open} />
         </PressScale>
       )}
-      {(open || !lines.length) && <CodeBox code={source} />}
+      {(open || !lines.length) && <CodeBox code={source} wrap />}
     </View>
   );
 }

@@ -1,5 +1,5 @@
 // Monospace boxes for generative UI: code and terminal output with a Copy button, and a
-// read-only diff (line kinds from src/store/diff.ts). Long lines scroll sideways.
+// read-only diff (line kinds from src/store/diff.ts). Long lines scroll sideways unless `wrap` is set.
 import * as Clipboard from 'expo-clipboard';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AccessibilityInfo, ScrollView, StyleSheet, Text, View, type ColorValue } from 'react-native';
@@ -11,7 +11,7 @@ const MAX_LINES = 400;
 const COPIED_MS = 1400;
 const fill = (colors: Colors): Record<DiffKind, string | undefined> => ({ add: colors.successFill, del: colors.dangerFill, hunk: colors.infoFill, meta: undefined, context: undefined });
 
-function Frame({ label, copy, children }: { label?: string; copy: string; children: ReactNode }) {
+function Frame({ label, copy, wrap, children }: { label?: string; copy: string; wrap?: boolean; children: ReactNode }) {
   const colors = useColors();
   const [copied, setCopied] = useState('');
   useEffect(() => {
@@ -26,16 +26,16 @@ function Frame({ label, copy, children }: { label?: string; copy: string; childr
         <Text style={[textStyle.footnoteMedium, styles.label, { color: colors.muted }]} numberOfLines={1}>{label ?? ''}</Text>
         <Button label={copied || 'Copy'} icon={copied === 'Copied' ? { ios: 'checkmark', android: 'check' } : undefined} variant="plain" size="small" onPress={onCopy} accessibilityLabel={`Copy ${label ?? 'code'}`} />
       </View>
-      <ScrollView horizontal directionalLockEnabled contentContainerStyle={styles.scroll}>{children}</ScrollView>
+      {wrap ? <View style={styles.scroll}>{children}</View> : <ScrollView horizontal directionalLockEnabled contentContainerStyle={styles.scroll}>{children}</ScrollView>}
     </InnerCard>
   );
 }
 
-export function CodeBox({ label, code, command }: { label?: string; code: string; command?: string }) {
+export function CodeBox({ label, code, command, wrap }: { label?: string; code: string; command?: string; wrap?: boolean }) {
   const colors = useColors();
   const shown = useMemo(() => code.split('\n').slice(0, MAX_LINES).join('\n'), [code]);
   return (
-    <Frame label={label} copy={code}>
+    <Frame label={label} copy={code} wrap={wrap}>
       <Text selectable style={[styles.text, { color: colors.text }]}>
         {!!command && <Text style={{ color: colors.success }}>{`$ ${command}\n`}</Text>}
         {shown}
