@@ -1,0 +1,55 @@
+{
+ "tipo": "visual",
+ "quando": "2026-12-24T18:40:30.464Z",
+ "arquivos": {
+  "src/redesign/sidebar.css": "git:cef87d3ef5ec1a73dca75f7e0ff3cd084ee8c507"
+ },
+ "commit": "6f92fd916b8193f195a16eb00557b0f851525a81",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "revisao-visual.md",
+  "sha256": "b9fa30196d269caced2bfd78d9df97bddd51aefb4f5194b6831c64f4dc7c98ad"
+ },
+ "referencia": {
+  "arquivo": "sidebar--sucesso--1280x800.png",
+  "sha256": "f86506ad0ee2e398ea00e50c8d6b32cdc3836c4cd4ff23aad064ec36daaf01b1"
+ },
+ "abertos": {
+  "P0": 0,
+  "P1": 0
+ },
+ "itens": {
+  "hierarquia": "ok",
+  "espacamento": "ok",
+  "alinhamento": "ok",
+  "tipografia": "ok",
+  "cor-e-contraste": "ok",
+  "carregamento": "ok",
+  "textos": "ok",
+  "igual-a-referencia": "ok"
+ },
+ "fotos": [
+  {
+   "tela": "sidebar",
+   "estado": "sucesso",
+   "largura": "1280x800",
+   "sha256": "f86506ad0ee2e398ea00e50c8d6b32cdc3836c4cd4ff23aad064ec36daaf01b1"
+  },
+  {
+   "tela": "sidebar",
+   "estado": "sucesso",
+   "largura": "1440x900",
+   "sha256": "5705c8273001cf6f50b97c029dc1a3567140f6b0ad0bca5c8854e99ec99a3fd6"
+  },
+  {
+   "tela": "sidebar",
+   "estado": "sucesso",
+   "largura": "1920x1080",
+   "sha256": "2158e7f849040c263974cc87c2feb5e78a831ed3c280ef1904cb44a8af67d421"
+  }
+ ],
+ "telas": [
+  "sidebar"
+ ],
+ "estouros": 0
+}

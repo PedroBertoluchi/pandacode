@@ -1,0 +1,38 @@
+{
+ "tipo": "seguranca",
+ "quando": "2026-12-24T18:40:30.948Z",
+ "arquivos": {
+  "scripts/release/appimage.mjs": "git:76aebf89517ac218d0cd81266dbdd19e29d400ae",
+  "scripts/release/build.mjs": "git:5de0efd25690c50d56c649826b4da7502c51813a",
+  "scripts/release/ci-startup-smoke.mjs": "git:f51c6251ed82f781e551cc695e956305f0e6b4a7",
+  "scripts/release/sidecars.mjs": "git:bf4b59e5c37c9bc6923b2fcf3adcf0712f1e75d9",
+  "scripts/release/tauri.mjs": "git:3bdba22fc3401dbe02731053ca48cb426211d5d3",
+  "src/app-updates.ts": "git:1f41cb85255ebc5d21c88597522c36689e6d7082",
+  "src/boot-prompt.ts": "git:2c601a01076bce2497772ce7fa8c4c32c8eaeed3",
+  "src/entry.ts": "git:ce90557a66a147e88d9affb802627a6b6de367a7",
+  "src/main.ts": "git:57f31e80280c0769057016ef86beccdf7065f23f",
+  "src/preview.ts": "git:cab35255303d055d6c9633320633f5f99c9cf5f6",
+  "src/sky-window.ts": "git:e5d7eb53387656230bfa87f6d7e808dd696570fe",
+  "src/startup/native-boot.ts": "git:2f2295936ff1506adbf1e31f4ca5e8200be3597a"
+ },
+ "commit": "6f92fd916b8193f195a16eb00557b0f851525a81",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "pr37-seguranca.md",
+  "sha256": "68650eaa158d7f66b0b23d5d7a492a6f734370cbf11eceef45962ebdcab57a4e"
+ },
+ "abertos": {
+  "critico": 0,
+  "alto": 0
+ },
+ "controles": {
+  "autenticacao": "conferido",
+  "autorizacao-por-dono": "nao-se-aplica",
+  "regra-no-servidor": "conferido",
+  "limite": "conferido",
+  "entrada": "conferido",
+  "segredos": "conferido",
+  "exposicao": "conferido",
+  "backup": "nao-se-aplica"
+ }
+}

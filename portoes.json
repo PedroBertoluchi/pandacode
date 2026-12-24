@@ -1,0 +1,55 @@
+{
+  "versao": 1,
+  "superficie": "desktop",
+  "tamanhos": [
+    "1280x800",
+    "1440x900",
+    "1920x1080"
+  ],
+  "controles": {
+    "autenticacao": {
+      "teste": "relay/test/logic.test.ts::token round trip, expiry, tampering, wrong secret"
+    },
+    "autorizacao-por-dono": {
+      "naoSeAplica": "App de um usuario so; a separacao por conta fica no relay, que este PR nao altera (testes selfhost falham no Windows)."
+    },
+    "regra-no-servidor": {
+      "teste": "tests/origin-scan.test.mjs::only listed senders pass `attended: true`"
+    },
+    "limite": {
+      "teste": "relay/test/logic.test.ts::bucket allows a burst of 100, refills at 20/s"
+    },
+    "entrada": {
+      "teste": "relay/test/logic.test.ts::device names and platforms refuse C0, C1 and bidi/format controls"
+    },
+    "segredos": {
+      "teste": "relay/test/logic.test.ts::secret config check"
+    },
+    "exposicao": {
+      "naoSeAplica": "O bloqueio de comandos desktop para aba web e testado em Rust (web_server.rs), que o portao nao le; o PR nao abre porta."
+    },
+    "backup": {
+      "naoSeAplica": "Aplicativo de desktop: esta mudanca nao altera esquema nem dado guardado em servidor."
+    }
+  },
+  "telas": [
+    {
+      "nome": "sidebar",
+      "arquivos": [
+        "src/redesign/sidebar.css"
+      ],
+      "estados": {
+        "sucesso": true,
+        "carregando": {
+          "naoSeAplica": "A mudanca so desliga a animacao de um pseudo-elemento ja oculto; nao toca o carregamento."
+        },
+        "vazio": {
+          "naoSeAplica": "A regra so existe em linha de tarefa rodando; lista vazia nao tem o elemento."
+        },
+        "erro": {
+          "naoSeAplica": "A regra so vale para o indicador de tarefa rodando durante a resposta; nao ha estado de erro."
+        }
+      }
+    }
+  ]
+}

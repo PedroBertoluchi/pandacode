@@ -31,7 +31,7 @@ const FORWARDS_ORIGIN = /(?:^|[(,{])\s*(?:\.\.\.)?origin\s*(?:[,)}]|$)/;
 
 function files(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
-    const path = join(dir, entry.name);
+    const path = join(dir, entry.name).replaceAll('\\', '/');
     if (entry.isDirectory()) return files(path);
     // Preview mocks stand in for native code; they are not senders.
     return entry.name.endsWith('.ts') && !entry.name.startsWith('preview') ? [path] : [];
