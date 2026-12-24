@@ -325,7 +325,7 @@ enum RunOutcome {
 }
 
 pub(super) fn is_deferred_error(error: &str) -> bool {
-    matches!(error, crate::SHUTDOWN_ERROR | crate::CONSOLE_RUNNING_ERROR)
+    matches!(error, crate::SHUTDOWN_ERROR | crate::CONSOLE_RUNNING_ERROR | crate::agent_updates::INSTALLING_ERROR)
 }
 
 pub(crate) const HEARTBEAT_PROMPT: &str = "Check-in: review your standing goals and what you remember. Use read-only steps only (reading files, pages or connected data); do not send messages, change data or spend money without asking. If something needs the user's attention or a decision, say so briefly and propose the next step.";

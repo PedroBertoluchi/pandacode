@@ -235,7 +235,7 @@ fn restore_unstarted(store: &Store, claimed: &ClaimedSchedule) -> Result<bool> {
 }
 
 fn is_deferred_admission_error(error: &str) -> bool {
-    matches!(error, crate::SHUTDOWN_ERROR | crate::CONSOLE_RUNNING_ERROR)
+    matches!(error, crate::SHUTDOWN_ERROR | crate::CONSOLE_RUNNING_ERROR | crate::agent_updates::INSTALLING_ERROR)
 }
 
 #[cfg(test)]
@@ -272,7 +272,7 @@ async fn deliver_inner(app: &tauri::AppHandle, schedule: &TaskSchedule, manual: 
     if schedule.new_task {
         return start_new_task(app, schedule, manual, now, remote_full_access).await;
     }
-    let (team, plan, provider) = {
+    let (team, plan, provider, completed) = {
         let store = crate::run_requests::lock_store(&state.store)?;
         if !manual && state.shutdown.load(Ordering::SeqCst) != 0 {
             return Ok(None);
@@ -301,7 +301,7 @@ async fn deliver_inner(app: &tauri::AppHandle, schedule: &TaskSchedule, manual: 
             changed(app, Some(&schedule.session_id));
             return Ok(Some(run));
         }
-        (team_busy(&store, &schedule.session_id)?, plan, session.provider)
+        (team_busy(&store, &schedule.session_id)?, plan, session.provider, session.task_stage == "completed")
     };
     let run = deliver_message(
         &state,
@@ -316,6 +316,9 @@ async fn deliver_inner(app: &tauri::AppHandle, schedule: &TaskSchedule, manual: 
         },
     )
     .await?;
+    if completed && run.as_ref().is_some_and(|run| run.outcome != "queued") {
+        let _ = app.emit("sessions-changed", ());
+    }
     // A usage limit held the queue for the agent that hit it; the thread now runs on another one.
     if run.as_ref().is_some_and(|run| run.outcome == "started")
         && crate::run_requests::lock_store(&state.store).is_ok_and(|store| store.session(&schedule.session_id).is_ok_and(|session| session.provider != provider))
@@ -384,6 +387,7 @@ async fn deliver_message<F: Future<Output = Result<()>>>(
         let mut initial_failed: Option<AgentTarget> = None;
         let mut remaining_after_pre = remaining;
         if !busy {
+            store.reopen_completed_task(&schedule.session_id)?;
             // If primary is already rate-limited and we have fallbacks, jump straight to the next ready target.
             if !remaining_after_pre.is_empty() && fallback::is_target_currently_limited(&store, &schedule.session_id, &active, now) {
                 initial_failed = Some(primary.clone());
@@ -1520,6 +1524,57 @@ mod tests {
         assert_eq!(session.provider, "codex");
         assert_eq!(session.model, "gpt-5.2-codex");
         assert_eq!(session.reasoning_effort.as_deref(), Some("medium"));
+    }
+
+    /// The clock fires into a thread someone marked completed after scheduling the run.
+    #[tokio::test]
+    async fn a_completed_thread_is_reopened_and_its_scheduled_turn_starts() {
+        let (state, project) = crate::concurrent_task_tests::test_state();
+        let now = crate::storage::now();
+        let schedule = {
+            let store = state.store.lock().unwrap();
+            let session = store.create_session(&project, "claude", "opus", "ask").unwrap();
+            let schedule = create(&store, &ScheduleInput {
+                session_id: session.id.clone(),
+                prompt: "Check the payment".into(),
+                kind: "interval".into(),
+                interval_minutes: Some(5),
+                ..Default::default()
+            }, "user", None, now).unwrap();
+            store.set_task_stage(&session.id, "completed").unwrap();
+            schedule
+        };
+
+        let run = deliver_message(&state, &schedule, false, now, false, AgentPlan::Keep, |text| {
+            std::future::ready(state.store.lock().unwrap().begin_task_turn(&schedule.session_id, &text).map(|_| ()))
+        }, || {}).await.unwrap().unwrap();
+
+        assert_eq!((run.outcome.as_str(), run.detail.as_str()), ("started", "Started a turn"));
+        let store = state.store.lock().unwrap();
+        assert_eq!(store.session(&schedule.session_id).unwrap().task_stage, "in_progress");
+    }
+
+    #[tokio::test]
+    async fn a_run_that_meets_an_agent_update_waits_instead_of_failing() {
+        let (state, project) = crate::concurrent_task_tests::test_state();
+        let now = crate::storage::now();
+        let schedule = {
+            let store = state.store.lock().unwrap();
+            let session = store.create_session(&project, "claude", "opus", "ask").unwrap();
+            create(&store, &ScheduleInput {
+                session_id: session.id,
+                prompt: "Check build".into(),
+                kind: "interval".into(),
+                interval_minutes: Some(5),
+                ..Default::default()
+            }, "user", None, now).unwrap()
+        };
+
+        let run = deliver_message(&state, &schedule, false, now, false, AgentPlan::Keep, |_| {
+            std::future::ready(Err(crate::agent_updates::INSTALLING_ERROR.to_owned()))
+        }, || {}).await.unwrap();
+
+        assert!(run.is_none(), "deferred, so the clock restores the claim");
     }
 
     /// The other computer may have taken the message before the link dropped: sending it again on

@@ -25,6 +25,7 @@ fn console_refusal_is_deferred_without_looking_up_the_bot_thread() {
     assert!(is_deferred_error(crate::CONSOLE_RUNNING_ERROR));
     assert!(!is_deferred_error(crate::ALREADY_RUNNING_ERROR));
     assert!(is_deferred_error(crate::SHUTDOWN_ERROR));
+    assert!(is_deferred_error(crate::agent_updates::INSTALLING_ERROR));
 }
 
 fn bot_input(name: &str, heartbeat_minutes: i64) -> super::super::BotInput {
