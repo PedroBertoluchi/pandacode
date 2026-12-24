@@ -769,7 +769,6 @@ mod tests {
 
     #[test]
     fn every_updater_download_has_the_idle_limit() {
-        // The mock runtime a real `Update` needs is not in normal test builds, so the wiring is read.
         for source in [include_str!("app_updates.rs"), include_str!("remote/methods/host_methods.rs")] {
             let production = source.split("\n#[cfg(test)]\n#[allow").next().unwrap();
             let downloads: Vec<_> = production.match_indices("update.download(").collect();

@@ -422,7 +422,6 @@ fn settle_limited_clears_only_eligible_tasks_and_restore_undoes_unchanged_rows()
 
     // Mutate one settled row after clearing: Undo restores only the untouched one.
     store.db.execute("UPDATE sessions SET updated_at=?2 WHERE id=?1", params![ok_codex, now_ms + 999]).unwrap();
-    // The snapshots come back from the caller: none may arm an automatic resume.
     let forged: Vec<_> = settled.iter().cloned().map(|mut snap| { snap.resume_at_reset = true; snap }).collect();
     assert_eq!(store.restore_limited(&forged, &[]).unwrap(), 1);
     let armed: bool = store.db.query_row("SELECT resume_at_reset FROM sessions WHERE id=?1", [&ok_claude], |r| r.get(0)).unwrap();
