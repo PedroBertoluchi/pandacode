@@ -115,9 +115,6 @@ pub(crate) fn defer_startup(app: &tauri::AppHandle, name: &'static str, work: im
     });
 }
 
-/// The invoke back once setup has managed the app state; before that it is rejected. A setup that
-/// fails shows a native dialog, whose message loop serves the window already built: a command
-/// reaching for the state there panicked and took the process down.
 pub(crate) fn once_started<R: tauri::Runtime>(invoke: tauri::ipc::Invoke<R>) -> Option<tauri::ipc::Invoke<R>> {
     if invoke.message.webview_ref().try_state::<AppState>().is_some() {
         return Some(invoke);

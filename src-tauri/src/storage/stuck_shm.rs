@@ -1,9 +1,3 @@
-//! A crash can leave a dead process behind (Windows' crash snapshot: no threads, no handles)
-//! that still has the database's `-shm` mapped. SQLite then cannot truncate it, and every open
-//! fails with "disk I/O error" until a reboot. Renaming the file frees the name; SQLite builds a
-//! new one from the `-wal`. A live connection opens `-shm` without delete sharing, so the rename
-//! fails there and nothing is taken from it.
-
 use rusqlite::{ffi, Connection, Error};
 use std::path::Path;
 
@@ -54,7 +48,6 @@ mod tests {
         let shm = dir.join("kingcode.sqlite3-shm");
         std::fs::write(&shm, [0u8; 32768]).unwrap();
         let file = std::fs::OpenOptions::new().read(true).write(true).open(&shm).unwrap();
-        // What the dead process keeps: the section, with no handle to the file.
         let mapping = unsafe { CreateFileMappingW(file.as_raw_handle(), std::ptr::null(), PAGE_READWRITE, 0, 0, std::ptr::null()) };
         assert!(!mapping.is_null());
         drop(file);
