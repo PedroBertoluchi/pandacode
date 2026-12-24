@@ -483,14 +483,22 @@ function interruptedVerb(verb: string, settled: boolean | undefined, input: stri
 }
 const EMPTY_INPUT = /^\s*(?:\{\s*\})?\s*$/;
 
+function absentProbe(tool: Tool): boolean {
+  if (tool.name !== 'Read') return false;
+  const fields = fieldsOf(tool.input);
+  return Number(fields.limit) === 1 && Number(fields.offset) === 0 && /^\s*File does not exist\./.test(tool.output);
+}
+
 /** A search that exited 1 having found nothing (`none`), or a compound whose last step did (`tail`): not a failure. */
 function foundNothing(tool: Tool, kind: TraceKind): ExitAnswer | undefined {
-  if (kind !== 'shell' || tool.status === 'running') return undefined;
+  if (tool.status === 'running') return undefined;
+  if (absentProbe(tool)) return 'absent';
+  if (kind !== 'shell') return undefined;
   const { code, body } = exitCode(cleanOutput(tool.output));
   return searchFoundNothing(shellCommand(tool.input, fieldsOf(tool.input)), code, body);
 }
 
-const EXIT_TAIL: Record<ExitAnswer, string> = { none: ' · no matches', tail: '', differ: ' · differ', changes: ' · changes' };
+const EXIT_TAIL: Record<ExitAnswer, string> = { none: ' · no matches', tail: '', differ: ' · differ', changes: ' · changes', absent: ' · not there' };
 
 /** A command the shell never started (no output at all, a full disk, a missing program): `Couldn't run [cat a.txt]`, not
  *  what the command would have done. */

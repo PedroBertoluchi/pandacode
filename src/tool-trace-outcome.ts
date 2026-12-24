@@ -102,7 +102,7 @@ function compareKind(words: string[]): 'differ' | 'changes' | undefined {
   return name === 'git' && sub === 'diff' && rest.some(word => word === '--exit-code' || word === '--quiet') ? 'changes' : undefined;
 }
 
-export type ExitAnswer = 'none' | 'tail' | 'differ' | 'changes';
+export type ExitAnswer = 'none' | 'tail' | 'differ' | 'changes' | 'absent';
 
 /** `none`: a lone search that printed nothing (or a lone `grep -c` only zero counts) found no matches. `tail`: a
  *  compound's last step searched (or counted) and found nothing. `differ`/`changes`: a lone comparison found a

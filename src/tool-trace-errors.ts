@@ -10,12 +10,12 @@ import type { Fields } from './tool-fields.ts';
 const TOOL_ERROR = /<\/?tool_use_error>/g;
 const BLOCKED = /^\s*<tool_use_error>\s*Blocked:/;
 /** A Claude Code PreToolUse hook said no (`PreToolUse:Bash hook error: [guard.sh]: …`): blocked before it ran, like a rule. */
-const HOOK = /^\s*(?:<tool_use_error>\s*)?(?:Hook\s+)?PreToolUse:[^\s:]+[\s:]/;
+const HOOK = /^\s*(?:<tool_use_error>\s*)?(?:(?:Hook\s+)?PreToolUse:[^\s:]+[\s:]|tool call denied by pre-tool hook: )/;
 /** The same refusal of a call a Claude Code script made (`Permission denied for Bash: PreToolUse:Bash hook error: …`, or
  *  the reason alone). A shell's own `Permission denied` never names a tool this way. */
 const SCRIPT_DENIAL = /^\s*(?:<tool_use_error>\s*)?Permission denied for [A-Z]\w{0,79}: /;
 /** The hook's own lead (`PreToolUse:Bash hook error: [guard.sh]: `), so the reason starts at the hook's words. */
-const HOOK_LEAD = /^(?:Permission denied for [A-Z]\w{0,79}: )?(?:(?:Hook\s+)?PreToolUse:[^\s:]+(?: hook(?: error)?)?:?\s*(?:\[[^\]\n]{0,400}\]:?\s*)?)?/;
+const HOOK_LEAD = /^(?:Permission denied for [A-Z]\w{0,79}: )?(?:(?:Hook\s+)?PreToolUse:[^\s:]+(?: hook(?: error)?)?:?\s*(?:\[[^\]\n]{0,400}\]:?\s*)?|tool call denied by pre-tool hook: )?/;
 /** PandaCode computer use leads every result that is not a real failure with a stable prefix (docs/computer-use.md):
  *  `Denied: ` (the user said no or let the prompt time out) reads as denied; `Not done: ` (stopped, turned off, handoff
  *  unfinished) is its own outcome, never a denial; `Refused: ` (a safety or policy refusal) reads as blocked. Only for any
@@ -106,7 +106,7 @@ export function blockedNoteHtml(output: string, partial: string): string {
 /** PandaCode's markers for a tool that never reported, matched with string searches (a `\n*` pattern before them would
  *  rescan every newline run). */
 const INTERRUPTED_TAILS = ['[PandaCode was interrupted before this tool reported a result.]', '[The turn ended before this tool reported a result.]'];
-const USER_INTERRUPT = /^\s*(?:<tool_use_error>\s*)?\[Request interrupted by user(?: for tool use)?\]/;
+const USER_INTERRUPT = /^\s*(?:<tool_use_error>\s*)?(?:\[Request interrupted by user(?: for tool use)?\]|This tool call was cancelled\.\s*$)/;
 
 function interruptTail(output: string): string | undefined {
   const end = output.trimEnd();
