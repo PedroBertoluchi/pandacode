@@ -263,13 +263,14 @@ fn queued_text(store: &Store, session_id: &str, retry: &FallbackRetry, failed: &
     format!("{}\n\n{}", handoff_note(failed, &current, reason), retry.prompt)
 }
 
-/// Leaves the run in the thread's queue when the thread is not free for the next agent (another
-/// turn or a harness console has it, or PandaCode is closing): that is no failure of an agent.
-/// A refusal that ends by itself: the retry waits for it rather than spend the next agent.
-fn passes_on_its_own(error: &str) -> bool {
-    matches!(error, crate::ALREADY_RUNNING_ERROR | crate::CONSOLE_RUNNING_ERROR | crate::SHUTDOWN_ERROR | crate::agent_updates::INSTALLING_ERROR)
+async fn after_install(mut installing: impl FnMut() -> bool) {
+    while installing() {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
 }
 
+/// Leaves the run in the thread's queue when the thread is not free for the next agent (another
+/// turn or a harness console has it, or PandaCode is closing): that is no failure of an agent.
 fn queue_retry(app: &tauri::AppHandle, store: &Mutex<Store>, session_id: &str, retry: &FallbackRetry, failed: &AgentTarget, reason: &str) {
     if let Ok(store) = store.lock() {
         let text = queued_text(&store, session_id, retry, failed, reason);
@@ -299,6 +300,7 @@ pub(crate) fn launch(
     let mut failed_target = retry.failed.clone();
 
     while let Some(next) = retry.remaining.pop_front() {
+        after_install(|| crate::agent_updates::ensure_not_installing().is_err()).await;
         let now = crate::storage::now();
         let busy = crate::run_requests::lock_agents(&state.agents).is_ok_and(|agents| agents.contains_key(&session_id));
         {
@@ -378,7 +380,7 @@ pub(crate) fn launch(
                 super::changed(&app, Some(&retry.schedule.session_id));
                 return;
             }
-            Err(error) if passes_on_its_own(&error) => {
+            Err(error) if matches!(error.as_str(), crate::ALREADY_RUNNING_ERROR | crate::CONSOLE_RUNNING_ERROR | crate::SHUTDOWN_ERROR) => {
                 clear_pending(&session_id);
                 return queue_retry(&app, &state.store, &session_id, &retry, &failed_target, &last_error);
             }
@@ -417,10 +419,18 @@ pub(crate) fn launch(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_fallback_retry_waits_out_an_agent_update() {
-        assert!(passes_on_its_own(crate::agent_updates::INSTALLING_ERROR));
-        assert!(!passes_on_its_own("API Error: 429 Too Many Requests"));
+    #[tokio::test(start_paused = true)]
+    async fn a_fallback_retry_waits_out_an_agent_update() {
+        let mut checks = 0;
+        after_install(|| {
+            checks += 1;
+            checks < 3
+        })
+        .await;
+        assert_eq!(checks, 3);
+        let source = include_str!("fallback.rs");
+        let launch = &source[source.find("let send_res = ").unwrap() - 4000..source.find("let send_res = ").unwrap()];
+        assert!(launch.contains("after_install(|| crate::agent_updates::ensure_not_installing().is_err()).await;"));
     }
 
     fn target(provider: &str) -> AgentTarget {

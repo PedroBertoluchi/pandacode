@@ -619,7 +619,6 @@ async fn start_new_task(app: &tauri::AppHandle, schedule: &TaskSchedule, manual:
             changed(app, Some(&schedule.session_id));
             return Ok(Some(run));
         }
-        // Before the task exists: a deferred run must not leave an empty task behind.
         if !manual && crate::agent_updates::ensure_not_installing().is_err() {
             return Ok(None);
         }
@@ -1530,7 +1529,6 @@ mod tests {
         assert_eq!(session.reasoning_effort.as_deref(), Some("medium"));
     }
 
-    /// The clock fires into a thread someone marked completed after scheduling the run.
     #[tokio::test]
     async fn a_completed_thread_is_reopened_and_its_scheduled_turn_starts() {
         let (state, project) = crate::concurrent_task_tests::test_state();
@@ -1585,7 +1583,7 @@ mod tests {
     fn a_new_task_run_waits_for_the_agent_update_before_making_its_task() {
         let source = include_str!("firing.rs");
         let run = &source[source.find("async fn start_new_task(").unwrap()..];
-        let wait = run.find("ensure_not_installing().is_err()").expect("waits for the install");
+        let wait = run.find("if !manual && crate::agent_updates::ensure_not_installing().is_err() {\n            return Ok(None);").expect("waits for the install");
         assert!(wait < run.find("create_run_task(&store").unwrap());
     }
 

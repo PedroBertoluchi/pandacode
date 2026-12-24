@@ -317,8 +317,6 @@ impl Store {
             .prepare_cached("UPDATE sessions SET status=?2,updated_at=?3 WHERE id=?1")?
             .execute(params![id, status, now()])
     }
-    /// A scheduled run was asked to reach its thread later, so marking the thread completed in
-    /// between does not cancel it: the thread goes back to review, where a turn can claim it.
     pub(crate) fn reopen_completed_task(&self, sid: &str) -> Result<()> {
         self.db
             .execute(
