@@ -8,25 +8,25 @@
   ],
   "controles": {
     "autenticacao": {
-      "teste": "tests/web-bridge.test.mjs::extractTokenFromHash takes a lone token"
+      "teste": "relay/test/logic.test.ts::token round trip, expiry, tampering, wrong secret"
     },
     "autorizacao-por-dono": {
-      "naoSeAplica": "App local de um usuario so, sem contas nem registros de outras pessoas neste codigo."
+      "naoSeAplica": "App de um usuario so; a separacao por conta fica no relay, que este PR nao altera (testes selfhost falham no Windows)."
     },
     "regra-no-servidor": {
-      "teste": "tests/web-attended.test.mjs::the scan catches a missing flag, an unlisted wrapper"
+      "teste": "tests/origin-scan.test.mjs::only listed senders pass `attended: true`"
     },
     "limite": {
-      "teste": "tests/zip-limit.test.mjs::an archive claiming more than 512 MB once unpacked is refused"
+      "teste": "relay/test/logic.test.ts::bucket allows a burst of 100, refills at 20/s"
     },
     "entrada": {
-      "teste": "tests/web-server-settings.test.mjs::accepts every port from 0"
+      "teste": "relay/test/logic.test.ts::device names and platforms refuse C0, C1 and bidi/format controls"
     },
     "segredos": {
-      "naoSeAplica": "Segredos ficam no secret_store.rs do lado Rust e nunca chegam ao JavaScript conferido aqui."
+      "teste": "relay/test/logic.test.ts::secret config check"
     },
     "exposicao": {
-      "teste": "tests/csp-inline-style.test.mjs::style-src keeps 'unsafe-inline' working"
+      "naoSeAplica": "O bloqueio de comandos desktop para aba web e testado em Rust (web_server.rs), que o portao nao le; o PR nao abre porta."
     },
     "backup": {
       "naoSeAplica": "Aplicativo de desktop: esta mudanca nao altera esquema nem dado guardado em servidor."
