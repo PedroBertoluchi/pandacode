@@ -51,5 +51,17 @@
         }
       }
     }
-  ]
+  ],
+  "jornadas": [
+    {
+      "nome": "read-more-fica-aberto",
+      "arquivos": [
+        "src/turn-card.ts",
+        "src/main.ts"
+      ],
+      "comando": "npx playwright test tests/turn-card/reply-stays-open.spec.ts",
+      "teste": "tests/turn-card/reply-stays-open.spec.ts::an opened reply stays open after its turn key changes"
+    }
+  ],
+  "preparo": "npm ci --no-audit --no-fund"
 }
