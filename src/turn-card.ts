@@ -31,9 +31,15 @@ const still = (): boolean => document.hidden || windowCalm() || !document.docume
 
 /** Replies the reader opened (or watched stream in), by turn key (stable when saved ids replace live ones); they stay open across redraws. */
 const openReplies = new Set<string>();
-export const openReply = (key: string): void => { openReplies.add(key); };
+const replyIds = new Map<string, string>();
+/** A turn key changes when a page cuts its turn elsewhere, so an open reply is also held by its saved message id. */
+const replyNames = (key: string): string[] => [key, replyIds.get(key) ?? key];
+function setOpen(key: string, open: boolean): void {
+  for (const name of replyNames(key)) if (open) openReplies.add(name); else openReplies.delete(name);
+}
+export const openReply = (key: string): void => setOpen(key, true);
 /** Whether a saved reply is drawn open: part of what its markup depends on. */
-export const replyOpen = (key: string): boolean => openReplies.has(key);
+export const replyOpen = (key: string): boolean => replyNames(key).some(name => openReplies.has(name));
 
 /** The header's elapsed time. Live times carry `data-live` and tick from main.ts's work timer. */
 export function timeHtml(ms: number | null, live = false): string {
@@ -48,8 +54,10 @@ export const SKELETON_HTML = '<div class="turn-card-skeleton" aria-hidden="true"
 /** The inner card. Its turn key anchors a reader inside a long live reply while more text arrives below.
  *  `unique` (the reply's message id) keeps the element id unique where turn keys repeat. */
 export function replyHtml(content: string, key: string, actions = '', live = false, unique = ''): string {
+  if (Number(unique) > 0) replyIds.set(key, unique);
   // From the key and message, so a redraw produces the same markup and the row can be kept.
-  const id = escape(`turn-reply-${key.replace(/\s/g, '_')}${unique ? `-${unique}` : ''}${live ? '-live' : ''}`), open = live || openReplies.has(key);
+  const id = escape(`turn-reply-${key.replace(/\s/g, '_')}${unique ? `-${unique}` : ''}${live ? '-live' : ''}`), open = live || replyOpen(key);
+  if (open && !live) openReply(key);
   return `<div class="turn-card-reply ds-card-inner${live ? ' is-live' : ''}"${open ? ' data-open' : ''} data-reply-key="${escape(key)}" data-turn-key="reply:${escape(key)}"><div class="turn-card-reply-body" id="${id}"><div class="turn-card-reply-content">${content}</div></div>${live ? '' : `<div class="turn-card-reply-row"><button type="button" class="turn-card-more" aria-controls="${id}" aria-expanded="${open}" hidden>${open ? 'Show less' : 'Read more'}</button>${actions}</div>`}</div>`;
 }
 
@@ -153,7 +161,7 @@ function observeReply(content: HTMLElement): void {
 
 window.addEventListener(MEMORY_SHED, () => {
   const mountedKeys = new Set(
-    [...document.querySelectorAll<HTMLElement>('.turn-card-reply[data-reply-key]')].map(reply => reply.dataset.replyKey),
+    [...document.querySelectorAll<HTMLElement>('.turn-card-reply[data-reply-key]')].flatMap(reply => replyNames(reply.dataset.replyKey ?? '')),
   );
   for (const key of openReplies) if (!mountedKeys.has(key)) openReplies.delete(key);
   for (const body of [...activeGrowths]) if (!body.isConnected) cancelGrowth(body);
@@ -317,7 +325,7 @@ function toggleReply(reply: HTMLElement): void {
   if (!open) collapsed?.(from - to, quiet ? undefined : { duration: READ_MS, easing: EASE_OUT });
   reply.toggleAttribute('data-open', open);
   syncCodeScrollIn(reply, true);
-  if (open) openReplies.add(key); else openReplies.delete(key);
+  setOpen(key, open);
   button.setAttribute('aria-expanded', String(open));
   button.textContent = open ? 'Show less' : 'Read more';
   // The transcript stops following the bottom on this click (main.ts), so the reply's top stays where it is;
@@ -344,7 +352,7 @@ document.addEventListener('click', event => {
 
 /** The reply the reader just watched stream stays at its full height when the saved card takes over. */
 export function keepReplyOpen(reply: HTMLElement): void {
-  openReplies.add(reply.dataset.replyKey ?? '');
+  openReply(reply.dataset.replyKey ?? '');
   if (!reply.hasAttribute('data-open')) {
     reply.setAttribute('data-open', '');
     syncCodeScrollIn(reply, true);

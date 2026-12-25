@@ -3745,6 +3745,7 @@ function turnLeadHtml(turn: TranscriptTurn, thread = shownThread()): string {
   return (turn.user ? messageHtml(turn.user, false, true, thread) : '') + (turn.handoff ? messageHtml(turn.handoff, false, true, thread) : '') + (turn.coordination ? renderCoordination(turn.coordination) : '');
 }
 const notesHtml = (turn: TranscriptTurn, thread: Thread): string => turn.notes.map(message => messageHtml(message, false, true, thread)).join('');
+const replyKey = (turn: TranscriptTurn): string => turn.final && turn.final.id > 0 && !replyOpen(turn.key) ? String(turn.final.id) : turn.key;
 const cardErrorsHtml = (turn: TranscriptTurn, sessionId: string): string => savedErrorsHtml(turn.errors, turn.key, sessionId, 'turn-card-errors');
 const earlierChangeSets = (turn: TranscriptTurn): TurnChanges[] => [...(turn.earlierChanges ?? []), ...(turn.changes ? [turn.changes] : [])];
 /** A card's one footer: a single run's snapshot as it is, several runs of a merged exchange combined (combineChanges). */
@@ -3774,7 +3775,7 @@ function savedTurnHtml(turn: CardTurn, sessionId: string, chatRows: boolean, env
   const messages = turnMessages(turn);
   const head = messages.find(Boolean);
   if (!head || (!thread && sessionId !== state.sessionId) || messages.some(message => message && message.id <= 0)) return turnHtml(turn, sessionId, chatRows, thread);
-  const parts = [...messages, ...(turn.timeline ?? []), turn.changes, ...(turn.earlierChanges ?? []), turn.key, turn.durationMs, turn.estimated, turn.workerStart, state.providers, replyOpen(turn.key), turn.workersOnly, turn.dismissedErrors, turn.errorsDismissed, errorsOpenKey(turn, sessionId), computerRedrawn(messages)];
+  const parts = [...messages, ...(turn.timeline ?? []), turn.changes, ...(turn.earlierChanges ?? []), turn.key, turn.durationMs, turn.estimated, turn.workerStart, state.providers, replyOpen(replyKey(turn)), turn.workersOnly, turn.dismissedErrors, turn.errorsDismissed, errorsOpenKey(turn, sessionId), computerRedrawn(messages)];
   return turnMarkup(head, parts, env, () => turnHtml(turn, sessionId, chatRows, thread));
 }
 /** Computer rows drawn before their wording loaded are generic: once it loads, only the turns holding a computer call
@@ -4435,7 +4436,7 @@ const lazyReplies = lazyMarkdown(transcriptScroller, (el, follow) => {
   if (content !== undefined) paintMarkdown(el, content, transcriptScroller, follow, { deferRaw: true, afterWrite: () => syncReplyClamp(el) });
 }, el => leftRows.holds(el));
 /** Whether a saved reply is left to format lazily rather than ahead of its step (see LAZY_REPLY_CHARS). */
-const lazyReply = (turn: TranscriptTurn): boolean => Boolean(turn.final && turn.final.content.length > LAZY_REPLY_CHARS && !replyOpen(turn.key));
+const lazyReply = (turn: TranscriptTurn): boolean => Boolean(turn.final && turn.final.content.length > LAZY_REPLY_CHARS && !replyOpen(replyKey(turn)));
 /** `lazy` leaves each tool's body to `fillToolBody`. Narration is always drawn, so Find can reach it inside a closed fold. */
 function savedActivityHtml(messages: Message[], expanded = activityExpanded(), thread = shownThread(), lazy = false): string {
   return groupToolRuns(messages, message => message.role === 'tool' ? savedToolKey(message) : undefined)

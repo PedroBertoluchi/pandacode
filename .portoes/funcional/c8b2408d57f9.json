@@ -1,0 +1,18 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-25T00:43:20.322Z",
+ "arquivos": {
+  "src/main.ts": "git:b437c6ccc50d30e05c187829cff9736a1541d497",
+  "src/turn-card.ts": "git:36b3f96dacfcb1eb090d8f62b32df17b266afb2a"
+ },
+ "commit": "c8b2408d57f9914dc89aa99482d3c28aec41bc44",
+ "jornadas": [
+  {
+   "nome": "read-more-fica-aberto",
+   "comando": "npx playwright test tests/turn-card/reply-stays-open.spec.ts",
+   "saida": 0,
+   "sha256": "6f3b3509b43f44bc49910555b9c4282b0aa70d4e631d07ec6486f0fa66d9a0d9",
+   "reprovaSemMudanca": true
+  }
+ ]
+}
