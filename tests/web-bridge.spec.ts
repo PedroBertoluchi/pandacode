@@ -1,5 +1,5 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
-import { newTaskLabel } from './helpers/shortcuts';
+import { shortcuts } from './helpers/shortcuts';
 
 /*
  * Browser mode (web-bridge.ts) against the Vite dev server. The page gets `<meta name="pandacode-web">`, so it
@@ -536,7 +536,7 @@ test.describe('web mode', () => {
 
   test('reconnecting after a draft is discarded on the host tears down its composer', async ({ page }) => {
     const { host, sessionId, web } = await openQueueClients(page);
-    await page.getByRole('button', { name: newTaskLabel, exact: true }).click();
+    await page.getByRole('button', { name: (await shortcuts(page)).newTaskLabel, exact: true }).click();
     const prompt = page.locator('#prompt');
     await expect(prompt).not.toHaveAttribute('data-session-id', sessionId);
     await expect(prompt).toHaveAttribute('data-session-id', /^(?!pending-draft:).+/);
@@ -563,7 +563,7 @@ test.describe('web mode', () => {
   for (const secondOnly of [false, true]) {
     test(`a draft lookup failure on reconnect stays visible and preserves unsent text${secondOnly ? ' when only the second read fails' : ''}`, async ({ page }) => {
       const { sessionId, web } = await openQueueClients(page);
-      await page.getByRole('button', { name: newTaskLabel, exact: true }).click();
+      await page.getByRole('button', { name: (await shortcuts(page)).newTaskLabel, exact: true }).click();
       const prompt = page.locator('#prompt');
       await expect(prompt).not.toHaveAttribute('data-session-id', sessionId);
       await expect(prompt).toHaveAttribute('data-session-id', /^(?!pending-draft:).+/);

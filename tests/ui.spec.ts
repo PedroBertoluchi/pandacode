@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { newTaskLabel } from './helpers/shortcuts';
+import { shortcuts } from './helpers/shortcuts';
 import { openInspectorTab } from './inspector-tab-helper';
 // The workspace view (Conversation, Board, GitHub) is picked from the sidebar's view menu.
 const showView = async (page: Page, name: string) => { await page.getByRole('button', { name: /^Workspace view: / }).click(); await page.getByRole('menuitemradio', { name, exact: true }).click(); };
@@ -221,7 +221,7 @@ test('Arabic composer lines and streaming replies keep their direction after res
     await route.fulfill({ response, body: previewBody(body) });
   });
   await page.reload();
-  await page.getByRole('button', { name: newTaskLabel, exact: true }).click();
+  await page.getByRole('button', { name: (await shortcuts(page)).newTaskLabel, exact: true }).click();
   await expect(page.getByRole('heading', { name: /^What should we build in/ })).toBeVisible();
   const draft = 'مرحبا بالعالم!\nHello, world!\nمرحبا (PandaCode)؟\n<img src=x onerror="window.__owned=1">';
   await prompt(page).fill(draft);

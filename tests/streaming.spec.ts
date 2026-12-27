@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { newTaskLabel } from './helpers/shortcuts';
+import { shortcuts } from './helpers/shortcuts';
 
 type View = 'conversation' | 'board';
 const prompt = (page: Page) => page.getByRole('textbox', { name: 'Message your coding agent', exact: true });
@@ -100,7 +100,7 @@ async function startTurn(page: Page, view: View, expandActivity = true): Promise
     await page.locator('#dialog').getByRole('button', { name: 'Add to pending', exact: true }).click();
     await page.getByRole('region', { name: 'Task details', exact: true }).getByRole('button', { name: 'Start task', exact: true }).click();
   } else {
-    await page.getByRole('button', { name: newTaskLabel, exact: true }).click();
+    await page.getByRole('button', { name: (await shortcuts(page)).newTaskLabel, exact: true }).click();
     await expect(page.getByRole('heading', { name: /^What should we build in/ })).toBeVisible();
     await expect(prompt(page)).toBeEnabled();
     await prompt(page).fill('Controlled streaming response');
