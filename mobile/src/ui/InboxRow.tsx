@@ -15,7 +15,7 @@ import { useHostCapabilities } from '../connect/api/capabilities.ts';
 import { pinThread } from '../connect/api/threads.ts';
 import { connect } from '../connect/client.ts';
 import { markOpen } from '../connect/perf.ts';
-import { approvalSummary, branchFits, elapsedLabel, offersSettle, offersUnarchive, pendingApproval, runClockStart, stalledFor, tomorrowMorning, type InboxRow as Row } from '../store/inbox.ts';
+import { approvalSummary, branchFits, elapsedLabel, offersSettle, offersUnarchive, pendingApproval, runClockStart, sameInboxTask, stalledFor, tomorrowMorning, type InboxRow as Row } from '../store/inbox.ts';
 import { taskKey, useConnect } from '../store/index.ts';
 import { workerActive } from '../store/team.ts';
 import { removeOutbox, retryOutbox, snooze, unsnooze } from '../store/local.ts';
@@ -448,7 +448,7 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sid
       )}
     </View>
   ) : taskRow;
-}, (a, b) => a.row.task === b.row.task && a.row.badge === b.row.badge && sameRun(a.row.run, b.row.run) && a.row.pinned === b.row.pinned && a.row.at === b.row.at
+}, (a, b) => sameInboxTask(a.row.task, b.row.task) && a.row.badge === b.row.badge && sameRun(a.row.run, b.row.run) && a.row.pinned === b.row.pinned && a.row.at === b.row.at
   && a.row.computer === b.row.computer && a.row.outboxId === b.row.outboxId && a.row.text === b.row.text && a.snoozed === b.snoozed && a.showComputer === b.showComputer && a.minute === b.minute
   && a.sidebar === b.sidebar && a.selected === b.selected && a.how === b.how);
 
