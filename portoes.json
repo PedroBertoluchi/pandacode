@@ -134,6 +134,17 @@
       ],
       "comando": "npx playwright test tests/turn-card/reply-stays-open.spec.ts",
       "teste": "tests/turn-card/reply-stays-open.spec.ts::an opened reply stays open after its turn key changes"
+    },
+    {
+      "nome": "encerrar-tarefa-com-worktree",
+      "arquivos": [
+        "src/main.ts",
+        "src/preview.ts",
+        "src/types.ts",
+        "src/worktrees.ts"
+      ],
+      "comando": "npx playwright test tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
+      "teste": "tests/worktrees.spec.ts::a worktree that cannot be removed never stops the task from settling, and Retry removes it"
     }
   ],
   "preparo": "npm ci --no-audit --no-fund && npm --prefix mobile ci --no-audit --no-fund"
