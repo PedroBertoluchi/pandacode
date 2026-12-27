@@ -91,7 +91,7 @@ pub(crate) mod zcode;
 #[cfg(not(unix))]
 pub(crate) use launch::pty_command;
 pub(crate) use launch::{command, executable_path, external_path, std_command, widen_process_path};
-mod diagnostics;
+pub(crate) mod diagnostics;
 pub(crate) mod claude_auth;
 pub(crate) mod privacy;
 #[cfg(test)]
@@ -5342,7 +5342,7 @@ struct Activity {
 fn watch_activity(sink: Sink, activity: Arc<Activity>) -> Sink {
     use std::sync::atomic::Ordering;
     Arc::new(move |event: AgentEvent| {
-        if matches!(event.kind.as_str(), "text" | "thinking" | "tool" | "subagent") {
+        if matches!(event.kind.as_str(), "turn_start" | "text" | "thinking" | "tool" | "subagent" | "approval" | "input_request" | "user" | "steer") {
             activity.output.store(true, Ordering::SeqCst);
         }
         if event.kind == "limited" {
@@ -6448,7 +6448,7 @@ async fn run_launched_process(
                                 stray_notes.first().map_or("unexpected non-JSON stdout", String::as_str)
                             ));
                         }
-                        break Err("Agent exited before completing its response".into());
+                        break Err(diagnostics::EXIT.into());
                     }
                     // Retained bytes contain no newline: only scan this read.
                     // Rescanning the entire partial frame makes large tool
@@ -6638,7 +6638,7 @@ async fn run_launched_process(
             .as_ref()
             .map(|server| server.redact(&error))
             .unwrap_or(error);
-        diagnostics::failure(&error, &diagnostic)
+        diagnostics::harness_failure(&protocol.config.provider, &error, &diagnostic)
     })
 }
 
@@ -7852,6 +7852,15 @@ echo --include-hook-events
     /// Retry button for a turn the user stopped. The pool's stop between accounts ends `Ok` the
     /// same way. Direct calls need a real harness (`run_inner` spawns the provider), so the
     /// invariant is held by source scan, like the loop-marks test above.
+    #[test]
+    fn retry_backoff_never_resends_an_acknowledged_turn() {
+        let activity = Arc::new(Activity::default());
+        let sink = watch_activity(Arc::new(|_| {}), activity.clone());
+        sink(crate::event("s", "turn_start", ""));
+        sink(crate::event("s", "error", "stream was interrupted"));
+        assert!(activity.output.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
     #[test]
     fn a_stop_during_a_retry_backoff_is_not_a_failed_turn() {
         let source = include_str!("providers.rs");

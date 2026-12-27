@@ -1,5 +1,9 @@
 # Crash recovery
 
+In this fork, an interrupted local Codex or Claude conversation can continue with its saved agent session after a process exit, allocation failure, recognized disconnect or desktop restart. A system message identifies the cause and attempt. Recovery reuses the original turn and runs unattended. It never substitutes a new agent session or resends the original request. The two waits are 5 and 30 seconds, shared across restarts. Startup also waits for the app to settle.
+
+Stop, new input, a queue, approvals, usage limits, tool activity, a missing saved session or lack of confirmed progress can leave the turn for manual review. Check external results before continuing manually. The local auto-resume log records a turn number and a fixed failure category. Recovery cannot restore the memory of a dead process.
+
 A crash on Windows can leave the dead process's snapshot holding the database's `-shm` mapped, so every later open said "disk I/O error". `Store::open` now renames that file aside and opens again (`storage/stuck_shm.rs`). Commands that reach the app before setup managed its state are rejected (`once_started`), so the "could not start" dialog can no longer take the process down.
 
 ## What you'll see

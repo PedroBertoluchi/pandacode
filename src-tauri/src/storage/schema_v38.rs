@@ -507,6 +507,7 @@ fn ensure_project_columns(db: &mut Connection) -> Result<()> {
 /// back and the error is logged (`repair_v38_objects` retries the bot indexes on the next open).
 /// The rest of the step is fatal.
 pub(super) fn upgrade_v38(migration: &Connection) -> Result<()> {
+    migration.execute_batch(crate::auto_resume::SCHEMA).map_err(|e| e.to_string())?;
     add_project_columns(migration)?;
     let guard = RollbackGuard::new(migration);
     if let Err(error) = run_savepoint(
@@ -579,6 +580,9 @@ fn repair_bot_indexes(repair: &Connection, has_bots_project: bool) -> Result<()>
 /// On a healthy database, both object and additive-column checks are read-only.
 /// The plan skips the write lock when only permanently blocked indexes are missing.
 pub(super) fn repair_v38_objects(db: &mut Connection, version: i64) -> Result<()> {
+    if version <= SCHEMA_VERSION {
+        db.execute_batch(crate::auto_resume::SCHEMA).map_err(|e| e.to_string())?;
+    }
     repair_v38_objects_with(db, version, repair_optional_indexes)
 }
 
