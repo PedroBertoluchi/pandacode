@@ -43,7 +43,9 @@ also carries:
 The check and the download verify TLS with the operating system's certificate store,
 so a root installed there is trusted.
 
-Settings → About → Updates is Automatic (install when idle and no agent works), Notify
+Settings → About → Updates is Automatic (install when idle and no agent works; after 2 hours of waiting
+it restarts over running agents, only once the user has been away from the computer for 15 minutes;
+on macOS and Linux it only sees input in its own window), Notify
 me (check, then ask with Install and restart / Later in the header) or Off; the old
 `on`/`off` preference maps to Automatic/Off. On Linux only a run from its own
 AppImage (mounted, or `--appimage-extract-and-run`) is installed over, not an unpacked

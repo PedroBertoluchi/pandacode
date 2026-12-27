@@ -29,7 +29,7 @@ export interface Recommendation {
 export function recommendations(facts: RecommendationFacts): Recommendation[] {
   return [
     { id: 'agent', title: 'Install an agent', why: 'PandaCode runs the coding agents on this computer.', page: 'agents', done: facts.agentInstalled },
-    ...(facts.updateMode === null ? [] : [{ id: 'updates', title: 'Update automatically', why: 'Installs only while no agent is working and you are idle.', page: 'about' as const, done: facts.updateMode === 'automatic' }]),
+    ...(facts.updateMode === null ? [] : [{ id: 'updates', title: 'Update automatically', why: 'Installs with no agent working, or after 2 h if you’re away.', page: 'about' as const, done: facts.updateMode === 'automatic' }]),
     { id: 'telemetry', title: 'Turn off agent telemetry', why: 'Uses each agent’s own opt-outs for analytics and error reports.', page: 'agents', fold: 'Advanced', done: facts.telemetryOff },
     { id: 'routing', title: 'Route team workers by task', why: 'Picks a model that fits each job. Downloads a small model once.', page: 'routing', done: facts.routingOn },
     { id: 'checks', title: 'Check the work after each turn', why: 'Runs the project’s own checks with your credentials. For projects you trust.', page: 'agents', done: facts.turnChecks, optional: true },

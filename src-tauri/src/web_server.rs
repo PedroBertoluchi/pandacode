@@ -2131,6 +2131,7 @@ fn web_blocked_command(command: &str) -> bool {
         // The desktop updater's report of what it knows, which a paired phone reads: only this
         // Mac's window may write it (a tab could otherwise fake a pending update or its phase).
         "app_update_publish",
+        "app_update_user_idle",
         "app_update_download",
         "app_update_install",
         "tray_resize",

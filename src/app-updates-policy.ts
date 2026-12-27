@@ -18,8 +18,10 @@ export type UpdateMode = 'automatic' | 'notify' | 'off';
 export const CHECK_EVERY = 15 * 60 * 1000;
 /** A downloaded update installs after this long without input. */
 export const IDLE_BEFORE_RESTART = 20 * 1000;
-/** Automatic waits this long for running agents to finish; after it, it restarts over them and they resume. */
+/** Automatic waits this long for running agents to finish; after it, it may restart over them and they resume. */
 export const MAX_WAIT_FOR_AGENTS = 2 * 60 * 60 * 1000;
+/** Restarting over running agents also needs the user away from the computer for this long. */
+export const AWAY_BEFORE_RESTART_OVER_AGENTS = 15 * 60 * 1000;
 
 /** The saved preference; the old boolean saved 'on'/'off', and unset meant automatic. */
 export function parseUpdateMode(saved: string | null): UpdateMode {
@@ -37,11 +39,17 @@ export function readyToRestart(busy: boolean, lastInput: number, now = Date.now(
   return !busy && now - lastInput >= IDLE_BEFORE_RESTART;
 }
 
+/** Whether agents have held a downloaded update long enough for it to restart over them. */
+export function waitedForAgents(readySince: number, now = Date.now()): boolean {
+  return now - readySince >= MAX_WAIT_FOR_AGENTS;
+}
+
 /** Whether a downloaded update restarts PandaCode now. Automatic restarts once the user pauses and
- * no agent runs; agents still running after MAX_WAIT_FOR_AGENTS are restarted over and resume.
+ * no agent runs; agents still running after MAX_WAIT_FOR_AGENTS are restarted over and resume, but
+ * only once the user has been away from the computer (`away`, in ms) for AWAY_BEFORE_RESTART_OVER_AGENTS.
  * Notify waits for Install and restart and never cuts a run. */
-export function restartNow(mode: UpdateMode, approved: boolean, busy: boolean, lastInput: number, now = Date.now(), readySince = now): boolean {
-  if (mode === 'automatic') return approved || readyToRestart(busy && now - readySince < MAX_WAIT_FOR_AGENTS, lastInput, now);
+export function restartNow(mode: UpdateMode, approved: boolean, busy: boolean, lastInput: number, now = Date.now(), readySince = now, away = 0): boolean {
+  if (mode === 'automatic') return approved || readyToRestart(busy, lastInput, now) || (busy && waitedForAgents(readySince, now) && away >= AWAY_BEFORE_RESTART_OVER_AGENTS);
   if (busy) return false;
   return approved;
 }
@@ -69,7 +77,7 @@ export function describeUpdate(state: UpdateState, mode: UpdateMode, now = Date.
     case 'current': { const minutes = Math.round((now - state.checkedAt) / 60_000); return `Up to date · checked ${minutes < 1 ? 'just now' : minutes < 60 ? `${minutes}m ago` : `${Math.round(minutes / 60)}h ago`}`; }
     case 'available': return installable ? `PandaCode ${state.version} is available.` : `PandaCode ${state.version} is available. Updates for this copy are installed by its package or a new AppImage.`;
     case 'downloading': return `Downloading ${state.version}${state.percent === null ? '…' : ` · ${state.percent}%`}`;
-    case 'ready': return `${state.version} is ready. ${mode === 'automatic' ? 'PandaCode restarts when your agents finish and you pause; agents still running after 2 hours continue after it.' : 'Restart to finish.'}`;
+    case 'ready': return `${state.version} is ready. ${mode === 'automatic' ? 'Restarts when agents finish, or after 2 h if you’re away for 15 min.' : 'Restart to finish.'}`;
     case 'installing': return `Installing ${state.version}…`;
     case 'error': return `Couldn’t check for updates: ${state.message}`;
     default: return mode === 'off' ? 'Automatic updates are off.' : 'Checks GitHub Releases automatically.';
