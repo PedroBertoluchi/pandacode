@@ -8,7 +8,7 @@ import { COLLAPSED_SECTIONS_KEY, COMPLETED_OPEN_KEY, UNREVIEWED_KEY, clearableLi
 import { PER_PROJECT, SORT_KEY, activityAt, compareManual, matchesFilter, projectSections, readSort, taskComparator, type SidebarSort } from './sidebar-sort';
 import './styles.css';
 import './feature-requests.css';
-import { voiceButtonHtml } from './voice-pill';
+import { voiceButtonHtml } from './voice-button';
 import './design-system.css';
 import './model-picker.css';
 import './smooth.css';
@@ -206,7 +206,7 @@ import { attachmentChips, parseAttachments } from './message-attachments';
 import { createSentImageCache } from './sent-image-cache';
 import { OPEN_PAGE_BYTES, OPEN_PAGE_LIMIT, TEAM_SNAPSHOTS, createThreadPageCache } from './thread-page-cache';
 import { compactSublines, infoMark, installTooltips } from './tooltip';
-import { isMac, isWindows, shortcut } from './platform';
+import { commandEnter, isMac, isWindows, shortcut, spokenCommandEnter } from './platform';
 import type { GoalState, GoalAction, CommandPanel } from './command-center';
 import { buildLeadTree, SUBAGENT_RECENT_MS, type ContextUse, type LeadTree, type TreeAgent, type WorkerContext } from './lead-tree.ts';
 import { crownHtml, leadTipFor, leadToggleHtml, progressHtml, treeHtml } from './lead-tree-view';
@@ -1487,7 +1487,7 @@ function promptDescription(): string {
   if (bot) {
     const steer = bot.whileWorking === 'steer';
     enter = `Enter to ${steer ? 'steer current work' : 'queue for after it finishes'}. `
-      + `Command Enter to ${steer ? 'queue for after it finishes' : 'steer now'}.`;
+      + `${spokenCommandEnter} to ${steer ? 'queue for after it finishes' : 'steer now'}.`;
   }
   const references = task && github.connected(task.projectId) ? ', issue, or pull request' : '';
   const apps = task && localTask(task) && appsAvailable() ? ', or a running app' : '';
@@ -2654,6 +2654,10 @@ function applyLiveDelta(current: Stream, { text, liveOffset, liveMsgSeq }: Agent
   return true;
 }
 
+function readLiveText(sessionId: string): Promise<LiveTextSnapshot> {
+  return call<LiveTextSnapshot>('get_messages', { sessionId, liveOnly: true });
+}
+
 function resyncLiveText(id: string, current: Stream, event: AgentEvent): void {
   const pending = current.liveGap;
   current.liveGap = event;
@@ -2661,11 +2665,11 @@ function resyncLiveText(id: string, current: Stream, event: AgentEvent): void {
   setTimeout(async () => {
     try {
       if (state.streams.get(id) !== current) return;
-      const page = await call<MessagePage>('get_messages', { sessionId: id });
+      const snapshot = await readLiveText(id);
       const latest = current.liveGap!;
       current.liveGap = undefined;
-      if (state.streams.get(id) !== current || page.liveText === undefined) return;
-      hydrateLiveText(current, page);
+      if (state.streams.get(id) !== current || snapshot.liveText === undefined) return;
+      hydrateLiveText(current, snapshot);
       if (!applyLiveDelta(current, latest) && latest !== event) resyncLiveText(id, current, latest);
       repaintLiveText(id);
     } catch (error) { current.liveGap = undefined; report(error); }
@@ -5516,7 +5520,7 @@ const QUEUE_ATTACHMENT_HINTS = {
 };
 const STEER_HINTS = {
   text: 'Steer', label: 'Steer the running turn', title: `Steer: send into the running turn (${shortcut('Enter')})`,
-  placeholder: 'Queue a follow-up · ⌘↩ steers now', description: `${QUEUE_PROMPT_DESCRIPTION} Command Enter to steer the running turn.`,
+  placeholder: `Queue a follow-up · ${commandEnter} steers now`, description: `${QUEUE_PROMPT_DESCRIPTION} ${spokenCommandEnter} to steer the running turn.`,
 };
 function queuesWithAttachment(s: Session | undefined): boolean {
   return Boolean(s && hasQueueAttachments(attachments.list(s.id)) && !botForThread() && !remoteOffline(s));
@@ -6033,7 +6037,7 @@ function renderComposer(): void {
   const activeBot = running ? botForThread() : undefined;
   if (prompt && activeBot) {
     const entersSteer = activeBot.whileWorking === 'steer';
-    prompt.placeholder = `Enter ${entersSteer ? 'steers' : 'queues'} for ${activeBot.name} · ⌘↩ ${entersSteer ? 'queues' : 'steers'}`;
+    prompt.placeholder = `Enter ${entersSteer ? 'steers' : 'queues'} for ${activeBot.name} · ${commandEnter} ${entersSteer ? 'queues' : 'steers'}`;
     const action = document.querySelector<HTMLButtonElement>('#composer-area .steer-button');
     if (action) { const label = entersSteer ? 'Queue' : 'Steer'; action.setAttribute('aria-label', `${label} while ${activeBot.name} is working`); action.title = `${label} while ${activeBot.name} is working`; action.querySelector('span')!.textContent = label; }
   }
@@ -7440,11 +7444,14 @@ async function loadSessions({ reconcileStreams = false }: { reconcileStreams?: b
         return;
       }
       const sessionById = new Map(sessions.map(task => [task.id, task]));
-      if (detailResult.status === 'rejected' && !deletedSessions.has(selectedId) && (!reconcileStreams || sessionById.has(selectedId))) throw detailResult.reason;
       const details = detailResult.status === 'fulfilled' ? detailResult.value : null;
       const detailMessage = detailResult.status === 'rejected' ? errorText(detailResult.reason) : '';
-      const selectedMissing = reconcileStreams &&
-        (detailMessage === 'Conversation not found.' || detailMessage === 'Task not found');
+      const notFound = detailMessage === 'Conversation not found.' || detailMessage === 'Task not found';
+      if (detailResult.status === 'rejected' && !deletedSessions.has(selectedId)) {
+        if (sessionById.has(selectedId) || (!reconcileStreams && !reconcileNextSessionsLoad)) throw detailResult.reason;
+        if (reconcileStreams && !notFound && state.sessionId === selectedId && state.generation === generation && session()?.draft) report(detailResult.reason);
+      }
+      const selectedMissing = reconcileStreams && notFound;
       const reconciledIds = new Set<string>();
       if (reconcileStreams) {
         // Rebuild pre-disconnect cards from saved history, even if the host is still running.
@@ -8898,7 +8905,7 @@ const responseHandoff = createResponseHandoff({
  *  (`should_emit_to_desktop`), so the card would wait for the next delta. Overlap with drawn text is trimmed by sequence. */
 function refreshVisibleLive(id: string, reported?: Promise<unknown>): void {
   const current = state.streams.get(id);
-  run(Promise.resolve(reported).then(() => isRunning(id) ? call<LiveTextSnapshot>('get_messages', { sessionId: id }) : undefined).then(snapshot => {
+  run(Promise.resolve(reported).then(() => isRunning(id) ? readLiveText(id) : undefined).then(snapshot => {
     if (snapshot && state.streams.get(id) === current && hydrateThreadLive(id, snapshot)) repaintLiveText(id);
   }));
 }

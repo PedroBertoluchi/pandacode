@@ -1,0 +1,34 @@
+{
+ "tipo": "seguranca",
+ "quando": "2026-12-27T11:17:35.682Z",
+ "arquivos": {
+  "src/btw-panel.ts": "git:77e95b24b471ba33eb002e9ae0a6208e87c41326",
+  "src/main.ts": "git:de60cd9af6d028ca6fda816085cf77ee7d16a857",
+  "src/platform.ts": "git:4585dc6af1fcb296ff8abecf088d56f874998541",
+  "src/preview.ts": "git:90584166395bb641db7584584c34dabc61a32b5b",
+  "src/streaming-markdown.ts": "git:dfcc738b2b70cb6c0803c660b1d0541d0b717c1b",
+  "src/voice-button.ts": "git:5f6fd08de9260192183854699be730fe61a4a892",
+  "src/voice-pill-placement.ts": "git:3be4ab974319c0c7f6de7cb28b157f1ef6b11810",
+  "src/voice-pill.ts": "git:fabf6cb135aae99da5822675e241429e6694432a"
+ },
+ "commit": "f5935bb02334e942c681a46c3ceb1af2e70ed1c1",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "seguranca-portao-final.md",
+  "sha256": "7a5cd9b813614eae23c3d885bdc6413710eafba02ebca1bd09d7de9547cf0401"
+ },
+ "abertos": {
+  "critico": 0,
+  "alto": 0
+ },
+ "controles": {
+  "autenticacao": "conferido",
+  "autorizacao-por-dono": "nao-se-aplica",
+  "regra-no-servidor": "conferido",
+  "limite": "conferido",
+  "entrada": "conferido",
+  "segredos": "conferido",
+  "exposicao": "nao-se-aplica",
+  "backup": "nao-se-aplica"
+ }
+}
