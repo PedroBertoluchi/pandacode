@@ -1,0 +1,20 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-27T22:33:42.458Z",
+ "arquivos": {
+  "src/about-settings.ts": "git:58427d6ab18b6b05eb0db1aa35e8b048db1f84ce",
+  "src/app-updates-policy.ts": "git:44662c5f32f2393c64051b78a7012d984abb8544",
+  "src/app-updates.ts": "git:ba34184c5473f95146059c2d71980b1cd163d69e",
+  "src/settings-recommendations.ts": "git:906dfa1c827f1c36264ef446debd21f6b0d46a1b"
+ },
+ "commit": "8262e923fd87389ccadcd6542d0900709c11715a",
+ "jornadas": [
+  {
+   "nome": "atualizar-so-com-o-pedro-longe",
+   "comando": "node --test tests/app-updates.test.mjs",
+   "saida": 0,
+   "sha256": "8b1652aef31f8100eb0b288c68c8211f3d1e19c68f6c426d5efdf0f727457493",
+   "reprovaSemMudanca": true
+  }
+ ]
+}
