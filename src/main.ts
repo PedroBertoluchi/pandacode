@@ -6490,19 +6490,25 @@ async function saveBoardTaskForm(form: HTMLFormElement, data: FormData): Promise
   renderNavigation();
 }
 async function changeBoardStage(stage: 'review' | 'completed'): Promise<void> {
-  const s = session(); if (s) await changeTaskStage(s, stage);
+  const s = session(); if (!s) return;
+  const failure = await changeTaskStage(s, stage);
+  if (failure) notifySettledWithWorktree(s.id, failure);
 }
 /** Settle or reopen any task. Settling a worktree task first offers to remove its clean checkout
  * (unless `offer` is false: the caller already dealt with it). */
-async function changeTaskStage(s: Session, stage: TaskStage, offer = true): Promise<void> {
+async function changeTaskStage(s: Session, stage: TaskStage, offer = true): Promise<string | undefined> {
   if (isRunning(s.id) || configuringSession(s.id)) return;
-  let removedWorktree = false;
+  let removedWorktree = false, failure: string | undefined;
   if (stage === 'completed' && offer && s.worktreePath) {
-    const selected = s.id === state.sessionId;
     const decision = await worktrees.cleanupOffer(s, 'complete');
     if (!decision.proceed) return;
-    if (decision.remove) { await worktrees.remove(s); removedWorktree = true; }
-    if (selected ? session()?.id !== s.id : !state.sessions.some(task => task.id === s.id) || isRunning(s.id) || configuringSession(s.id)) return;
+    if (decision.remove) {
+      try { await worktrees.remove(s); removedWorktree = true; } catch (error) { failure = removalFailure(error); }
+    }
+    if (!taskOf(s.id) || isRunning(s.id) || configuringSession(s.id)) {
+      if (failure) throw new Error(failure);
+      return;
+    }
   }
   configuringSessions.add(s.id);
   try {
@@ -6517,7 +6523,12 @@ async function changeTaskStage(s: Session, stage: TaskStage, offer = true): Prom
       void design.syncThreadTab();
     }
     if (s.id === state.sessionId) renderComposer();
+    return failure;
   } finally { configuringSessions.delete(s.id); renderNavigation(); renderBoardView(); }
+}
+function notifySettledWithWorktree(id: string, failure: string, undo?: () => void): void {
+  const retry: ToastAction = { label: 'Retry', run: () => run(retrySettledRemoval(id)) };
+  notify(`Task settled. ${failure}`, undo ? [retry, { label: 'Undo', run: undo, quiet: true }] : retry, { tone: 'warn' });
 }
 function taskDescriptionPreview(text: string): string {
   if (text.length <= TASK_DESCRIPTION_PREVIEW_LENGTH) return text;
@@ -6590,7 +6601,7 @@ async function maybeAutoSettle(id: string, link: TaskLink, prevState: string | n
     if (autoSettleRemoveEnabled() && settled.worktreePath) {
       const status = await call<WorktreeStatus | null>('worktree_status', { sessionId: id, attended: true }).catch(() => null);
       const current = taskOf(id);
-      if (status && current && taskStage(current) === 'completed' && shouldRemoveWorktree({ removeEnabled: true, exists: status.exists, clean: status.clean, merged: status.merged, hasUpstream: status.hasUpstream, ahead: status.ahead })) {
+      if (status && current && taskStage(current) === 'completed' && shouldRemoveWorktree({ removeEnabled: true, exists: status.removable, clean: status.clean, merged: status.merged, hasUpstream: status.hasUpstream, ahead: status.ahead })) {
         try { if (await removeSettledWorktree(id)) removed = ' · worktree removed'; } catch (error) { removeFailed = true; removed = `. ${removalFailure(error)}`; }
       }
     }
@@ -10900,15 +10911,17 @@ function sidebarTaskAction(kind: 'complete' | 'reopen' | 'delete', id: string): 
   else {
     // Undo puts back exactly what settling took away: the stage and the unread mark.
     const before = taskStage(task), unread = unreviewed?.has(id) ?? false;
-    run(changeTaskStage(task, kind === 'complete' ? 'completed' : 'review').then(() => {
+    run(changeTaskStage(task, kind === 'complete' ? 'completed' : 'review').then(failure => {
       const saved = current();
-      if (kind === 'complete' && saved && taskStage(saved) === 'completed') notify('Task settled', () => {
+      if (kind !== 'complete' || !saved || taskStage(saved) !== 'completed') return;
+      const undo = () => {
         const again = current(); if (!again) return;
         run(changeTaskStage(again, before).then(() => {
           if (!unread || id === state.sessionId) return;
           (unreviewed ??= readCollapsed(localStorage, UNREVIEWED_KEY)).add(id); saveUnreviewed(); renderNavigation();
         }));
-      });
+      };
+      if (failure) notifySettledWithWorktree(id, failure, undo); else notify('Task settled', undo);
     }));
   }
 }

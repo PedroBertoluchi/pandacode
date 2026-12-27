@@ -116,9 +116,89 @@ test('settling a clean worktree task offers removal and reports a kept unmerged 
   await expect(page.locator('.composer-area')).toContainText('This task is settled.');
 });
 
+const settleWorktree = async (page: Page, branch: string) => {
+  await page.locator('.new-task-button').click();
+  await chip(page).click();
+  await menu(page).getByRole('menuitem', { name: /Work in a new worktree/ }).click();
+  await page.locator('#dialog').getByRole('textbox', { name: 'Branch name', exact: true }).fill(branch);
+  await page.locator('#dialog').getByRole('button', { name: 'Use a worktree', exact: true }).click();
+  await expect(page.locator('#dialog')).toBeHidden();
+  await page.locator('#task-menu-trigger').click();
+  await page.getByRole('dialog', { name: 'Task actions', exact: true }).getByRole('menuitem', { name: 'Settle task', exact: true }).click();
+};
+
+for (const [state, exists] of [['missing', false], ['locked or not registered in the project', true]] as const) {
+  test(`settling a task whose worktree is ${state} asks nothing and removes nothing`, async ({ page }) => {
+    await probe(page, `
+      if (command === 'worktree_status') return { exists: ${exists}, removable: false, branch: 'pandacode/stuck', changes: 0, clean: true, hasUpstream: false, ahead: 0, merged: true };
+      if (command === 'remove_worktree') throw new Error('This folder is not a worktree of the project.');
+    `);
+    await settleWorktree(page, 'stuck');
+    await expect(page.locator('.composer-area')).toContainText('This task is settled.');
+    await expect(page.getByRole('dialog', { name: 'Settle task', exact: true })).toHaveCount(0);
+    expect(await calls(page, 'remove_worktree')).toHaveLength(0);
+    expect((await calls(page, 'set_task_stage')).at(-1).args).toMatchObject({ stage: 'completed' });
+    await expect(page.locator('#toast')).not.toContainText('Couldn’t');
+  });
+}
+
+test('a worktree that cannot be removed never stops the task from settling, and Retry removes it', async ({ page }) => {
+  await probe(page, `
+    if (command === 'remove_worktree' && !window.__removable) throw new Error('The folder is open in another program.');
+  `);
+  await settleWorktree(page, 'held');
+  const dialog = page.getByRole('dialog', { name: 'Settle task', exact: true });
+  await dialog.getByRole('checkbox', { name: /Remove the worktree folder/ }).check();
+  await dialog.getByRole('button', { name: 'Settle task', exact: true }).click();
+  await expect(page.locator('.composer-area')).toContainText('This task is settled.');
+  const toast = page.locator('#toast');
+  await expect(toast).toContainText('Task settled. Couldn’t remove the worktree: The folder is open in another program.');
+  await page.evaluate(() => { (window as any).__removable = true; });
+  await toast.getByRole('button', { name: 'Retry' }).click();
+  await expect(toast).toContainText('Worktree removed');
+  expect(await calls(page, 'remove_worktree')).toHaveLength(2);
+});
+
+test('opening another thread while the worktree is removed still settles the task', async ({ page }) => {
+  await probe(page, `
+    if (command === 'remove_worktree') await new Promise(resolve => { window.__finishRemoval = resolve; });
+  `);
+  await settleWorktree(page, 'slow');
+  const id = await page.locator('#prompt').getAttribute('data-session-id');
+  const dialog = page.getByRole('dialog', { name: 'Settle task', exact: true });
+  await dialog.getByRole('checkbox', { name: /Remove the worktree folder/ }).check();
+  await dialog.getByRole('button', { name: 'Settle task', exact: true }).click();
+  await expect.poll(async () => (await calls(page, 'remove_worktree')).length).toBe(1);
+  await page.locator('.task-item[data-id="session-1"]').click();
+  await expect(page.locator('#prompt')).toHaveAttribute('data-session-id', 'session-1');
+  await page.evaluate(() => (window as any).__finishRemoval());
+  await expect.poll(async () => (await calls(page, 'set_task_stage')).map(call => call.args)).toContainEqual({ sessionId: id, stage: 'completed' });
+});
+
+test('settling from the sidebar keeps Undo next to Retry when the worktree stays', async ({ page }) => {
+  await probe(page, `
+    if (!window.__seeded) {
+      window.__seeded = true;
+      worktreeGit.set('/Users/you/Projects/orbit-worktrees/held', { branch: 'pandacode/held', isRepo: true, files: [] });
+      Object.assign(sessions.find(task => task.id === 'session-1'), { worktreePath: '/Users/you/Projects/orbit-worktrees/held', worktreeBranch: 'pandacode/held' });
+    }
+    if (command === 'remove_worktree') throw new Error('The folder is open in another program.');
+  `);
+  await page.locator('.task-item[data-id="session-1"]').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Settle', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Settle task', exact: true });
+  await dialog.getByRole('checkbox', { name: /Remove the worktree folder/ }).check();
+  await dialog.getByRole('button', { name: 'Settle task', exact: true }).click();
+  const toast = page.locator('#toast');
+  await expect(toast).toContainText('Task settled. Couldn’t remove the worktree: The folder is open in another program.');
+  await expect(toast.getByRole('button', { name: 'Retry' })).toBeVisible();
+  await toast.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.locator('.composer-area')).not.toContainText('This task is settled.');
+});
+
 test('a dirty worktree is never removed and cancel keeps the task active', async ({ page }) => {
   await probe(page, `
-    if (command === 'worktree_status') return { exists: true, branch: 'pandacode/dirty', changes: 2, clean: false, hasUpstream: false, ahead: 1, merged: false };
+    if (command === 'worktree_status') return { exists: true, removable: true, branch: 'pandacode/dirty', changes: 2, clean: false, hasUpstream: false, ahead: 1, merged: false };
   `);
   await page.locator('.new-task-button').click();
   await chip(page).click();

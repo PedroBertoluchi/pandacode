@@ -58,9 +58,9 @@ impl WindowsDir {
         )))
     }
     pub(crate) fn open_one(path: &Path) -> std::io::Result<fs::File> {
-        Self::open_one_with_delete(path, is_removal_root(path))
+        Self::open_one_sharing(path, is_removal_root(path), false)
     }
-    fn open_one_with_delete(path: &Path, removable: bool) -> std::io::Result<fs::File> {
+    fn open_one_sharing(path: &Path, share_delete: bool, delete: bool) -> std::io::Result<fs::File> {
         use std::os::windows::{ffi::OsStrExt, fs::MetadataExt, io::FromRawHandle};
         #[link(name = "kernel32")]
         unsafe extern "system" {
@@ -78,8 +78,8 @@ impl WindowsDir {
         let handle = unsafe {
             CreateFileW(
                 path.as_ptr(),
-                0x80000000 | if removable { 0x10000 } else { 0 },
-                if removable { 7 } else { 3 },
+                0x80000000 | if delete { 0x10000 } else { 0 },
+                if share_delete { 7 } else { 3 },
                 std::ptr::null_mut(),
                 3,
                 0x02000000 | 0x00200000,
@@ -104,8 +104,7 @@ impl WindowsDir {
         let mut pins = Vec::new();
         let mut parent: Option<PathBuf> = None;
         for path in chain {
-            let removable = is_removal_root(path);
-            let file = match Self::open_one_with_delete(path, removable) {
+            let file = match Self::open_one(path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
                 Err(error) => return Err(error.to_string()),
@@ -343,15 +342,47 @@ pub(crate) fn owned_by_current_windows_user(file: &fs::File) -> bool {
 }
 
 pub(crate) fn delete_by_handle(file: &fs::File) -> Result<()> {
+    set_delete_by_handle(file, true)
+}
+
+#[cfg(windows)]
+fn set_delete_by_handle(file: &fs::File, delete: bool) -> Result<()> {
     use windows::Win32::Storage::FileSystem::{FileDispositionInfo, FILE_DISPOSITION_INFO};
 
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: delete };
     set_file_information(
         file,
         FileDispositionInfo.0,
         (&disposition as *const FILE_DISPOSITION_INFO).cast(),
         std::mem::size_of_val(&disposition) as u32,
     )
+}
+
+#[cfg(windows)]
+fn set_disposition(file: &fs::File, flags: u32) -> Result<()> {
+    const FILE_DISPOSITION_INFO_EX: i32 = 21;
+    set_file_information(
+        file,
+        FILE_DISPOSITION_INFO_EX,
+        (&flags as *const u32).cast(),
+        std::mem::size_of::<u32>() as u32,
+    )
+}
+
+#[cfg(windows)]
+fn delete_tree_entry(file: &fs::File) -> Result<()> {
+    const DELETE_POSIX_IGNORE_READONLY: u32 = 0x1 | 0x2 | 0x10;
+    set_disposition(file, DELETE_POSIX_IGNORE_READONLY).or_else(|_| delete_by_handle(file))
+}
+
+#[cfg(windows)]
+fn check_file_deletable(file: &fs::File) -> Result<()> {
+    const DELETE_CHECK_IMAGE_IGNORE_READONLY: u32 = 0x1 | 0x4 | 0x10;
+    if set_disposition(file, DELETE_CHECK_IMAGE_IGNORE_READONLY).is_ok() {
+        return set_disposition(file, 0);
+    }
+    set_delete_by_handle(file, true)?;
+    set_delete_by_handle(file, false)
 }
 
 /// Open exactly one child relative to a live directory handle, never through a pathname.
@@ -553,6 +584,26 @@ fn child_names(file: &fs::File) -> Result<Vec<std::ffi::OsString>> {
 }
 
 #[cfg(windows)]
+fn check_directory_deletable(file: &fs::File, depth: usize) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    if depth > 256 {
+        return Err("Worktree directory nesting exceeds 256 levels.".into());
+    }
+    for name in child_names(file)? {
+        let child = open_relative(file, &name, true)
+            .map_err(|error| format!("{}: {error}", name.to_string_lossy()))?;
+        let metadata = child.metadata().map_err(|e| e.to_string())?;
+        if metadata.is_dir() && metadata.file_attributes() & 0x400 == 0 {
+            check_directory_deletable(&child, depth + 1)?;
+        } else if metadata.is_file() {
+            check_file_deletable(&child)
+                .map_err(|error| format!("{}: {error}", name.to_string_lossy()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn clear_directory_by_handle(file: &fs::File, depth: usize) -> Result<()> {
     use std::os::windows::fs::MetadataExt;
     if depth > 256 {
@@ -564,7 +615,7 @@ fn clear_directory_by_handle(file: &fs::File, depth: usize) -> Result<()> {
         if metadata.is_dir() && metadata.file_attributes() & 0x400 == 0 {
             clear_directory_by_handle(&child, depth + 1)?;
         }
-        delete_by_handle(&child)?;
+        delete_tree_entry(&child)?;
     }
     Ok(())
 }
@@ -594,7 +645,12 @@ impl WindowsDir {
     }
 
     pub(crate) fn remove_contents_and_self(&self) -> Result<()> {
-        clear_directory_by_handle(&self.file, 0)?;
-        delete_by_handle(&self.file)
+        let root = Self::open_one_sharing(&self.canonical, true, true).map_err(|e| e.to_string())?;
+        if Self::file_identity(&root)? != self.identity {
+            return Err(CHECKOUT_CHANGED.into());
+        }
+        check_directory_deletable(&root, 0)?;
+        clear_directory_by_handle(&root, 0)?;
+        delete_tree_entry(&root)
     }
 }
