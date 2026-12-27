@@ -1,0 +1,31 @@
+{
+ "tipo": "seguranca",
+ "quando": "2026-12-27T12:18:20.199Z",
+ "arquivos": {
+  "mobile/src/connect/client.ts": "git:61d669cc7c6c13915b5b740a7ca71c6dc6098607",
+  "mobile/src/connect/resume-send.ts": "git:a7e66d722bdce984e1be8e45777497ba241c5488",
+  "mobile/src/store/inbox.ts": "git:c1351f3f3dccb60650328b83bd6a44a822b82526",
+  "mobile/src/store/render-recovery.ts": "git:c4efe7eb515aabff2041e5aa1642b89f31a1dbd3",
+  "mobile/src/store/turns.ts": "git:80fe9cb8f25610e24a0796d58f6070be603d4f05"
+ },
+ "commit": "629dea9b70e168dd46854b8d34e180e3f6696774",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "revisao-seguranca.md",
+  "sha256": "8a4de0976683c794d74abebe810e4dadc623605c7d0e4eb097494ef41149ecf2"
+ },
+ "abertos": {
+  "critico": 0,
+  "alto": 0
+ },
+ "controles": {
+  "autenticacao": "conferido",
+  "autorizacao-por-dono": "nao-se-aplica",
+  "regra-no-servidor": "conferido",
+  "limite": "conferido",
+  "entrada": "conferido",
+  "segredos": "conferido",
+  "exposicao": "nao-se-aplica",
+  "backup": "nao-se-aplica"
+ }
+}
