@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { newTaskLabel } from './helpers/new-task';
 import { type CrashWindow, crashed, leftOver, when, calls, stored, ready, selected, openGeneral, INTERRUPTED, INTERRUPTED_SHORT, RELOADED, PAUSED, pausedLead, NOTHING, RELOADED_AGAIN, STOPPED_BEFORE, resume, deadWindow, noticeReady, held, heldNoOther, heldNotLast, interruptedTasks, OPEN_NAVIGATION } from './crash-recovery-helpers';
 
 /** What a launch restores: drafts, the open thread, and the threads it keeps closed after a crash
@@ -30,7 +31,7 @@ export function launchRestoreTests(): void {
       const newTaskKeys = () => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('pandacode.draft:new:')));
       const kept = async () => { const [key] = await newTaskKeys(); return key ? JSON.parse((await stored(page, key)) ?? '{}').text : null; };
       const openNewTask = async () => {
-        await page.getByRole('button', { name: 'New task ⌘ N', exact: true }).click();
+        await page.getByRole('button', { name: newTaskLabel, exact: true }).click();
         await expect(page.getByRole('heading', { name: /^What should we build in/ })).toBeVisible();
       };
       const prompt = page.getByRole('textbox', { name: 'Message your coding agent', exact: true });
@@ -68,7 +69,7 @@ export function launchRestoreTests(): void {
       const prompt = page.getByRole('textbox', { name: 'Message your coding agent', exact: true });
       await page.goto('/');
       await ready(page);
-      await page.getByRole('button', { name: 'New task ⌘ N', exact: true }).click();
+      await page.getByRole('button', { name: newTaskLabel, exact: true }).click();
       await expect(page.getByRole('heading', { name: /^What should we build in/ })).toBeVisible();
       await prompt.fill(PROMPT);
       await prompt.press('Enter');
@@ -85,7 +86,7 @@ export function launchRestoreTests(): void {
     test('clearing a New task’s text removes it from storage', async ({ page }) => {
       await page.goto('/');
       await ready(page);
-      await page.getByRole('button', { name: 'New task ⌘ N', exact: true }).click();
+      await page.getByRole('button', { name: newTaskLabel, exact: true }).click();
       await expect(page.getByRole('heading', { name: /^What should we build in/ })).toBeVisible();
       const prompt = page.getByRole('textbox', { name: 'Message your coding agent', exact: true });
       const keys = () => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('pandacode.draft:new:')));

@@ -7444,11 +7444,13 @@ async function loadSessions({ reconcileStreams = false }: { reconcileStreams?: b
         return;
       }
       const sessionById = new Map(sessions.map(task => [task.id, task]));
-      if (detailResult.status === 'rejected' && !deletedSessions.has(selectedId) && (!reconcileStreams || sessionById.has(selectedId))) throw detailResult.reason;
       const details = detailResult.status === 'fulfilled' ? detailResult.value : null;
       const detailMessage = detailResult.status === 'rejected' ? errorText(detailResult.reason) : '';
-      const selectedMissing = reconcileStreams &&
-        (detailMessage === 'Conversation not found.' || detailMessage === 'Task not found');
+      const notFound = detailMessage === 'Conversation not found.' || detailMessage === 'Task not found';
+      const rechecking = reconcileNextSessionsLoad && notFound;
+      if (detailResult.status === 'rejected' && !deletedSessions.has(selectedId) &&
+          (sessionById.has(selectedId) || (!reconcileStreams && !rechecking))) throw detailResult.reason;
+      const selectedMissing = reconcileStreams && notFound;
       const reconciledIds = new Set<string>();
       if (reconcileStreams) {
         // Rebuild pre-disconnect cards from saved history, even if the host is still running.

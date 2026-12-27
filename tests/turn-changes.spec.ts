@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { newTaskLabel } from './helpers/new-task';
 
 const transcript = (page: Page) => page.getByRole('log', { name: 'Conversation', exact: true });
 const review = (page: Page) => page.locator('.change-review-dialog');
@@ -124,7 +125,7 @@ test.describe('turn changes', () => {
       await expect(start).toBeVisible();
       await pause(); await start.click();
     } else {
-      await page.getByRole('button', { name: 'New task ⌘ N', exact: true }).click();
+      await page.getByRole('button', { name: newTaskLabel, exact: true }).click();
       await expect(page.getByRole('heading', { name: /^What should we build in/ })).toBeVisible();
       await expect(page.locator('#prompt')).toBeEnabled();
       await page.locator('#prompt').fill('Sample change with a saved diff'); await pause(); await page.locator('#prompt').press('Enter');

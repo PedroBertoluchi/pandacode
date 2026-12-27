@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { newTaskLabel } from './helpers/new-task';
 
 type View = 'conversation' | 'board';
 const prompt = (page: Page) => page.getByRole('textbox', { name: 'Message your coding agent', exact: true });
@@ -99,7 +100,7 @@ async function startTurn(page: Page, view: View, expandActivity = true): Promise
     await page.locator('#dialog').getByRole('button', { name: 'Add to pending', exact: true }).click();
     await page.getByRole('region', { name: 'Task details', exact: true }).getByRole('button', { name: 'Start task', exact: true }).click();
   } else {
-    await page.getByRole('button', { name: 'New task ⌘ N', exact: true }).click();
+    await page.getByRole('button', { name: newTaskLabel, exact: true }).click();
     await expect(page.getByRole('heading', { name: /^What should we build in/ })).toBeVisible();
     await expect(prompt(page)).toBeEnabled();
     await prompt(page).fill('Controlled streaming response');
@@ -540,11 +541,19 @@ test.describe('streamed responses', () => {
       await expect(retained).toBeVisible();
       await expect(retained).toHaveText('The completed response must remain readable.');
       await expect(page.getByRole('button', { name: 'Stop task', exact: true })).toBeHidden();
-      await expect(prompt(page)).toBeDisabled();
+      const send = page.getByRole('button', { name: 'Send message', exact: true });
+      await expect(prompt(page)).toBeEditable();
+      await prompt(page).fill('Draft during recovery');
+      await expect(send).toBeDisabled();
+      await expect(send).toHaveAccessibleDescription(/Retry loading response/);
+      await prompt(page).press('Enter');
+      await expect(prompt(page)).toHaveValue('Draft during recovery');
       await page.evaluate(() => { (window as any).__streamFailMessages = null; });
       await retry.click();
       await expect(retry).toBeHidden();
       await expect(prompt(page)).toBeEnabled();
+      await expect(prompt(page)).toHaveValue('Draft during recovery');
+      await expect(send).toBeEnabled();
       await expect(transcript(page).locator('.agent-message')).toHaveCount(1);
       await expect(transcript(page).locator('.agent-message .message-content')).toHaveText('The completed response must remain readable.');
     });
