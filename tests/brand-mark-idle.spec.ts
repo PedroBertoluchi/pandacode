@@ -87,6 +87,20 @@ const untilRestBlinks = (page: Page) => expect.poll(() => page.evaluate(() => {
 test.describe('brand mark at idle', () => {
   test.describe.configure({ timeout: 120_000 });
 
+  test('the mark loads when macOS initially hides the narrow sidebar name', async ({ page }) => {
+    await page.route('/', async route => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace('<html ', '<html data-native-platform="macos" ');
+      await route.fulfill({ response, body });
+    });
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('html')).toHaveAttribute('data-native-platform', 'macos');
+    const sidebar = page.locator('#workspace-sidebar');
+    await expect(sidebar).toBeVisible();
+    expect(await sidebar.evaluate(el => el.clientWidth)).toBeLessThanOrEqual(279);
+    await expect(brand(page)).toHaveAttribute('data-brand-ready', '', { timeout: 15_000 });
+  });
+
   for (const phase of ['startup show', 'rest blinks'] as const) test(`no animation frames while the window is blurred during the ${phase}; focus resumes them`, async ({ page }) => {
     await open(page, phase === 'rest blinks');
     await setIdleAfter(page, 1e9);
