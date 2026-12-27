@@ -265,15 +265,16 @@ for (const edited of [false, true]) {
       await prompt(page).fill('A newer unsent follow-up.');
     } else {
       await expect.poll(() => page.evaluate(() => typeof (window as any).__concurrent.releaseSnapshot['session-1'])).toBe('function');
-      await expect(prompt(page)).toBeDisabled();
+      await expect(prompt(page)).toBeEditable();
+      await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeDisabled();
       // Only the returning selection's snapshot is held. Follow-up reads must not replace its release callback.
       await page.evaluate(() => { delete (window as any).__concurrent.holdSnapshot['session-1']; });
     }
     await page.evaluate(() => (window as any).__concurrent.releaseReads['session-1']());
     await expect(page.getByRole('button', { name: 'Stop task', exact: true })).toBeVisible();
-    // The prompt waits for held history, then stays open during the run so follow-ups can be queued.
     if (!edited) {
-      await expect(prompt(page)).toBeDisabled();
+      await expect(prompt(page)).toBeEditable();
+      await expect(page.locator('#composer .steer-button')).toHaveAttribute('aria-disabled', 'true');
       await page.evaluate(() => (window as any).__concurrent.releaseSnapshot['session-1']());
     }
     await expect(prompt(page)).toBeEnabled();

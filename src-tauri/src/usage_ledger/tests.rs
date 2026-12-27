@@ -522,7 +522,7 @@ fn regenerate_price_snapshot() {
 }
 
 #[test]
-fn repeated_claude_replies_are_stored_once_and_old_caches_drop_them_on_load() {
+fn repeated_claude_replies_are_stored_once_and_counted_once_in_old_caches() {
     let record = |key: Option<u64>| Record { key, hour: 1, model: "m".into(), class: 0, input: 1, cache_read: 0, cache_write: 0, cache_write_1h: 0, output: 1, logged_cost: None };
     let mut records = Vec::new();
     for key in [Some(7), Some(7), None, None, Some(8), Some(7)] {
@@ -530,13 +530,19 @@ fn repeated_claude_replies_are_stored_once_and_old_caches_drop_them_on_load() {
     }
     assert_eq!(records.iter().map(|r| r.key).collect::<Vec<_>>(), vec![Some(7), None, None, Some(8)]);
 
-    let path = std::env::temp_dir().join(format!("pandacode-ledger-dupes-{}.json", uuid::Uuid::new_v4()));
+    let path = std::env::temp_dir().join(format!("pandacode-ledger-dupes-{}.sqlite3", uuid::Uuid::new_v4()));
     let entry = FileEntry { agent: Some(Agent::Claude), records: vec![record(Some(7)), record(Some(7)), record(Some(9))], ..FileEntry::default() };
     let codex = FileEntry { agent: Some(Agent::Codex), records: vec![record(None), record(None)], ..FileEntry::default() };
     let cache = Cache { version: CACHE_VERSION, files: HashMap::from([("a".to_string(), entry), ("b".to_string(), codex)]) };
     assert!(save_cache(&path, &cache));
     let loaded = load_cache(&path);
     let _ = std::fs::remove_file(&path);
-    assert_eq!(loaded.files["a"].records.len(), 2);
-    assert_eq!(loaded.files["b"].records.len(), 2);
+    for name in ["a", "b"] {
+        assert_eq!(loaded.files[name].records, cache.files[name].records);
+    }
+    let ledger = aggregate(&loaded, &book(), 0, 1, None);
+    assert_eq!(ledger.rows.iter().map(|row| row.2).sum::<u64>(), 4);
+    assert_eq!(ledger.rows.iter().map(|row| row.5).sum::<u64>(), 4);
+    let usage = task_usage_from_cache(&loaded, &["a".into()], 0);
+    assert_eq!((usage.input, usage.output, usage.replies), (2, 2, 2));
 }

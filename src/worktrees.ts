@@ -219,7 +219,7 @@ export function createWorktrees(host: WorktreeHost) {
     if (!session.worktreePath) return Promise.resolve({ proceed: true, remove: false });
     return host.call<WorktreeStatus>('worktree_status', { sessionId: session.id, attended: true }).catch(() => undefined).then(status => new Promise<CleanupDecision>(resolve => {
       if (!status) { resolve({ proceed: true, remove: false }); return; }
-      if (!status.exists && intent !== 'remove') { resolve({ proceed: true, remove: false }); return; }
+      if (!status.removable && intent !== 'remove') { resolve({ proceed: true, remove: false }); return; }
       const verb = intent === 'complete' ? 'Settle task' : 'Remove worktree';
       const branch = status.branch || session.worktreeBranch || 'its branch';
       const unpublished = !status.merged && (!status.hasUpstream || status.ahead > 0);

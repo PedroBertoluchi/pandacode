@@ -97,8 +97,17 @@ test('guarded sheets leave only through JS on Android; iOS keeps the form sheet'
   // Task info guards its goal edit too: an iOS fitToContents sheet, an Android modal (spread last).
   assert.match(layout, /name="task-info" options=\{\{ \.\.\.sheet, sheetAllowedDetents: 'fitToContents'[^\n]*\.\.\.androidModal \}\}/);
   // Every SHEET_SCREENS sheet that guards a draft is covered by that one table.
+  assert.match(layout, /name="new-task" options=\{\{ \.\.\.guardedSheet,/, 'New task must keep Start visible above the Android keyboard');
   const sheets = screenTable(layout, 'SHEET_SCREENS');
   for (const name of ['rename', 'commit', 'new-pull', 'new-schedule', 'btw', 'add-project']) assert.ok(sheets.includes(name), name);
+});
+
+test('New task navigation stays bound to the current Android activity', () => {
+  for (const screen of ['(tabs)/inbox/index.tsx', 'new-task.tsx', '../ui/NewThread.tsx', '../ui/Composer.tsx']) {
+    const source = readFileSync(new URL(screen, app), 'utf8');
+    assert.match(source, /const router = useRouter\(\)/, screen);
+    assert.doesNotMatch(source, /import \{[^}]*\brouter\b[^}]*\} from 'expo-router'/, screen);
+  }
 });
 
 test('New task exposes its header outside the Android bottom sheet and both entry points serialize submission', () => {
@@ -108,14 +117,6 @@ test('New task exposes its header outside the Android bottom sheet and both entr
     const file = readFileSync(new URL(name, app), 'utf8');
     assert.match(file, /submitNewTask\(async \(\) => \{\s+if \(!ready\) return;/);
     assert.match(file, /!clearSubmittedDraft\(prompt\) \|\| !navigation.isFocused\(\)/);
-  }
-});
-
-test('New task uses the mounted router even after Android recreates the activity', () => {
-  for (const name of ['(tabs)/inbox/index.tsx', 'new-task.tsx', '../ui/NewThread.tsx', '../ui/Composer.tsx']) {
-    const file = readFileSync(new URL(name, app), 'utf8');
-    assert.match(file, /const router = useRouter\(\)/);
-    assert.doesNotMatch(file, /import \{[^}]*\brouter\b[^}]*\} from 'expo-router'/);
   }
 });
 

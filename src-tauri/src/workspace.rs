@@ -2850,6 +2850,7 @@ fn worktree_entry(gate: &Gate, root: &Path, path: &Path) -> Result<Option<Worktr
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeStatus {
     pub exists: bool,
+    pub removable: bool,
     pub branch: String,
     pub changes: u32,
     pub clean: bool,
@@ -2875,6 +2876,7 @@ pub fn worktree_status(
             .unwrap_or_default();
         return Ok(WorktreeStatus {
             exists: false,
+            removable: false,
             branch,
             changes: 0,
             clean: true,
@@ -2885,6 +2887,7 @@ pub fn worktree_status(
     }
     let in_path = Gate::read(path, trust)?;
     let in_main = Gate::read(main, trust)?;
+    let removable = worktree_entry(&in_main, main, path)?.is_some_and(|entry| !entry.locked);
     let mut branch = current_branch_in(&in_path, path)?;
     if branch.is_empty() {
         branch = stored_branch.unwrap_or_default().to_string();
@@ -2908,6 +2911,7 @@ pub fn worktree_status(
     let merged = !branch.is_empty() && in_main.git(main, &["merge-base", "--is-ancestor", &branch, "HEAD"], 8192)?.status.success();
     Ok(WorktreeStatus {
         exists: true,
+        removable,
         branch,
         changes,
         clean: changes == 0 || status.truncated,
@@ -5582,6 +5586,43 @@ mod tests {
         assert!(path.join(".git").is_file());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_worktree_another_program_is_in_is_left_whole_and_removable_later() {
+        let f = Fixture::new(true);
+        fs::create_dir(f.root.join("src")).unwrap();
+        fs::write(f.root.join("base.txt"), "base").unwrap();
+        fs::write(f.root.join("src/app.txt"), "app").unwrap();
+        git_stage(&f.root, vec!["base.txt".into(), "src/app.txt".into()], true, Trust::Desktop).unwrap();
+        git_commit(&f.root, "Base commit".into(), Trust::Desktop).unwrap();
+        let path = create_worktree(&f.root, "occupied".into()).unwrap();
+        fs::write(f.root.join(".git/info/exclude"), "tool.exe\n").unwrap();
+        let ping = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/PING.EXE");
+        let tool = path.join("tool.exe");
+        fs::copy(&ping, &tool).unwrap();
+        for (program, occupied) in [(&ping, path.clone()), (&ping, path.join("src")), (&tool, f.base.clone())] {
+            let mut occupant = Command::new(git_path(program))
+                .args(["-n", "60", "127.0.0.1"])
+                .current_dir(git_path(&occupied))
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let refused = remove_worktree(&f.root, &path, None, true);
+            occupant.kill().unwrap();
+            occupant.wait().unwrap();
+            assert!(refused.is_err(), "{} in {}", program.display(), occupied.display());
+            for kept in [".git", "base.txt", "src/app.txt", "tool.exe"] {
+                assert!(path.join(kept).is_file(), "{kept} went with {} in {}", program.display(), occupied.display());
+            }
+        }
+        let read_only = path.join("src/app.txt");
+        let mut permissions = fs::metadata(&read_only).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&read_only, permissions).unwrap();
+        let removal = remove_worktree(&f.root, &path, None, true).unwrap();
+        assert!(removal.removed && removal.branch_deleted && !path.exists());
+    }
+
     #[test]
     fn worktree_is_a_sibling_and_does_not_overwrite_existing_paths() {
         let f = Fixture::new(true);
@@ -5989,6 +6030,28 @@ mod tests {
         assert!(removal.removed && removal.branch_deleted && removal.note.is_empty());
         assert!(!ref_exists(&Gate::Open, &f.root, "refs/heads/pandacode/lifecycle").unwrap());
         assert!(remove_worktree(&f.root, &f.root, None, false).is_err());
+    }
+
+    #[test]
+    fn worktree_status_offers_removal_only_when_removal_can_run() {
+        let f = Fixture::new(true);
+        let created = create_worktree_with(&f.root, "offer", None, false).unwrap();
+        let status = || worktree_status(&f.root, &created.path, Some("pandacode/offer"), Trust::Desktop).unwrap();
+        assert!(status().exists && status().removable);
+
+        f.git(&["worktree", "lock", "--", created.path.to_str().unwrap()]);
+        assert!(status().exists && !status().removable, "a locked worktree");
+        f.git(&["worktree", "unlock", "--", created.path.to_str().unwrap()]);
+        assert!(status().removable);
+
+        let other = Fixture::new(true);
+        let foreign = create_worktree_with(&other.root, "foreign", None, false).unwrap();
+        let unregistered = worktree_status(&f.root, &foreign.path, None, Trust::Desktop).unwrap();
+        assert!(unregistered.exists && !unregistered.removable, "a worktree of another repository");
+        assert_eq!(remove_worktree(&f.root, &foreign.path, None, false).unwrap_err(), "This folder is not a worktree of the project.");
+
+        fs::remove_dir_all(&created.path).unwrap();
+        assert!(!status().exists && !status().removable, "a missing folder");
     }
 
     #[test]

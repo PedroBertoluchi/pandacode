@@ -267,6 +267,8 @@ html[data-theme] .workspace .conversation-pane .composer-tray :is(#team-trigger,
   .composer-tray .composer-context>.composer-local[data-checkout="local"]{display:none}
 }
 @container composer (max-width:400px){
+  .conversation-pane #composer:not([data-voice-compact]) .composer-input{flex-wrap:wrap;justify-content:flex-end}
+  .conversation-pane #composer:not([data-voice-compact]) .composer-input textarea{flex-basis:100%}
   /* thread-tiles.css hides the branch name here. Release its space back to the model. */
   .composer-tray .composer-context>.branch-chip{flex:none;min-width:var(--tray-slot);justify-content:center}
 }

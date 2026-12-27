@@ -126,8 +126,8 @@ function TrayMeasure({ children, onWidth }: { children: ReactNode; onWidth: (wid
 }
 
 export function Composer({ deviceId, sessionId, running, waiting, bot }: { deviceId: string; sessionId: string; running: boolean; waiting?: boolean; bot?: Pick<Bot, 'id' | 'name'> }) {
-  const botId = bot?.id;
   const router = useRouter();
+  const botId = bot?.id;
   const colors = useColors();
   // The text lives in the draft store, so generative UI can fill it (fillDraft) and it survives leaving the task.
   const key = draftKey(deviceId, sessionId);

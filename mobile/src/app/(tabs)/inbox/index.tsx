@@ -154,3 +154,5 @@ const styles = StyleSheet.create({
   notices: { marginBottom: geometry.sectionGap },
   empty: { marginTop: geometry.emptyTop },
 });
+
+export { RouteRecovery as ErrorBoundary } from '../../../ui/RouteRecovery.tsx';

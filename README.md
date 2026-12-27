@@ -407,7 +407,9 @@ code-signed:
 Each file has a `.sha256` checksum beside it. Once installed, PandaCode updates
 itself: it checks the latest release, downloads a newer version in the background,
 verifies its signature, and restarts to install it when no agent is working and
-you've stepped away (or when you click **Restart to update**). In Settings → About,
+you've stepped away (or when you click **Restart to update**). If agents keep it waiting
+for 2 hours, it restarts over them only once you have been away from the computer for
+15 minutes (on macOS and Linux, away from the PandaCode window), and they continue afterwards. In Settings → About,
 **Notify me** checks but asks first (**Install and restart** / **Later**), and **Off**
 stops checking. On Linux only the AppImage updates itself; an unpacked AppImage or a
 package just reports new versions. See [platform support](docs/platform-support.md) for details.

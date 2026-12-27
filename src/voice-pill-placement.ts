@@ -44,8 +44,9 @@ class VoicePillPlacement {
     this.position(); this.syncDetails();
   };
   private rest() {
+    if (!this.observing) return;
     this.clearCompactDraft(); this.area?.removeAttribute('data-voice-surface');
-    if (this.observing) { this.resize.disconnect(); this.observing = false; }
+    this.resize.disconnect(); this.observing = false;
   }
   private syncDetails() {
     const scrolling = !this.pill.hidden && !this.pill.hasAttribute('data-voice-leaving')

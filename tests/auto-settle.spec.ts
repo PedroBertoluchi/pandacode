@@ -6,7 +6,7 @@ import { expect, test, type Page } from '@playwright/test';
 const calls = (page: Page): Promise<{ command: string; args: Record<string, unknown> }[]> =>
   page.evaluate(() => (window as any).__autoSettleCalls ?? []);
 
-async function open(page: Page, refuseSettle: boolean, failRemoval: string | false = false): Promise<void> {
+async function open(page: Page, refuseSettle: boolean, failRemoval: string | false = false, removable = true): Promise<void> {
   await page.addInitScript(() => {
     localStorage.setItem('pandacode.github', 'on');
     localStorage.setItem('pandacode.autoSettleMerged', 'true');
@@ -26,7 +26,7 @@ async function open(page: Page, refuseSettle: boolean, failRemoval: string | fal
       if (['github_refresh_links', 'set_task_stage', 'worktree_status', 'remove_worktree'].includes(command)) (window.__autoSettleCalls ??= []).push({ command, args: structuredClone(args) });
       if (command === 'github_refresh_links') return [{ sessionId: 'session-1', link: { kind: 'pull', number: 7, title: 'Cache the search index', state: 'merged', url: 'https://github.com/orbit-labs/orbit/pull/7', checkedAt: Date.now() } }];
       if (command === 'set_task_stage' && ${refuseSettle}) throw new Error('An agent team is still working on this task.');
-      if (command === 'worktree_status') return { exists: true, branch: 'pandacode/merged', changes: 0, clean: true, hasUpstream: true, ahead: 0, merged: true };
+      if (command === 'worktree_status') return { exists: true, removable: ${removable}, branch: 'pandacode/merged', changes: 0, clean: true, hasUpstream: true, ahead: 0, merged: true };
       if (command === 'remove_worktree' && ${JSON.stringify(failRemoval)}) throw new Error(${JSON.stringify(failRemoval)});
       if (command === 'remove_worktree') return { removed: true, branch: 'pandacode/merged', branchDeleted: true, note: '' };
     `;
@@ -60,6 +60,13 @@ test('an accepted auto-settle removes the clean, merged worktree only after sett
   expect(commands).toEqual(['set_task_stage', 'worktree_status', 'remove_worktree']);
   expect((await calls(page)).find(call => call.command === 'remove_worktree')!.args).toMatchObject({ sessionId: 'session-1', deleteBranch: true, attended: true });
   await expect(page.locator('#toast')).toContainText('#7 merged — task settled · worktree removed');
+});
+
+test('an auto-settle leaves a worktree that cannot be removed alone, without a warning', async ({ page }) => {
+  await open(page, false, false, false);
+  await expect(page.locator('#toast')).toContainText('#7 merged — task settled');
+  await expect(page.locator('#toast')).not.toContainText('Couldn’t');
+  expect((await calls(page)).map(call => call.command)).not.toContain('remove_worktree');
 });
 
 test('a failed worktree removal after an auto-settle is named in the settle toast', async ({ page }) => {

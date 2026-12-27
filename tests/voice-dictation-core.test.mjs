@@ -189,6 +189,19 @@ test('leaving voice surface has inert-independent pointer and accessibility guar
   exit.resolve(); await settle(); assert.equal(h.pill.hidden, true);
 });
 
+test('loading an idle voice control does not clear a compact draft before its first placement', async () => {
+  const { createVoicePillPlacement } = await import('../src/voice-pill-placement.ts');
+  const h = fakeDom(), pill = h.element();
+  pill.hidden = true;
+  h.form.setAttribute('data-voice-compact', '');
+  h.form.style.setProperty('--voice-prompt-height', '40px');
+  const placement = createVoicePillPlacement(pill, h.element());
+  placement.paint(h.prompt, false, false);
+  placement.refresh();
+  assert.equal(h.form.hasAttribute('data-voice-compact'), true);
+  assert.equal(h.form.style['--voice-prompt-height'], '40px');
+});
+
 test('unbinding placement clears the old composer area stacking attribute', async () => {
   const { createVoicePillPlacement } = await import('../src/voice-pill-placement.ts');
   const h = fakeDom(), area = h.element(), pill = h.element(), details = h.element();

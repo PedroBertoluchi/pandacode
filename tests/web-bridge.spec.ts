@@ -1,4 +1,5 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
+import { shortcuts } from './helpers/shortcuts';
 
 /*
  * Browser mode (web-bridge.ts) against the Vite dev server. The page gets `<meta name="pandacode-web">`, so it
@@ -74,6 +75,13 @@ function delaySnapshot(web: WebPage, name: 'list_sessions' | 'queue_list' | 'que
   };
   return { captured: captured.promise, release: () => { delete web.controls.beforeReply; released.resolve(); } };
 }
+
+const separateClock = test.extend<{ host: Page }>({
+  host: async ({ browser, baseURL }, use) => {
+    const host = await browser.newPage({ baseURL });
+    try { await use(host); } finally { await host.close(); }
+  },
+});
 
 async function pausePreview(host: Page): Promise<void> {
   await host.clock.install();
@@ -528,9 +536,10 @@ test.describe('web mode', () => {
 
   test('reconnecting after a draft is discarded on the host tears down its composer', async ({ page }) => {
     const { host, sessionId, web } = await openQueueClients(page);
-    await page.getByRole('button', { name: 'New task ⌘ N', exact: true }).click();
+    await page.getByRole('button', { name: (await shortcuts(page)).newTaskLabel, exact: true }).click();
     const prompt = page.locator('#prompt');
     await expect(prompt).not.toHaveAttribute('data-session-id', sessionId);
+    await expect(prompt).toHaveAttribute('data-session-id', /^(?!pending-draft:).+/);
     const draftId = (await prompt.getAttribute('data-session-id'))!;
     expect(draftId).toBeTruthy();
     await prompt.fill('Unsent text in the discarded draft');
@@ -550,6 +559,30 @@ test.describe('web mode', () => {
     await expect(selected(page)).toHaveCount(0);
     await expect(page.locator('#toast[data-danger]')).toHaveCount(0);
   });
+
+  for (const secondOnly of [false, true]) {
+    test(`a draft lookup failure on reconnect stays visible and preserves unsent text${secondOnly ? ' when only the second read fails' : ''}`, async ({ page }) => {
+      const { sessionId, web } = await openQueueClients(page);
+      await page.getByRole('button', { name: (await shortcuts(page)).newTaskLabel, exact: true }).click();
+      const prompt = page.locator('#prompt');
+      await expect(prompt).not.toHaveAttribute('data-session-id', sessionId);
+      await expect(prompt).toHaveAttribute('data-session-id', /^(?!pending-draft:).+/);
+      const draftId = (await prompt.getAttribute('data-session-id'))!;
+      await prompt.fill('Keep this unsent text');
+      const oldSocket = web.socket();
+      await disconnect(web);
+      const fail = () => web.controls.fail.set('get_task', { status: 400, body: { error: 'The draft could not be read.' } });
+      const before = web.commands.length;
+      if (secondOnly) web.controls.beforeReply = command => { if (command === 'get_task') fail(); };
+      else fail();
+      web.controls.refuseSockets = false;
+      await expect.poll(() => web.socket() !== oldSocket && web.subscriptions.has('agent-event'), { timeout: 10_000 }).toBe(true);
+      if (secondOnly) await expect.poll(() => web.commands.slice(before).filter(c => c === 'get_task').length).toBe(2);
+      await expect(page.locator('#toast[data-danger]')).toContainText('The draft could not be read.');
+      await expect(prompt).toHaveAttribute('data-session-id', draftId);
+      await expect(prompt).toHaveValue('Keep this unsent text');
+    });
+  }
 
   test('reconnecting after a missed done clears stale Send now so a later queue-changed does not send from the browser', async ({ page }) => {
     const urgent = 'Send now before disconnect', later = 'Queued after reconnect';
@@ -595,8 +628,8 @@ test.describe('web mode', () => {
     expect(await sentCount(urgent)).toBe(0);
   });
 
-  test('a concurrent reload superseding an in-flight reconnect list_sessions still reconciles stale streams', async ({ page }) => {
-    const { host, sessionId, web, finishedRuns } = await openQueueClients(page);
+  separateClock('a concurrent reload superseding an in-flight reconnect list_sessions still reconciles stale streams', async ({ page, host }) => {
+    const { sessionId, web, finishedRuns } = await openQueueClients(page, undefined, host);
     const otherId = (await page.locator(`#navigation .task-item:not([data-id="${sessionId}"])`).first().getAttribute('data-id'))!;
     await pausePreview(host);
     await host.evaluate(async sessionId => {
@@ -615,7 +648,6 @@ test.describe('web mode', () => {
     // triggerResync sends sessions-changed first, then webResync's reconciling list_sessions (index 1).
     const snapshot = delaySnapshot(web, 'list_sessions', 1);
     web.controls.refuseSockets = false;
-    await page.clock.resume();
     try {
       await snapshot.captured;
       await expect.poll(() => web.socket() !== oldSocket && web.subscriptions.has('sessions-deleted')).toBe(true);
@@ -628,8 +660,8 @@ test.describe('web mode', () => {
     await expect(page.locator('#transcript .agent-message').last()).toContainText('This is the browser preview.');
   });
 
-  test('reconnecting after a missed done clears Stop and loads the saved reply', async ({ page }) => {
-    const { host, sessionId, web, finishedRuns } = await openQueueClients(page);
+  separateClock('reconnecting after a missed done clears Stop and loads the saved reply', async ({ page, host }) => {
+    const { sessionId, web, finishedRuns } = await openQueueClients(page, undefined, host);
     await pausePreview(host);
     await host.evaluate(async sessionId => {
       const { invoke } = await import('/src/preview.ts');
@@ -644,8 +676,6 @@ test.describe('web mode', () => {
     await expect(stop).toBeVisible();
 
     web.controls.refuseSockets = false;
-    // The clock is shared by both pages, including the browser's reconnect timer.
-    await page.clock.resume();
     await expect.poll(() => web.socket() !== oldSocket && web.subscriptions.has('agent-event'), { timeout: 10_000 }).toBe(true);
     await expect(stop).toHaveCount(0);
     await expect(page.locator('#transcript .agent-message').last()).toContainText('This is the browser preview.');

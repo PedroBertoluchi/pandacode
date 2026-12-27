@@ -1,0 +1,30 @@
+{
+ "tipo": "seguranca",
+ "quando": "2026-12-27T16:40:47.346Z",
+ "arquivos": {
+  "src/main.ts": "git:fd14a64ffd2e5d72e36c06c204ebbd02255142f9",
+  "src/preview.ts": "git:6fa601358b16c7db0f0cd284b47f93d6f057f29f",
+  "src/types.ts": "git:fb095fd70a7fef6e0bdd03d395a76f4b08f18f9a",
+  "src/worktrees.ts": "git:f81f24fdd683ab1a84a9e44b9d831af0a410244b"
+ },
+ "commit": "86925a7b4be6f4db222b3e59f9044c7a412de3cb",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "revisao-seguranca.md",
+  "sha256": "45050cff39aa12df7a6b8745d9ed106d60e731be3b3e09352c79ab0f847d520e"
+ },
+ "abertos": {
+  "critico": 0,
+  "alto": 0
+ },
+ "controles": {
+  "autenticacao": "conferido",
+  "autorizacao-por-dono": "conferido",
+  "regra-no-servidor": "conferido",
+  "limite": "conferido",
+  "entrada": "conferido",
+  "segredos": "conferido",
+  "exposicao": "conferido",
+  "backup": "conferido"
+ }
+}

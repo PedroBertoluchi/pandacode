@@ -702,32 +702,36 @@ impl Tracker {
             }
         }
     }
-    fn observe_tool(&mut self, id: &str, tool: &crate::providers::ToolActivity) {
+    fn observe_tool(&mut self, id: &str, tool: &crate::providers::ToolActivity) -> bool {
         let Some(reported) = &tool.write_paths else {
-            return;
+            return false;
         };
         if !self.dirty_since_boundary || self.finished.contains(id) {
-            return;
+            return false;
         }
         // Only a real write dates the turn's changes, not a command that wrote nothing it reported.
-        if !reported.is_empty() || id.starts_with("reported:") {
+        let explicit = id.starts_with("reported:");
+        if reported.is_empty() && !explicit {
+            if !self.limited && tool.status != "running" {
+                self.limited = !self.pending.keys().any(|id| id.starts_with("reported:"));
+            }
+            if !self.pending.contains_key(id) {
+                return false;
+            }
+        } else {
             self.last_write = storage::now();
         }
-        if self.finished.len() + self.pending.len() >= 512 {
+        if self.finished.len() + self.pending.len() >= 512 && !self.pending.contains_key(id) {
             self.limited = true;
-            return;
+            return false;
         }
         let mut paths: BTreeSet<_> = reported
             .iter()
             .take(CHANGE_FILES)
             .filter_map(|p| self.relative_path(p))
             .collect();
-        self.limited |= paths.len() != reported.iter().collect::<BTreeSet<_>>().len()
-            || (reported.is_empty()
-                && tool.status != "running"
-                && !id.starts_with("reported:")
-                && !self.pending.keys().any(|id| id.starts_with("reported:")));
-        if !id.starts_with("reported:") && !paths.is_empty() {
+        self.limited |= paths.len() != reported.iter().collect::<BTreeSet<_>>().len();
+        if !explicit && !paths.is_empty() {
             // An explicit pre-write handshake owns these paths. Native events
             // inside that batch must not create a second, later baseline.
             paths.retain(|path| {
@@ -736,7 +740,7 @@ impl Tracker {
                 })
             });
             if paths.is_empty() {
-                return;
+                return false;
             }
         }
         if tool.status == "running" {
@@ -758,7 +762,7 @@ impl Tracker {
                 let captured = self.capture_paths(&missing);
                 if captured.directory.is_none() {
                     self.limited = true;
-                    return;
+                    return false;
                 }
                 let pending = self.pending.get_mut(id).unwrap();
                 for path in &missing {
@@ -766,20 +770,21 @@ impl Tracker {
                 }
                 self.retained.push(captured);
             }
-            return;
+            return true;
         }
         self.finished.insert(id.into());
         let Some(before) = self.pending.remove(id) else {
             self.limited |= !paths.is_empty();
-            return;
+            return false;
         };
         if tool.status != "completed" {
-            return;
+            return false;
         }
-        self.limited |= !paths.is_subset(&before.known);
+        let mut captured_all = paths.is_subset(&before.known);
+        self.limited |= !captured_all;
         let paths: BTreeSet<_> = paths.intersection(&before.known).cloned().collect();
         if paths.is_empty() {
-            return;
+            return reported.is_empty();
         }
         let written_at = storage::now();
         let write_token = crate::checkout::checkout_token(&self.root).ok();
@@ -787,12 +792,14 @@ impl Tracker {
         for path in &paths {
             if self.before.known.len() >= CHANGE_FILES && !self.before.known.contains(path) {
                 self.limited = true;
+                captured_all = false;
                 continue;
             }
             if (!before.entries.contains_key(path) && !before.absent.contains(path))
                 || (!after.entries.contains_key(path) && !after.absent.contains(path))
             {
                 self.limited = true;
+                captured_all = false;
                 continue;
             }
             if late_baseline(tool, &before, &after, path) {
@@ -830,6 +837,7 @@ impl Tracker {
         if after.directory.is_some() {
             self.retained.push(after);
         }
+        captured_all
     }
     pub fn boundary(&mut self) -> Option<Captured> {
         if !self.dirty_since_boundary {

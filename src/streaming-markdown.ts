@@ -489,6 +489,7 @@ function paintDelay(state: Paint): number {
 }
 
 function schedule(state: Paint, presenting = false): void {
+  if (presenting && state.pending && !state.formatted && streamPaintGuard()) showPlain(state);
   if (!needsPaint(state)) return;
   const delay = paintDelay(state);
   if (presenting) {
