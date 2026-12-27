@@ -34,6 +34,26 @@
   },
   "telas": [
     {
+      "nome": "mobile-nova-tarefa-e-conversa",
+      "arquivos": [
+        "mobile/src/app/(tabs)/inbox/index.tsx",
+        "mobile/src/app/_layout.tsx",
+        "mobile/src/app/new-task.tsx",
+        "mobile/src/app/task/[device]/[session].tsx",
+        "mobile/src/ui/Composer.tsx",
+        "mobile/src/ui/InboxRow.tsx",
+        "mobile/src/ui/NewThread.tsx",
+        "mobile/src/ui/RouteRecovery.tsx",
+        "mobile/src/ui/transcript.tsx"
+      ],
+      "estados": {
+        "carregando": true,
+        "vazio": true,
+        "erro": true,
+        "sucesso": true
+      }
+    },
+    {
       "nome": "conversa-com-barra-lateral",
       "arquivos": [
         "src/redesign/conversation.css",
@@ -68,6 +88,27 @@
   ],
   "jornadas": [
     {
+      "nome": "mobile-nova-tarefa-e-conversa",
+      "arquivos": [
+        "mobile/src/app/(tabs)/inbox/index.tsx",
+        "mobile/src/app/_layout.tsx",
+        "mobile/src/app/new-task.tsx",
+        "mobile/src/app/task/[device]/[session].tsx",
+        "mobile/src/connect/client.ts",
+        "mobile/src/connect/resume-send.ts",
+        "mobile/src/store/inbox.ts",
+        "mobile/src/store/render-recovery.ts",
+        "mobile/src/store/turns.ts",
+        "mobile/src/ui/Composer.tsx",
+        "mobile/src/ui/InboxRow.tsx",
+        "mobile/src/ui/NewThread.tsx",
+        "mobile/src/ui/RouteRecovery.tsx",
+        "mobile/src/ui/transcript.tsx"
+      ],
+      "comando": "node --test mobile/tests/routes.test.ts mobile/tests/resume-send.test.ts mobile/tests/render-recovery.test.ts mobile/tests/inbox.test.ts mobile/tests/turns.test.ts mobile/tests/demo-host.test.ts",
+      "teste": "mobile/tests/routes.test.ts::New task navigation stays bound to the current Android activity"
+    },
+    {
       "nome": "recuperar-resposta-e-rascunho",
       "arquivos": [
         "src/btw-panel.ts",
@@ -95,5 +136,5 @@
       "teste": "tests/turn-card/reply-stays-open.spec.ts::an opened reply stays open after its turn key changes"
     }
   ],
-  "preparo": "npm ci --no-audit --no-fund"
+  "preparo": "npm ci --no-audit --no-fund && npm --prefix mobile ci --no-audit --no-fund"
 }

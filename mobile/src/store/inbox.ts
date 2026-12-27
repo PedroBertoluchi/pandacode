@@ -59,6 +59,13 @@ export interface InboxInput {
 
 export type Inbox = Record<Section, InboxRow[]>;
 
+export function sameInboxTask(a: TaskSummary, b: TaskSummary): boolean {
+  if (a === b) return true;
+  const keys = Object.keys(a) as (keyof TaskSummary)[];
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) &&
+    (a[key] === b[key] || (key === 'pending' && a.pending?.length === 0 && b.pending?.length === 0)));
+}
+
 const CURRENT_TOOL_MAX = 80;
 
 /** The task's team: the row's own (newer hosts), else the loaded task.team (older hosts). */

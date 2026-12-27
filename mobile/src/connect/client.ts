@@ -21,6 +21,7 @@ import { missingKeys } from '../store/gone.ts';
 import { Batcher } from './batcher.ts';
 import { clearCursors, readCursors, saveCursorsSoon } from './cursor-file.ts';
 import { RetryLater } from './renewal.ts';
+import { sendExisting } from './resume-send.ts';
 import { followStart, unsentFields, type StartReply } from './start-retry.ts';
 import { clearBlobs } from '../store/attachment-files.ts';
 import type { Variant } from '../store/attachments.ts';
@@ -972,7 +973,8 @@ function forgetThreads() {
 function withTitle(s: ConnectState, host: string, sessionId: string, title: unknown): ConnectState['tasks'] {
   const list = s.tasks[host];
   if (!list || typeof title !== 'string' || !title) return s.tasks;
-  return { ...s.tasks, [host]: { ...list, tasks: list.tasks.map(t => (t.sessionId === sessionId && t.title !== title ? { ...t, title } : t)) } };
+  if (!list.tasks.some(t => t.sessionId === sessionId && t.title !== title)) return s.tasks;
+  return { ...s.tasks, [host]: { ...list, tasks: list.tasks.map(t => (t.sessionId === sessionId ? { ...t, title } : t)) } };
 }
 
 // ---- Typed methods ----
@@ -1280,7 +1282,10 @@ function sendMessage(deviceId: string, sessionId: string, text: string, sendId?:
     }
   };
   const resend = (id: string): Resend => ({ outbox: { images }, again: () => sendMessage(deviceId, sessionId, text, id, images) });
-  return optimistic(deviceId, sessionId, text, 'sending', send, reply => !!reply?.queued, sendId, images.map(i => i.uri), resend)
+  const submit = !sendId && dedupesSends(deviceId)
+    ? (id: string) => sendExisting(sessionId, id, send, (method, params) => hostCall(deviceId, method, params))
+    : send;
+  return optimistic(deviceId, sessionId, text, 'sending', submit, reply => !!reply?.queued, sendId, images.map(i => i.uri), resend)
     .then(reply => ('unconfirmed' in reply ? { queued: false, unconfirmed: true as const } : reply));
 }
 /** Edits one task's live view (and the list's status with it); returns the view before. */

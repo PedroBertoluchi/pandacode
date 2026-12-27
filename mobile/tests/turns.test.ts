@@ -2,10 +2,35 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Message } from '../src/connect/types.ts';
-import { attachments, changesOf, duration, reuseRows, turnRows } from '../src/store/turns.ts';
+import { attachments, changesOf, duration, reuseRows, turnRows, updateTurnRows } from '../src/store/turns.ts';
 import { modelLabel } from '../src/ui/model-label.ts';
 
 const m = (id: number, role: string, turnDurationMs: number | null = null): Message => ({ id, role, content: `${role}${id}`, createdAt: id, turnDurationMs });
+
+test('older pages rebuild the split turn without folding later turns again', () => {
+  let reads = 0;
+  const last = { ...m(7, 'assistant'), get role() { reads++; return 'assistant'; } };
+  const before = [m(3, 'tool'), m(4, 'assistant'), m(5, 'user'), m(6, 'tool'), last];
+  const rows = turnRows(before);
+  const messages = [m(1, 'user'), m(2, 'tool'), ...before];
+  reads = 0;
+  const next = updateTurnRows(before, rows, messages);
+  assert.equal(reads, 0);
+  assert.deepEqual(next, turnRows(messages));
+  assert.equal(next.at(-1), rows.at(-1));
+  const edited = [...messages.slice(0, -1), m(7, 'error')];
+  assert.deepEqual(updateTurnRows(before, rows, edited), turnRows(edited));
+  const appended = [...before, m(8, 'assistant')];
+  assert.deepEqual(updateTurnRows(before, rows, appended), turnRows(appended));
+});
+
+test('every page boundary matches a full fold, including notes and handoffs', () => {
+  const messages = [m(1, 'user'), m(2, 'system'), m(3, 'assistant'), m(4, 'handoff'), m(5, 'user'), m(6, 'tool'), m(7, 'assistant', 10), m(8, 'error')];
+  for (let i = 1; i < messages.length; i++) {
+    const before = messages.slice(i);
+    assert.deepEqual(updateTurnRows(before, turnRows(before), messages), turnRows(messages));
+  }
+});
 
 test('a turn folds its tools and interim text behind the work row, then the reply', () => {
   const rows = turnRows([m(1, 'user'), m(2, 'tool'), m(3, 'assistant'), m(4, 'tool'), m(5, 'assistant', 125_000), m(6, 'user'), m(7, 'assistant', 3000), m(8, 'user')]);
