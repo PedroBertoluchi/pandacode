@@ -539,6 +539,7 @@ test.describe('web mode', () => {
     await page.getByRole('button', { name: newTaskLabel, exact: true }).click();
     const prompt = page.locator('#prompt');
     await expect(prompt).not.toHaveAttribute('data-session-id', sessionId);
+    await expect(prompt).toHaveAttribute('data-session-id', /^(?!pending-draft:).+/);
     const draftId = (await prompt.getAttribute('data-session-id'))!;
     expect(draftId).toBeTruthy();
     await prompt.fill('Unsent text in the discarded draft');
@@ -564,6 +565,7 @@ test.describe('web mode', () => {
     await page.getByRole('button', { name: newTaskLabel, exact: true }).click();
     const prompt = page.locator('#prompt');
     await expect(prompt).not.toHaveAttribute('data-session-id', sessionId);
+    await expect(prompt).toHaveAttribute('data-session-id', /^(?!pending-draft:).+/);
     const draftId = (await prompt.getAttribute('data-session-id'))!;
     await prompt.fill('Keep this unsent text');
     const oldSocket = web.socket();
