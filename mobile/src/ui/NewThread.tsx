@@ -7,7 +7,7 @@
 // (the + beside the options, where the computer serves image.put), and a Banner with Retry when
 // loading the computer's options fails. The options menu's Run on section
 // starts it on a connected cloud provider instead (useNewTask). Toasts sit above the measured bar.
-import { router, Stack } from 'expo-router';
+import { router, Stack, useNavigation } from 'expo-router';
 import { frame } from '@expo/ui/swift-ui/modifiers';
 import { useState, type ReactNode } from 'react';
 import { Alert, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -17,7 +17,7 @@ import { BLOCKED_TITLE, type MenuGate } from './menu-gate.ts';
 import { AccessNote } from './AccessNote.tsx';
 import { AttachButton, AttachChips, useComposerAttach } from './ComposerAttach.tsx';
 import { teamChoices, teamSummary } from '../connect/api/team.ts';
-import { NEW_TASK_DRAFT, setDraft, useDrafts } from '../store/draft.ts';
+import { clearSubmittedDraft, NEW_TASK_DRAFT, setDraft, submitNewTask, useDrafts } from '../store/draft.ts';
 import { Round, SIZE } from './Composer.tsx';
 import { Banner, Card, EmptyState, geometry, InnerCard, type } from './ds/index.ts';
 import { useToastClearance } from './ds/Toast.tsx';
@@ -49,6 +49,7 @@ export function NewThread() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const form = useNewTask();
+  const navigation = useNavigation();
   const { hosts, deviceId, projects, projectId, provider, options, model, effort, efforts, mode, worktree, starting, pick } = form;
   // Kept in the draft store with the New task sheet's, so leaving the pane loses nothing.
   const prompt = useDrafts(s => s.text[NEW_TASK_DRAFT] ?? '');
@@ -72,21 +73,20 @@ export function NewThread() {
   useToastClearance(barHeight ? barHeight + (keyboardUp ? geometry.screenMargin : barMargin - insets.bottom) : 0);
   const ready = canStartWith({ deviceId, projectId, provider, prompt, starting, chat, allowed: form.allowed, attachments: attach.pending.length > 0 });
 
-  const send = async () => {
+  const send = () => submitNewTask(async () => {
     if (!ready) return;
     try {
       const prepared = attach.prepare(prompt);
       if (!prepared) return;
       const { sessionId: session, note } = await form.begin(prepared.text, prepared.images);
-      setPrompt('');
       attach.clear();
-      form.setStarting(false);
+      if (!clearSubmittedDraft(prompt) || !navigation.isFocused()) return;
       router.push({ pathname: '/task/[device]/[session]', params: { device: deviceId, session } });
       if (typeof note === 'string' && note) Alert.alert('Started in a worktree', note.replace(/^Started in a worktree: /, ''));
     } catch (e) {
       Alert.alert('Could not start the task', (e as Error).message);
     }
-  };
+  });
 
   const projectItems: MenuItem[] = [
     ...projects.map((p): MenuItem => ({ label: p.name, ios: 'folder', android: 'folder', checked: !chat && p.id === projectId, onPress: () => { setChatPick(false); pick({ projectId: p.id }); } })),

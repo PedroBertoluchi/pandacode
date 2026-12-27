@@ -1,7 +1,6 @@
 // The task composer, as on the desktop: an outer glass card with an inner input card and, under it, a
 // tray with model, effort, permissions and the branch. A state row above the input says
-// what a send will do while running. Send queues while running (like the desktop's Enter) and a long
-// press or the row's Steer steers; "Steer instead of queue" swaps them. Stop shows while running, is
+// what a send will do while running. A long press overrides the saved choice once. Stop shows while running, is
 // the screen's only Stop, stays live during a slow send, and confirms once a run has gone on a while.
 // Unreachable computers keep the message in the outbox.
 // In a bot's conversation (`bot`) a send goes through the bot (bot.message), so its brief applies.
@@ -21,10 +20,10 @@ import { useHostAllows, useHostSupports } from '../connect/api/capabilities.ts';
 import { AccessNote } from './AccessNote.tsx';
 import { OFFLINE } from '../connect/rpc.ts';
 import type { Bot } from '../connect/types.ts';
-import { draftKey, restoreDraft, setDraft, useDrafts } from '../store/draft.ts';
+import { draftKey, restoreDraft, sendActions, setDraft, useDrafts } from '../store/draft.ts';
 import { elapsedLabel, runClockStart } from '../store/inbox.ts';
 import { taskKey, useConnect, useModels } from '../store/index.ts';
-import { markSteered, sendOrQueue, useLocal } from '../store/local.ts';
+import { markSteered, sendOrQueue, setSendMode, useLocal, useSendMode } from '../store/local.ts';
 import { filterCommands, insertCommand, isSlashText, parseBtw, phoneAction, runsOnPhone, slashQuery, unsupportedNote, type SlashCommand } from '../store/slash.ts';
 import { SlashMenu } from './SlashMenu.tsx';
 import { MentionMenu, useMentionMenu } from './MentionMenu.tsx';
@@ -32,7 +31,7 @@ import { insertMention, type MentionEntry } from '../store/mentions.ts';
 import { AttachButton, AttachChips, useComposerAttach } from './ComposerAttach.tsx';
 import type { SendImage } from '../store/attach.ts';
 import { useColors } from './theme.ts';
-import { BranchChip, Button, Chip, crossFadeIn, crossFadeOut, FADE_MS, geometry, haptic, InnerCard, PressScale, springs, type as textStyle, useMotion, type IconName } from './ds/index.ts';
+import { BranchChip, Chip, crossFadeIn, crossFadeOut, FADE_MS, geometry, haptic, InnerCard, PressScale, Segmented, springs, type as textStyle, useMotion, type IconName } from './ds/index.ts';
 import { Glass } from './Glass.tsx';
 import { useToastClearance } from './ds/Toast.tsx';
 import { GlassIcon, nativeGlass } from './NativeGlass.tsx';
@@ -144,7 +143,8 @@ export function Composer({ deviceId, sessionId, running, waiting, bot }: { devic
   }, [focus]);
   const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [steer, setSteer] = useState(false);
+  const mode = useSendMode();
+  const sending = useRef(false);
   const { layout } = useMotion();
   const { fontScale } = useWindowDimensions();
   const wrapTray = fontScale >= TRAY_WRAP_SCALE;
@@ -154,8 +154,6 @@ export function Composer({ deviceId, sessionId, running, waiting, bot }: { devic
   useToastClearance(barHeight);
   const [widths, setWidths] = useState(NO_WIDTHS);
   const measured = (item: keyof TrayWidths) => (width: number) => setWidths(w => (w[item] === width ? w : { ...w, [item]: width }));
-  // Steering belongs to one run: it ends with the run, and sending a steer finishes it.
-  if (steer && !running) setSteer(false);
   const focused = useSharedValue(0);
   const focusRing = useAnimatedStyle(() => ({ opacity: focused.get() }));
   const labels = useSettingsLabels(deviceId, sessionId);
@@ -166,6 +164,7 @@ export function Composer({ deviceId, sessionId, running, waiting, bot }: { devic
   const queueSupported = useHostSupports(deviceId, 'queue.list') && !botId;
   const sendMethod = botId ? 'bot.message' : 'task.send';
   const sendAllowed = useHostAllows(deviceId, sendMethod);
+  const steerAllowed = useHostAllows(deviceId, 'task.steer');
   const queued = useHostQueue(deviceId, sessionId, running, queueSupported);
   const attach = useComposerAttach(deviceId, !!botId);
   const params = { device: deviceId, session: sessionId };
@@ -260,12 +259,13 @@ export function Composer({ deviceId, sessionId, running, waiting, bot }: { devic
   const act = async (kind: 'send' | 'steer') => {
     let prompt = text.trim();
     const attached = attach.pending.length > 0;
-    if (!prompt && !attached) return;
+    if (sending.current || (!prompt && !attached)) return;
+    sending.current = true;
     setBusy(true);
     // Cleared now, so anything typed while this is in flight stays.
     setText('');
     try {
-      if (slashSupported && kind === 'send' && isSlashText(prompt)) {
+      if (slashSupported && isSlashText(prompt)) {
         const outcome = await command(prompt);
         if (outcome === true) return;
         prompt = outcome;
@@ -287,7 +287,6 @@ export function Composer({ deviceId, sessionId, running, waiting, bot }: { devic
         const at = Date.now();
         await connect.steerTask(deviceId, sessionId, prompt);
         markSteered(thread, prompt, at);
-        setSteer(false);
         leaveNote('Steering…');
         AccessibilityInfo.announceForAccessibility('Steering the agent');
       } else {
@@ -305,6 +304,7 @@ export function Composer({ deviceId, sessionId, running, waiting, bot }: { devic
       haptic('error');
       Alert.alert('Could not send', (error as Error).message);
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   };
@@ -314,11 +314,9 @@ export function Composer({ deviceId, sessionId, running, waiting, bot }: { devic
   const canSend = hasText || attach.pending.length > 0;
   // While running, a tap does the preferred action and a long press the other one.
   // task.steer takes no images, so with images attached the button queues and says so.
-  const canSteer = running && !botId && !waiting && !attach.hasImages;
-  const tap = canSteer && steer ? 'steer' : 'send';
-  const hold = canSteer ? (steer ? 'send' : 'steer') : undefined;
   // While a request waits, the card owns the moment: a send just queues, and there's no steering past it.
-  const steerable = running && !botId && !waiting;
+  const steerable = running && !botId && !waiting && steerAllowed;
+  const { tap, hold } = sendActions(mode.choice, steerable && !attach.hasImages);
   const fit = trayFit(trayWidth, { ...widths, branch: labels.branch ? widths.branch : 0, effort: labels.effort ? widths.effort : 0 }, labels.mode === 'full');
   const modeIcon: IconName = labels.mode === 'full' ? { ios: 'lock.open', android: 'lock_open' } : { ios: 'lock', android: 'lock' };
   return (
@@ -333,12 +331,10 @@ export function Composer({ deviceId, sessionId, running, waiting, bot }: { devic
       {/* Steering lives here for the whole run, so nothing moves between this row and the tray as you type. */}
       {steerable && (
         <Animated.View entering={crossFadeIn} exiting={crossFadeOut} style={styles.state}>
-          <Icon ios={steer ? 'arrow.uturn.right' : 'list.number'} android={steer ? 'alt_route' : 'format_list_numbered'} size={14} color={colors.muted} />
-          <Text numberOfLines={1} style={[textStyle.subhead, styles.stateText, { color: colors.muted }]}>{steer && attach.hasImages ? 'Images queue after this run' : steer ? 'Steering the agent' : 'Queues after this run'}</Text>
-          {steer
-            ? <PressScale onPress={() => setSteer(false)} accessibilityLabel="Stop steering" hitSlop={10} style={styles.stateClose}><Icon ios="xmark" android="close" size={13} color={colors.muted} /></PressScale>
-            : <Button label="Steer" variant="plain" size="small" icon={{ ios: 'arrow.uturn.right', android: 'alt_route' }} disabled={busy}
-                onPress={() => (hasText ? act('steer') : (haptic('selection'), setSteer(true)))} accessibilityHint={hasText ? 'Sends this to the running agent now' : 'Your next message goes to the running agent'} />}
+          {attach.hasImages
+            ? <Text style={[textStyle.subhead, { color: colors.muted }]}>Images queue after this run</Text>
+            : <Segmented accessibilityLabel="Send mode" options={[{ value: 'queue', label: 'Queue' }, { value: 'steer', label: 'Steer' }]}
+                value={mode.choice} onChange={setSendMode} disabled={busy || !sendAllowed} busy={mode.busy} />}
         </Animated.View>
       )}
       <AccessNote device={deviceId} methods={[sendMethod]} style={styles.accessNote} />
@@ -350,7 +346,7 @@ export function Composer({ deviceId, sessionId, running, waiting, bot }: { devic
           value={text}
           onChangeText={t => { setText(t); if (note.text) setNote({ text: '', stamp: '' }); }}
           onSelectionChange={e => setSelection(e.nativeEvent.selection)}
-          placeholder={busy && attach.hasImages ? 'Sending attachments…' : shownNote || (bot ? `Message ${bot.name}…` : running && steer ? 'Steer the agent…' : 'Ask the agent…')}
+          placeholder={busy && attach.hasImages ? 'Sending attachments…' : shownNote || (bot ? `Message ${bot.name}…` : tap === 'steer' ? 'Steer the agent…' : running ? 'Queue after this run…' : 'Ask the agent…')}
           placeholderTextColor={colors.faint}
           multiline
           style={[styles.input, { color: colors.text }]}
@@ -369,7 +365,7 @@ export function Composer({ deviceId, sessionId, running, waiting, bot }: { devic
               <SpringIn>
                 <Round label={tap === 'steer' ? 'Steer' : running ? 'Queue' : 'Send'} hint={hold && (hold === 'steer' ? 'Long press to steer' : 'Long press to queue')}
                   ios={running ? (tap === 'steer' ? 'arrow.uturn.right' : 'list.number') : 'arrow.up'} android={running ? (tap === 'steer' ? 'alt_route' : 'format_list_numbered') : 'arrow_upward'}
-                  onPress={() => act(tap)} onLongPress={hold && (() => act(hold))} disabled={busy || !sendAllowed} bg={colors.primary} fg={colors.onPrimary} />
+                  onPress={() => act(tap)} onLongPress={hold && (() => act(hold))} disabled={busy || !sendAllowed || (steerable && mode.busy)} bg={colors.primary} fg={colors.onPrimary} />
               </SpringIn>
             )}
           </Animated.View>
@@ -413,10 +409,8 @@ export function Round({ label, hint, ios, android, onPress, onLongPress, disable
 const styles = StyleSheet.create({
   accessNote: { marginBottom: 6 },
   bar: { borderRadius: 20, marginHorizontal: geometry.screenMargin, padding: 6, borderCurve: 'continuous' },
-  state: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 36, paddingLeft: 10, paddingRight: 4, paddingBottom: 4 },
-  stateText: { flex: 1 },
+  state: { paddingBottom: 6 },
   queueRow: { flexDirection: 'row', paddingHorizontal: 6, paddingBottom: 6 },
-  stateClose: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   field: { flexDirection: 'row', alignItems: 'flex-end', gap: 6, padding: 4 },
   input: { flex: 1, fontSize: textStyle.body.fontSize, maxHeight: 140, minHeight: SIZE, paddingTop: 8, paddingBottom: 8, paddingHorizontal: 8 },
   pill: { flexDirection: 'row', alignItems: 'center', gap: 2, borderRadius: SIZE / 2 + 2, borderCurve: 'continuous', borderWidth: 0.5, borderColor: 'transparent', padding: 1 },
