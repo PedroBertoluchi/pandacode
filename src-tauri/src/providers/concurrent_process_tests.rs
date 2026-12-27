@@ -182,6 +182,7 @@ async fn concurrent_processes_isolate_streams_approvals_stop_and_failure() {
     }
     runs[2].finish().await.unwrap();
     runs[3].finish().await.unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     for (index, id) in ["alpha", "beta", "gamma", "delta"].into_iter().enumerate() {
         let expected = if index < 2 {
             format!("{id} before ")
@@ -195,6 +196,11 @@ async fn concurrent_processes_isolate_streams_approvals_stop_and_failure() {
             .unwrap()
             .iter()
             .all(|event| event.session_id == id));
+        while index >= 2 && std::time::Instant::now() < deadline
+            && (process_registry().lock().unwrap().contains(&pids[index]) || unsafe { libc::kill(pids[index] as i32, 0) } == 0)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
         assert!(!process_registry().lock().unwrap().contains(&pids[index]));
         assert_eq!(
             unsafe { libc::kill(pids[index] as i32, 0) },

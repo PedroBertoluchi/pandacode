@@ -96,7 +96,7 @@ impl Tracker {
             }
             _ => return Err("Begin requires at least one path; choose begin or complete.".into()),
         };
-        self.observe_tool(
+        let observed = self.observe_tool(
             &id,
             &ToolActivity {
                 id: id.clone(),
@@ -112,6 +112,9 @@ impl Tracker {
                 write_paths: Some(paths.clone()),
             },
         );
+        if action == "complete" && !observed {
+            return Err("The final state could not be captured for every path in this batch.".into());
+        }
         if action == "begin"
             && !self.pending.get(&id).is_some_and(|pending| {
                 paths
@@ -132,6 +135,79 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracking_slots_survive_a_thousand_commands_without_paths() {
+        let f = crate::turn_changes::tests::Fixture::new(false);
+        let mut tracker = Tracker::start(f.root.clone(), f.cache.clone());
+        let mut command = ToolActivity {
+            id: String::new(),
+            name: "Command".into(),
+            status: String::new(),
+            input: String::new(),
+            output: String::new(),
+            write_paths: Some(vec![]),
+        };
+        for i in 0..1000 {
+            command.id = format!("command-{i}");
+            for status in ["running", "completed"] {
+                command.status = status.into();
+                tracker.observe_tool(&command.id, &command);
+            }
+        }
+        let slots = tracker.finished.len() + tracker.pending.len();
+        assert_eq!(tracker.last_write(), 0);
+        let begun = tracker.report(json!({"action":"begin","paths":["ours.txt"]}));
+        assert_eq!((slots, begun.is_ok()), (0, true), "{begun:?}");
+        let id = &begun.unwrap()["captureId"];
+        f.write("ours.txt", "our edit\n");
+        tracker
+            .report(json!({"action":"complete","captureId":id,"paths":["ours.txt"]}))
+            .unwrap();
+        let captured = tracker.finish().unwrap();
+        assert!(captured.summary.truncated);
+        assert_eq!(captured.summary.files.len(), 1);
+        assert!(captured.details[0].patch.contains("+our edit"));
+    }
+
+    #[test]
+    fn tracking_slots_allow_the_last_batch_to_finish_exactly_once() {
+        let f = crate::turn_changes::tests::Fixture::new(false);
+        let mut tracker = Tracker::start(f.root.clone(), f.cache.clone());
+        tracker.finished.extend((0..511).map(|i| format!("write-{i}")));
+        let begin = json!({"action":"begin","paths":["ours.txt"]});
+        let begun = tracker.report(begin.clone()).unwrap();
+        f.write("ours.txt", "last slot\n");
+        let complete = json!({"action":"complete","captureId":begun["captureId"],"paths":["ours.txt"]});
+        tracker.report(complete.clone()).unwrap();
+        assert!(tracker.report(complete).is_err());
+        assert!(tracker.report(begin).is_err());
+        assert_eq!(tracker.finished.len(), 512);
+        assert!(tracker.pending.is_empty());
+        let captured = tracker.finish().unwrap();
+        assert!(captured.summary.truncated);
+        assert!(captured.details[0].patch.contains("+last slot"));
+    }
+
+    #[test]
+    fn tracking_slots_accept_an_empty_completion_but_not_a_failed_snapshot() {
+        let f = crate::turn_changes::tests::Fixture::new(false);
+        let mut tracker = Tracker::start(f.root.clone(), f.cache.clone());
+        let begin = json!({"action":"begin","paths":["ours.txt"]});
+        let first = tracker.report(begin.clone()).unwrap();
+        let empty = json!({"action":"complete","captureId":first["captureId"],"paths":[]});
+        tracker.report(empty.clone()).unwrap();
+        assert!(tracker.report(empty).is_err());
+        assert!(!tracker.limited);
+        let second = tracker.report(begin).unwrap();
+        tracker.snapshot_bytes = SCAN_BYTES;
+        let failed = json!({"action":"complete","captureId":second["captureId"],"paths":["ours.txt"]});
+        assert!(tracker.report(failed.clone()).is_err());
+        assert!(tracker.report(failed).is_err());
+        let captured = tracker.finish().unwrap();
+        assert!(captured.summary.truncated);
+        assert!(captured.summary.files.is_empty());
+    }
 
     fn assert_reported_path_spelling(begin_path: &str, complete_path: &str) {
         let f = crate::turn_changes::tests::Fixture::new(false);

@@ -3019,7 +3019,8 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
     }
     case 'get_messages': {
       const synced = mirrorSynced.get(args.sessionId);
-      const history = (messages[args.sessionId] ?? []).filter(message => synced == null || message.id <= synced);
+      const history = args.liveOnly === true && args.beforeId == null ? []
+        : (messages[args.sessionId] ?? []).filter(message => synced == null || message.id <= synced);
       const current = session(args.sessionId).provider;
       const eligible = history.filter(m => args.beforeId == null || m.id < args.beforeId);
       // Keep full fixture bodies so cache-eviction specs can exercise the 1 MiB HTML and 2 MiB Find budgets.

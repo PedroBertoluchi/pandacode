@@ -626,6 +626,23 @@ test.describe('streamed responses', () => {
   });
 });
 
+test('a second live snapshot is visible while the first Markdown paint is pending', async ({ page }) => {
+  await page.goto('/');
+  const preview = await page.evaluate(async () => {
+    const { streamMarkdown } = await import('/src/streaming-markdown.ts');
+    const { markdownNodes } = await import('/src/dom.ts');
+    await markdownNodes('Before ');
+    const target = document.createElement('div');
+    target.id = 'pending-reply';
+    document.body.append(target);
+    streamMarkdown(target, 'Before ');
+    streamMarkdown(target, 'Before **recovery**');
+    return target.textContent;
+  });
+  expect(preview).toBe('Before **recovery**');
+  await expect(page.locator('#pending-reply strong')).toHaveText('recovery');
+});
+
 test('response file links resolve in batches, preserve web links and remain steady while streaming', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('.task-item.selected .task-title')).toHaveText('Make search feel instant');

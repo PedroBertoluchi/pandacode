@@ -8,7 +8,7 @@ import { COLLAPSED_SECTIONS_KEY, COMPLETED_OPEN_KEY, UNREVIEWED_KEY, clearableLi
 import { PER_PROJECT, SORT_KEY, activityAt, compareManual, matchesFilter, projectSections, readSort, taskComparator, type SidebarSort } from './sidebar-sort';
 import './styles.css';
 import './feature-requests.css';
-import { voiceButtonHtml } from './voice-pill';
+import { voiceButtonHtml } from './voice-button';
 import './design-system.css';
 import './model-picker.css';
 import './smooth.css';
@@ -2654,6 +2654,10 @@ function applyLiveDelta(current: Stream, { text, liveOffset, liveMsgSeq }: Agent
   return true;
 }
 
+function readLiveText(sessionId: string): Promise<LiveTextSnapshot> {
+  return call<LiveTextSnapshot>('get_messages', { sessionId, liveOnly: true });
+}
+
 function resyncLiveText(id: string, current: Stream, event: AgentEvent): void {
   const pending = current.liveGap;
   current.liveGap = event;
@@ -2661,11 +2665,11 @@ function resyncLiveText(id: string, current: Stream, event: AgentEvent): void {
   setTimeout(async () => {
     try {
       if (state.streams.get(id) !== current) return;
-      const page = await call<MessagePage>('get_messages', { sessionId: id });
+      const snapshot = await readLiveText(id);
       const latest = current.liveGap!;
       current.liveGap = undefined;
-      if (state.streams.get(id) !== current || page.liveText === undefined) return;
-      hydrateLiveText(current, page);
+      if (state.streams.get(id) !== current || snapshot.liveText === undefined) return;
+      hydrateLiveText(current, snapshot);
       if (!applyLiveDelta(current, latest) && latest !== event) resyncLiveText(id, current, latest);
       repaintLiveText(id);
     } catch (error) { current.liveGap = undefined; report(error); }
@@ -8898,7 +8902,7 @@ const responseHandoff = createResponseHandoff({
  *  (`should_emit_to_desktop`), so the card would wait for the next delta. Overlap with drawn text is trimmed by sequence. */
 function refreshVisibleLive(id: string, reported?: Promise<unknown>): void {
   const current = state.streams.get(id);
-  run(Promise.resolve(reported).then(() => isRunning(id) ? call<LiveTextSnapshot>('get_messages', { sessionId: id }) : undefined).then(snapshot => {
+  run(Promise.resolve(reported).then(() => isRunning(id) ? readLiveText(id) : undefined).then(snapshot => {
     if (snapshot && state.streams.get(id) === current && hydrateThreadLive(id, snapshot)) repaintLiveText(id);
   }));
 }
