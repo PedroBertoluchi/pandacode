@@ -368,3 +368,5 @@ const styles = StyleSheet.create({
   latest: { width: 36, height: 36, borderRadius: 18 },
   latestInner: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 });
+
+export { RouteRecovery as ErrorBoundary } from '../../../ui/RouteRecovery.tsx';

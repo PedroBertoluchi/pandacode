@@ -11,7 +11,7 @@
 // `@` opens MentionMenu over the task's files (files.search) and picking one inserts the desktop's reference text.
 // A chip above the input shows the host's queue (queue.list) and opens the Queue screen.
 // The tray's + adds photos, a camera shot or text files (ComposerAttach.tsx); images upload at send.
-import { router } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { AccessibilityInfo, Alert, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View, type ColorValue } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
@@ -127,6 +127,7 @@ function TrayMeasure({ children, onWidth }: { children: ReactNode; onWidth: (wid
 }
 
 export function Composer({ deviceId, sessionId, running, waiting, bot }: { deviceId: string; sessionId: string; running: boolean; waiting?: boolean; bot?: Pick<Bot, 'id' | 'name'> }) {
+  const router = useRouter();
   const botId = bot?.id;
   const colors = useColors();
   // The text lives in the draft store, so generative UI can fill it (fillDraft) and it survives leaving the task.

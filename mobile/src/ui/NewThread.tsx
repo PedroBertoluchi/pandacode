@@ -7,7 +7,7 @@
 // (the + beside the options, where the computer serves image.put), and a Banner with Retry when
 // loading the computer's options fails. The options menu's Run on section
 // starts it on a connected cloud provider instead (useNewTask). Toasts sit above the measured bar.
-import { router, Stack } from 'expo-router';
+import { Stack, useRouter } from 'expo-router';
 import { frame } from '@expo/ui/swift-ui/modifiers';
 import { useState, type ReactNode } from 'react';
 import { Alert, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -46,6 +46,7 @@ function PickerRow({ leading, label, children }: { leading: ReactNode; label: st
 }
 
 export function NewThread() {
+  const router = useRouter();
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const form = useNewTask();

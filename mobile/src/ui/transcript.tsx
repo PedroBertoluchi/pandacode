@@ -7,7 +7,7 @@ import { ActivityIndicator, FlatList, Platform, StyleSheet, Text, View, type Nat
 import { connect, useOlderFailed } from '../connect/client.ts';
 import { taskKey, useConnect, useHistory, useLoaded, useMessages, useOlder } from '../store/index.ts';
 import { useLocal } from '../store/local.ts';
-import { reuseRows, turnRows, type TurnRow } from '../store/turns.ts';
+import { updateTurnRows, type TurnRow } from '../store/turns.ts';
 import { ThreadContext } from './Attachments.tsx';
 import { useColors } from './theme.ts';
 import { Button, EmptyState, geometry, Skeleton as Bone, type as textStyle, useMotion } from './ds/index.ts';
@@ -141,7 +141,7 @@ export const Transcript = memo(function Transcript({ deviceId, sessionId, top, b
   const [turns, setTurns] = useState<{ messages: typeof messages | null; rows: TurnRow[] }>({ messages: null, rows: [] });
   let rows = turns.rows;
   if (turns.messages !== messages) {
-    rows = reuseRows(turns.rows, turnRows(messages));
+    rows = updateTurnRows(turns.messages, turns.rows, messages);
     setTurns({ messages, rows });
   }
   // The failed banner over the composer carries the last error, so it isn't drawn twice.

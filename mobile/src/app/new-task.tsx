@@ -5,7 +5,7 @@
 // The project picker also offers Add project (the add-project sheet). The + under the prompt attaches
 // images and text files (where the computer serves image.put), as the composer does. Run on (where the
 // computer serves cloudAgents.start and has a connected cloud provider) starts it on a cloud machine instead. Cancel and Start sit in the native header, where the keyboard can't reach them.
-import { router, useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { BLOCKED_TITLE } from '../ui/menu-gate.ts';
@@ -29,9 +29,9 @@ const PROMPT_HEIGHT = 110;
 /** Long enough for the fold to finish opening while the page follows it. */
 const FOLLOW_MS = 450;
 
-const CANCEL: HeaderItem = { label: 'Cancel', onPress: () => router.back() };
-
 export default function NewTask() {
+  const router = useRouter();
+  const CANCEL: HeaderItem = { label: 'Cancel', onPress: () => router.back() };
   const colors = useColors();
   const top = useSheetTop();
   const params = useLocalSearchParams<{ device?: string }>();
