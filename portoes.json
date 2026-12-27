@@ -34,6 +34,20 @@
   },
   "telas": [
     {
+      "nome": "conversa-com-barra-lateral",
+      "arquivos": [
+        "src/redesign/conversation.css",
+        "src/sidebar-tree.css",
+        "src/turn-card.css"
+      ],
+      "estados": {
+        "carregando": true,
+        "vazio": true,
+        "erro": true,
+        "sucesso": true
+      }
+    },
+    {
       "nome": "sidebar",
       "arquivos": [
         "src/redesign/sidebar.css"
@@ -53,6 +67,24 @@
     }
   ],
   "jornadas": [
+    {
+      "nome": "recuperar-resposta-e-rascunho",
+      "arquivos": [
+        "src/btw-panel.ts",
+        "src/main.ts",
+        "src/platform.ts",
+        "src/preview.ts",
+        "src/redesign/conversation.css",
+        "src/sidebar-tree.css",
+        "src/streaming-markdown.ts",
+        "src/turn-card.css",
+        "src/voice-button.ts",
+        "src/voice-pill-placement.ts",
+        "src/voice-pill.ts"
+      ],
+      "comando": "npx playwright test --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+      "teste": "tests/live-rehydrate.spec.ts::a gap in the live stream reads only the snapshot and applies the missing suffix once"
+    },
     {
       "nome": "read-more-fica-aberto",
       "arquivos": [
