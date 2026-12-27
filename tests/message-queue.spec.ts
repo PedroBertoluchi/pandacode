@@ -1,4 +1,5 @@
 import { expect, test as base, type Page } from '@playwright/test';
+import { followUpHint } from './helpers/shortcuts';
 import { computerUiArmed } from './computer-use-helpers';
 
 const test = base.extend<{ appearance: { theme: string; scale: number } | null }>({
@@ -50,7 +51,7 @@ async function startRun(page: Page): Promise<void> {
 
 test('queues messages during a run, edits and reorders them, and steers mid-turn', async ({ page }) => {
   await startRun(page);
-  await expect(prompt(page)).toHaveAttribute('placeholder', /Queue a follow-up · ⌘↩ steers now/);
+  await expect(prompt(page)).toHaveAttribute('placeholder', followUpHint);
   await prompt(page).fill('First follow-up');
   await prompt(page).press('Enter');
   await prompt(page).fill('Second follow-up');

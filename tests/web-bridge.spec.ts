@@ -1,5 +1,5 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
-import { newTaskLabel } from './helpers/new-task';
+import { newTaskLabel } from './helpers/shortcuts';
 
 /*
  * Browser mode (web-bridge.ts) against the Vite dev server. The page gets `<meta name="pandacode-web">`, so it
@@ -560,23 +560,29 @@ test.describe('web mode', () => {
     await expect(page.locator('#toast[data-danger]')).toHaveCount(0);
   });
 
-  test('a draft lookup failure on reconnect stays visible and preserves unsent text', async ({ page }) => {
-    const { sessionId, web } = await openQueueClients(page);
-    await page.getByRole('button', { name: newTaskLabel, exact: true }).click();
-    const prompt = page.locator('#prompt');
-    await expect(prompt).not.toHaveAttribute('data-session-id', sessionId);
-    await expect(prompt).toHaveAttribute('data-session-id', /^(?!pending-draft:).+/);
-    const draftId = (await prompt.getAttribute('data-session-id'))!;
-    await prompt.fill('Keep this unsent text');
-    const oldSocket = web.socket();
-    await disconnect(web);
-    web.controls.fail.set('get_task', { status: 400, body: { error: 'The draft could not be read.' } });
-    web.controls.refuseSockets = false;
-    await expect.poll(() => web.socket() !== oldSocket && web.subscriptions.has('agent-event'), { timeout: 10_000 }).toBe(true);
-    await expect(page.locator('#toast[data-danger]')).toContainText('The draft could not be read.');
-    await expect(prompt).toHaveAttribute('data-session-id', draftId);
-    await expect(prompt).toHaveValue('Keep this unsent text');
-  });
+  for (const secondOnly of [false, true]) {
+    test(`a draft lookup failure on reconnect stays visible and preserves unsent text${secondOnly ? ' when only the second read fails' : ''}`, async ({ page }) => {
+      const { sessionId, web } = await openQueueClients(page);
+      await page.getByRole('button', { name: newTaskLabel, exact: true }).click();
+      const prompt = page.locator('#prompt');
+      await expect(prompt).not.toHaveAttribute('data-session-id', sessionId);
+      await expect(prompt).toHaveAttribute('data-session-id', /^(?!pending-draft:).+/);
+      const draftId = (await prompt.getAttribute('data-session-id'))!;
+      await prompt.fill('Keep this unsent text');
+      const oldSocket = web.socket();
+      await disconnect(web);
+      const fail = () => web.controls.fail.set('get_task', { status: 400, body: { error: 'The draft could not be read.' } });
+      const before = web.commands.length;
+      if (secondOnly) web.controls.beforeReply = command => { if (command === 'get_task') fail(); };
+      else fail();
+      web.controls.refuseSockets = false;
+      await expect.poll(() => web.socket() !== oldSocket && web.subscriptions.has('agent-event'), { timeout: 10_000 }).toBe(true);
+      if (secondOnly) await expect.poll(() => web.commands.slice(before).filter(c => c === 'get_task').length).toBe(2);
+      await expect(page.locator('#toast[data-danger]')).toContainText('The draft could not be read.');
+      await expect(prompt).toHaveAttribute('data-session-id', draftId);
+      await expect(prompt).toHaveValue('Keep this unsent text');
+    });
+  }
 
   test('reconnecting after a missed done clears stale Send now so a later queue-changed does not send from the browser', async ({ page }) => {
     const urgent = 'Send now before disconnect', later = 'Queued after reconnect';

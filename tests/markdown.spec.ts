@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { newTaskLabel } from './helpers/new-task';
+import { newTaskLabel } from './helpers/shortcuts';
 
 /** Renders Markdown through the app's own pipeline (Enriched Markdown → sanitizer → KaTeX). */
 async function render(page: Page, markdown: string): Promise<void> {

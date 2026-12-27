@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { steerDescription } from './helpers/shortcuts';
 
 /* Images and attached context on a task that runs on another computer (PandaCode Connect):
  * the first prompt (remote_start_task) and follow-ups (send_message on the mirror) carry
@@ -110,7 +111,7 @@ test('a file alone on a running online mirror queues with the steering shortcut'
   await expect(action).toHaveAccessibleName('Steer the running turn');
   await expect(action).toHaveAttribute('aria-disabled', 'true');
   await expect(field).toHaveAttribute('placeholder', /steers now/);
-  await expect(field).toHaveAccessibleDescription(/Command Enter to steer the running turn/);
+  await expect(field).toHaveAccessibleDescription(steerDescription);
   await attach();
   await expect(action).toHaveAccessibleName('Queue with attachment');
   await field.press('ControlOrMeta+Enter');

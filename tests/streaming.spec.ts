@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { newTaskLabel } from './helpers/new-task';
+import { newTaskLabel } from './helpers/shortcuts';
 
 type View = 'conversation' | 'board';
 const prompt = (page: Page) => page.getByRole('textbox', { name: 'Message your coding agent', exact: true });
@@ -131,6 +131,17 @@ test.describe('streamed responses', () => {
     await installControlledStreaming(page);
     await page.goto('/');
     await expect(page.locator('.task-item.selected .task-title')).toHaveText('Make search feel instant');
+  });
+
+  test('the running prompt fits its hint in a narrow window', async ({ page }) => {
+    await startTurn(page, 'conversation', false);
+    const field = prompt(page);
+    await expect(field).toHaveAttribute('placeholder', /Queue a follow-up/);
+    for (const width of [320, 360, 390, 768]) {
+      await page.setViewportSize({ width, height: 780 });
+      await expect.poll(() => field.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+      await expect(page.getByRole('button', { name: 'Stop task', exact: true })).toBeInViewport();
+    }
   });
 
   test('live tool activity stays open regardless of Settings and preserves manual disclosure choices during updates', async ({ page }) => {

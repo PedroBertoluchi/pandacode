@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { newTaskLabel } from './helpers/new-task';
+import { newTaskLabel } from './helpers/shortcuts';
 import { type CrashWindow, crashed, leftOver, when, calls, stored, ready, selected, openGeneral, INTERRUPTED, INTERRUPTED_SHORT, RELOADED, PAUSED, pausedLead, NOTHING, RELOADED_AGAIN, STOPPED_BEFORE, resume, deadWindow, noticeReady, held, heldNoOther, heldNotLast, interruptedTasks, OPEN_NAVIGATION } from './crash-recovery-helpers';
 
 /** What a launch restores: drafts, the open thread, and the threads it keeps closed after a crash

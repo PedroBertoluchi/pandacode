@@ -206,7 +206,7 @@ import { attachmentChips, parseAttachments } from './message-attachments';
 import { createSentImageCache } from './sent-image-cache';
 import { OPEN_PAGE_BYTES, OPEN_PAGE_LIMIT, TEAM_SNAPSHOTS, createThreadPageCache } from './thread-page-cache';
 import { compactSublines, infoMark, installTooltips } from './tooltip';
-import { isMac, isWindows, shortcut } from './platform';
+import { commandEnter, isMac, isWindows, shortcut, spokenCommandEnter } from './platform';
 import type { GoalState, GoalAction, CommandPanel } from './command-center';
 import { buildLeadTree, SUBAGENT_RECENT_MS, type ContextUse, type LeadTree, type TreeAgent, type WorkerContext } from './lead-tree.ts';
 import { crownHtml, leadTipFor, leadToggleHtml, progressHtml, treeHtml } from './lead-tree-view';
@@ -1487,7 +1487,7 @@ function promptDescription(): string {
   if (bot) {
     const steer = bot.whileWorking === 'steer';
     enter = `Enter to ${steer ? 'steer current work' : 'queue for after it finishes'}. `
-      + `Command Enter to ${steer ? 'queue for after it finishes' : 'steer now'}.`;
+      + `${spokenCommandEnter} to ${steer ? 'queue for after it finishes' : 'steer now'}.`;
   }
   const references = task && github.connected(task.projectId) ? ', issue, or pull request' : '';
   const apps = task && localTask(task) && appsAvailable() ? ', or a running app' : '';
@@ -5520,7 +5520,7 @@ const QUEUE_ATTACHMENT_HINTS = {
 };
 const STEER_HINTS = {
   text: 'Steer', label: 'Steer the running turn', title: `Steer: send into the running turn (${shortcut('Enter')})`,
-  placeholder: 'Queue a follow-up · ⌘↩ steers now', description: `${QUEUE_PROMPT_DESCRIPTION} Command Enter to steer the running turn.`,
+  placeholder: `Queue a follow-up · ${commandEnter} steers now`, description: `${QUEUE_PROMPT_DESCRIPTION} ${spokenCommandEnter} to steer the running turn.`,
 };
 function queuesWithAttachment(s: Session | undefined): boolean {
   return Boolean(s && hasQueueAttachments(attachments.list(s.id)) && !botForThread() && !remoteOffline(s));
@@ -6037,7 +6037,7 @@ function renderComposer(): void {
   const activeBot = running ? botForThread() : undefined;
   if (prompt && activeBot) {
     const entersSteer = activeBot.whileWorking === 'steer';
-    prompt.placeholder = `Enter ${entersSteer ? 'steers' : 'queues'} for ${activeBot.name} · ⌘↩ ${entersSteer ? 'queues' : 'steers'}`;
+    prompt.placeholder = `Enter ${entersSteer ? 'steers' : 'queues'} for ${activeBot.name} · ${commandEnter} ${entersSteer ? 'queues' : 'steers'}`;
     const action = document.querySelector<HTMLButtonElement>('#composer-area .steer-button');
     if (action) { const label = entersSteer ? 'Queue' : 'Steer'; action.setAttribute('aria-label', `${label} while ${activeBot.name} is working`); action.title = `${label} while ${activeBot.name} is working`; action.querySelector('span')!.textContent = label; }
   }
@@ -7447,9 +7447,10 @@ async function loadSessions({ reconcileStreams = false }: { reconcileStreams?: b
       const details = detailResult.status === 'fulfilled' ? detailResult.value : null;
       const detailMessage = detailResult.status === 'rejected' ? errorText(detailResult.reason) : '';
       const notFound = detailMessage === 'Conversation not found.' || detailMessage === 'Task not found';
-      const rechecking = reconcileNextSessionsLoad && notFound;
-      if (detailResult.status === 'rejected' && !deletedSessions.has(selectedId) &&
-          (sessionById.has(selectedId) || (!reconcileStreams && !rechecking))) throw detailResult.reason;
+      if (detailResult.status === 'rejected' && !deletedSessions.has(selectedId)) {
+        if (sessionById.has(selectedId) || (!reconcileStreams && !reconcileNextSessionsLoad)) throw detailResult.reason;
+        if (reconcileStreams && !notFound && state.sessionId === selectedId && state.generation === generation && session()?.draft) report(detailResult.reason);
+      }
       const selectedMissing = reconcileStreams && notFound;
       const reconciledIds = new Set<string>();
       if (reconcileStreams) {

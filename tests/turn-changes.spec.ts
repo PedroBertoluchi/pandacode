@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { newTaskLabel } from './helpers/new-task';
+import { newTaskLabel } from './helpers/shortcuts';
 
 const transcript = (page: Page) => page.getByRole('log', { name: 'Conversation', exact: true });
 const review = (page: Page) => page.locator('.change-review-dialog');
