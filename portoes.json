@@ -88,6 +88,17 @@
   ],
   "jornadas": [
     {
+      "nome": "atualizar-so-com-o-pedro-longe",
+      "arquivos": [
+        "src/about-settings.ts",
+        "src/app-updates-policy.ts",
+        "src/app-updates.ts",
+        "src/settings-recommendations.ts"
+      ],
+      "comando": "node --test tests/app-updates.test.mjs",
+      "teste": "tests/app-updates.test.mjs::an update held by agents waits for the user to leave the computer, not just this window"
+    },
+    {
       "nome": "mobile-nova-tarefa-e-conversa",
       "arquivos": [
         "mobile/src/app/(tabs)/inbox/index.tsx",
