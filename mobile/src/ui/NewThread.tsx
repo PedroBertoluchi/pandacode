@@ -7,7 +7,7 @@
 // (the + beside the options, where the computer serves image.put), and a Banner with Retry when
 // loading the computer's options fails. The options menu's Run on section
 // starts it on a connected cloud provider instead (useNewTask). Toasts sit above the measured bar.
-import { router, Stack, useNavigation } from 'expo-router';
+import { Stack, useNavigation, useRouter } from 'expo-router';
 import { frame } from '@expo/ui/swift-ui/modifiers';
 import { useState, type ReactNode } from 'react';
 import { Alert, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -50,6 +50,7 @@ export function NewThread() {
   const insets = useSafeAreaInsets();
   const form = useNewTask();
   const navigation = useNavigation();
+  const router = useRouter();
   const { hosts, deviceId, projects, projectId, provider, options, model, effort, efforts, mode, worktree, starting, pick } = form;
   // Kept in the draft store with the New task sheet's, so leaving the pane loses nothing.
   const prompt = useDrafts(s => s.text[NEW_TASK_DRAFT] ?? '');

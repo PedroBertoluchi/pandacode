@@ -4,7 +4,7 @@
 // shows a toast with Undo under the bar. `?computer=` (from Computers) shows one
 // computer's rows. A search also lists conversation text matches (src/ui/SearchResults.tsx). Logic in
 // src/store/inbox.ts.
-import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Platform, RefreshControl, StyleSheet, View, type NativeSyntheticEvent, type TextInputChangeEvent } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
@@ -28,10 +28,10 @@ export default function InboxRoute() {
   return useSplit() ? <NewThread /> : <Inbox />;
 }
 
-const newTask = () => router.push('/new-task');
-const clearComputer = () => router.setParams({ computer: undefined });
-
 function Inbox() {
+  const router = useRouter();
+  const newTask = useCallback(() => router.push('/new-task'), [router]);
+  const clearComputer = () => router.setParams({ computer: undefined });
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { computer } = useLocalSearchParams<{ computer?: string }>();
@@ -96,7 +96,7 @@ function Inbox() {
       // iOS: a native bar button item (below), which the iPhone Duo moves into its rail.
       headerRight: Platform.OS === 'ios' ? undefined : () => <Menu ios="ellipsis" android="more_vert" color={colors.text} items={menu} label="More">{icon => <View style={styles.more}>{icon}</View>}</Menu>,
     };
-  }, [colors.text, refresh]);
+  }, [colors.text, newTask, refresh]);
 
   const filterName = computer ? hosts.find(h => h.id === computer)?.name ?? 'This computer' : undefined;
   const empty = emptyCopy(hosts, { query, computer });

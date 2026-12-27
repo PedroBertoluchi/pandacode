@@ -111,6 +111,14 @@ test('New task exposes its header outside the Android bottom sheet and both entr
   }
 });
 
+test('New task uses the mounted router even after Android recreates the activity', () => {
+  for (const name of ['(tabs)/inbox/index.tsx', 'new-task.tsx', '../ui/NewThread.tsx', '../ui/Composer.tsx']) {
+    const file = readFileSync(new URL(name, app), 'utf8');
+    assert.match(file, /const router = useRouter\(\)/);
+    assert.doesNotMatch(file, /import \{[^}]*\brouter\b[^}]*\} from 'expo-router'/);
+  }
+});
+
 test('the composer selects a persistent preference without dispatching the draft', () => {
   const composer = readFileSync(new URL('../ui/Composer.tsx', app), 'utf8');
   const local = readFileSync(new URL('../store/local.ts', app), 'utf8');
