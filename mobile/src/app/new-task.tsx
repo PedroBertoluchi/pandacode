@@ -50,6 +50,7 @@ export default function NewTask() {
     // Chat and Add project stay listed when this phone's access keeps them off; picking one says why.
     const note = value === CHAT_CHOICE ? gates.chat.note : value === ADD_PROJECT_CHOICE ? gates.addProject.note : null;
     if (note) return Alert.alert(BLOCKED_TITLE, note);
+    if (value === ADD_PROJECT_CHOICE && starting) return;
     if (value === ADD_PROJECT_CHOICE) return router.push({ pathname: '/add-project', params: { device: deviceId } });
     setChatPick(value === CHAT_CHOICE);
     if (value !== CHAT_CHOICE) pick({ projectId: value });
