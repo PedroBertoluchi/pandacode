@@ -163,6 +163,23 @@ test('a long agent thread opens, switches, scrolls back and sends within budget'
   console.info(`measured (ms): ${JSON.stringify(measured)}`);
 });
 
+test('loading older turns leaves existing empty worker slots untouched', async ({ page }) => {
+  test.setTimeout(WARM_MS + 120_000);
+  await warmed(page);
+  await openMs(page, SESSION, LAST);
+  await settled(page);
+  const slot = page.locator('#transcript .team-progress-slot[hidden]').last();
+  const writes = await slot.evaluateHandle(node => {
+    let changes = 0;
+    const observer = new MutationObserver(records => { changes += records.length; });
+    observer.observe(node, { attributes: true, attributeFilter: ['hidden'], childList: true });
+    return () => { observer.disconnect(); return changes; };
+  });
+  await scrollStepMs(page);
+  await settled(page);
+  expect(await writes.evaluate(count => count()), 'empty worker slot changed on prepend').toBe(0);
+});
+
 test('one step up stays short with the CPU slowed four times', async ({ page }) => {
   test.setTimeout(WARM_MS + 120_000);
   await warmed(page);

@@ -162,7 +162,7 @@ function drawHeader(mark: Mark, layout: Layout, t: number, trickAt = 0) {
 
 const mounted = new WeakSet<HTMLElement>();
 /** The host stays a native button; replay never intercepts the surrounding window drag region. */
-export function mountDesktopBrand(host: HTMLElement): void {
+export function mountDesktopBrand(host: HTMLElement, showIntro = true): void {
   if (mounted.has(host)) return;
   mounted.add(host);
   host.classList.add('desktop-brand');
@@ -293,7 +293,7 @@ export function mountDesktopBrand(host: HTMLElement): void {
     syncLayout();
     if (staticMotion() || document.hidden) { host.dataset.brandReady = ''; return; }
     // Nothing plays unseen: a window that lost focus before the show starts at its rest pose.
-    if (!focused) { host.dataset.brandReady = ''; settle(); return; }
+    if (!focused || !showIntro) { host.dataset.brandReady = ''; settle(); return; }
     const el = document.createElement('div');
     el.className = 'desktop-brand-launch';
     el.setAttribute('aria-hidden', 'true');

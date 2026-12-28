@@ -56,6 +56,12 @@ test('detached transcript rows stay within the shared row budget', async () => {
 
 /* A reader's step up lands a slice per frame (A11: no frame of a scroll carries a whole step). */
 
+test('the cold scroll slice starts with one six-message agent turn, then learns the actual cost', () => {
+  assert.equal(sliceWeight(undefined, ROW_BUDGET, 6), 6);
+  assert.equal(sliceWeight(undefined, ROW_BUDGET, 1), sliceWeight(SLICE_MS_PER_WEIGHT));
+  assert.ok(sliceWeight(learnSliceCost(SLICE_MS_PER_WEIGHT, 1, 6), ROW_BUDGET, 6) > 6);
+});
+
 test('a slice takes what STEP_SLICE_MS buys at the measured cost, within the step budget and never below the floor', () => {
   assert.ok(STEP_SLICE_MS <= 8, 'a slice leaves most of a 16.7 ms frame to the scroll itself');
   assert.equal(sliceWeight(SLICE_MS_PER_WEIGHT), Math.floor(STEP_SLICE_MS / SLICE_MS_PER_WEIGHT), 'the first slice uses the default estimate');

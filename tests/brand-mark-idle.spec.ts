@@ -87,6 +87,39 @@ const untilRestBlinks = (page: Page) => expect.poll(() => page.evaluate(() => {
 test.describe('brand mark at idle', () => {
   test.describe.configure({ timeout: 120_000 });
 
+  test('the mark loads when macOS initially hides the narrow sidebar name', async ({ page }) => {
+    await page.route('/', async route => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace('<html ', '<html data-native-platform="macos" ');
+      await route.fulfill({ response, body });
+    });
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('html')).toHaveAttribute('data-native-platform', 'macos');
+    const sidebar = page.locator('#workspace-sidebar');
+    await expect(sidebar).toBeVisible();
+    expect(await sidebar.evaluate(el => el.clientWidth)).toBeLessThanOrEqual(279);
+    await expect(brand(page)).toHaveAttribute('data-brand-ready', '', { timeout: 15_000 });
+  });
+
+  test('showing a sidebar that was hidden at launch brings the mark without the opening show', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#workspace-sidebar')).toBeVisible();
+    await page.locator('[data-action="toggle-sidebar"]').first().click();
+    await expect(page.locator('#workspace-sidebar')).toBeHidden();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.locator('html')).toHaveAttribute('data-ready', '');
+    await expect(page.locator('#workspace-sidebar')).toBeHidden();
+    await page.evaluate(() => {
+      const shown = window as unknown as { launchSeen: boolean };
+      shown.launchSeen = false;
+      new MutationObserver(() => { if (document.querySelector('.desktop-brand-launch')) shown.launchSeen = true; }).observe(document.body, { childList: true, subtree: true });
+    });
+    await page.locator('[data-action="toggle-sidebar"]:visible').first().click();
+    await expect(brand(page)).toHaveAttribute('data-brand-ready', '', { timeout: 15_000 });
+    expect(await page.evaluate(() => (window as unknown as { launchSeen: boolean }).launchSeen)).toBe(false);
+  });
+
   for (const phase of ['startup show', 'rest blinks'] as const) test(`no animation frames while the window is blurred during the ${phase}; focus resumes them`, async ({ page }) => {
     await open(page, phase === 'rest blinks');
     await setIdleAfter(page, 1e9);

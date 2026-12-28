@@ -43,7 +43,9 @@ export const MIN_SLICE_WEIGHT = 4;
 export const SLICE_MS_PER_WEIGHT = 0.4;
 
 /** How much turnWeight the next slice may take: what STEP_SLICE_MS buys at the measured cost, within the step's budget. */
-export function sliceWeight(msPerWeight: number, budget = ROW_BUDGET): number {
+export function sliceWeight(msPerWeight: number | undefined, budget = ROW_BUDGET, nextWeight = 1): number {
+  if (msPerWeight === undefined && nextWeight >= MIN_SLICE_WEIGHT) return Math.min(nextWeight, budget);
+  msPerWeight ??= SLICE_MS_PER_WEIGHT;
   const affordable = msPerWeight > 0 && Number.isFinite(msPerWeight) ? Math.floor(STEP_SLICE_MS / msPerWeight) : budget;
   return Math.max(Math.min(MIN_SLICE_WEIGHT, budget), Math.min(budget, affordable));
 }
