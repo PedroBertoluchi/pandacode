@@ -205,7 +205,7 @@ export function mountTranscriptView<Turn, Views>(host: TranscriptViewHost<Turn, 
    *  request made meanwhile (asked once the step is drawn, as stepWhenFormatted does). */
   let slicing: { sessionId: string; anchor: string; again?: () => void } | undefined;
   /** What a slice costs per unit of turnWeight, as measured on this machine. */
-  let msPerWeight = SLICE_MS_PER_WEIGHT;
+  let msPerWeight: number | undefined;
   const endSlices = (): void => {
     const again = slicing?.again;
     slicing = undefined;
@@ -224,10 +224,10 @@ export function mountTranscriptView<Turn, Views>(host: TranscriptViewHost<Turn, 
       const target = view.ids.findIndex(ids => ids.includes(anchor)), until = drawnFrom(view);
       if (view.sessionId !== sessionId || target < 0 || until <= target || !canShowOlder(view)) { endSlices(); return; }
       if (host.deferCommit?.()) { pendingStep = { sessionId, run: next }; return; }
-      const start = Math.max(target, stepFrom(view, MORE_TURNS, sliceWeight(msPerWeight)));
+      const start = Math.max(target, stepFrom(view, MORE_TURNS, sliceWeight(msPerWeight, ROW_BUDGET, turnWeight(view.ids[until - 1]))));
       const weight = view.ids.slice(start, until).reduce((total, ids) => total + turnWeight(ids), 0), began = performance.now();
       prepend(start);
-      msPerWeight = learnSliceCost(msPerWeight, performance.now() - began, weight);
+      msPerWeight = learnSliceCost(msPerWeight ?? SLICE_MS_PER_WEIGHT, performance.now() - began, weight);
       if (drawnFrom(view) > target && canShowOlder(view)) afterPaint(next); else endSlices();
     };
     next();

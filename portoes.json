@@ -151,6 +151,18 @@
       "teste": "tests/turn-card/reply-stays-open.spec.ts::an opened reply stays open after its turn key changes"
     },
     {
+      "nome": "rolagem-e-barra-lateral",
+      "arquivos": [
+        "src/main.ts",
+        "src/transcript-rows.ts",
+        "src/transcript-view.ts",
+        "src/brand-mark.ts",
+        "src/sidebar-tree.css"
+      ],
+      "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
+      "teste": "tests/transcript-perf.spec.ts::loading older turns leaves existing empty worker slots untouched"
+    },
+    {
       "nome": "encerrar-tarefa-com-worktree",
       "arquivos": [
         "src/main.ts",
