@@ -1,0 +1,30 @@
+{
+ "tipo": "seguranca",
+ "quando": "2026-12-28T01:10:24.672Z",
+ "arquivos": {
+  "mobile/src/connect/start-retry.ts": "git:cb9545f9aa50efcf036ee61ce570d70212c54582",
+  "mobile/src/store/draft.ts": "git:49c81684fda39fff54ee1b5714398919834df732",
+  "mobile/src/store/local.ts": "git:2ab3db11892df604456234f6c5b38cb5bd811fa0",
+  "mobile/src/ui/useNewTask.ts": "git:72020acebe921567a1858c2b14b81ab194d6cb66"
+ },
+ "commit": "7097e9d9f413cd77c7b5eb69350334daf27b1d60",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "panda45-revisao-2.md",
+  "sha256": "5418b2a5951abeb1b1b303b2764340c25b5c1465a161ef12dddf72db390bd519"
+ },
+ "abertos": {
+  "critico": 0,
+  "alto": 0
+ },
+ "controles": {
+  "autenticacao": "conferido",
+  "autorizacao-por-dono": "nao-se-aplica",
+  "regra-no-servidor": "conferido",
+  "limite": "nao-se-aplica",
+  "entrada": "conferido",
+  "segredos": "conferido",
+  "exposicao": "conferido",
+  "backup": "nao-se-aplica"
+ }
+}

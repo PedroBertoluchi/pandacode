@@ -10,7 +10,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { get, remove, set } from '../connect/secrets.ts';
 import { withoutArchived } from './thread-model.ts';
 import { withDeleted } from './gone.ts';
-import { steerKey } from './draft.ts';
+import { steerKey, type SendMode } from './draft.ts';
 import { storedImages, type SendImage } from './attach.ts';
 import { activeSnoozes } from './inbox.ts';
 import { useConnect } from './index.ts';
@@ -18,6 +18,27 @@ import { applyFlush, flush, isUnsent, parseOutbox, type OutboxEntry } from './ou
 
 const KEY = 'inbox.local';
 const OUTBOX_KEY = 'inbox.outbox';
+const SEND_MODE_KEY = 'composer.sendMode';
+
+export const useSendMode = create<{ choice: SendMode; busy: boolean }>(() => ({ choice: 'queue', busy: true }));
+
+export async function loadSendMode() {
+  const stored = await get(SEND_MODE_KEY);
+  useSendMode.setState({ choice: stored === 'steer' ? 'steer' : 'queue', busy: false });
+}
+
+export async function setSendMode(choice: SendMode) {
+  if (useSendMode.getState().busy) return;
+  useSendMode.setState({ busy: true });
+  try {
+    await set(SEND_MODE_KEY, choice);
+    useSendMode.setState({ choice });
+  } catch (error) {
+    Alert.alert('Could not save send mode', (error as Error).message);
+  } finally {
+    useSendMode.setState({ busy: false });
+  }
+}
 
 interface LocalState {
   loaded: boolean;

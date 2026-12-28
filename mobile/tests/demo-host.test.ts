@@ -1,10 +1,11 @@
 /// <reference types="node" />
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { OFFLINE } from '../src/connect/rpc.ts';
-import type { TaskSummary } from '../src/connect/types.ts';
+import { LOST, OFFLINE } from '../src/connect/rpc.ts';
+import { followStart, startProjectOnce } from '../src/connect/start-retry.ts';
+import { sendActions, submitNewTask } from '../src/store/draft.ts';
+import type { Changes, PullDetail, TaskSummary } from '../src/connect/types.ts';
 import { DEMO_PULL_TASK, DEMO_REPLY, demoCall, REPLY_MS, type DemoHost } from '../src/demo-host.ts';
-import type { Changes, PullDetail } from '../src/connect/types.ts';
 import { diffLines } from '../src/store/diff.ts';
 import type { ConnectState } from '../src/store/index.ts';
 import { idleLive } from '../src/store/reduce.ts';
@@ -33,6 +34,38 @@ function host() {
   const tick = () => { now += REPLY_MS; const due = timers; timers = []; due.forEach(t => t.run()); };
   return { h, tick, state: () => state, timers: () => timers };
 }
+
+test('Plan starts once across double tap and lost response, Steer interrupts and Queue waits', async () => {
+  const { h, tick, state } = host();
+  const form = { projectId: 'p', worktree: false, prompt: 'first', mode: 'plan', provider: 'codex', model: 'default' };
+  let sessionId = '';
+  let opened = 0;
+  const submit = () => submitNewTask(async () => {
+    const reply = await startProjectOnce('mac', form, () => 'draft', params => followStart({
+      start: async () => {
+        const created = await demoCall(h, 'mac', 'task.start', params) as { sessionId: string };
+        sessionId = created.sessionId;
+        throw new Error(LOST);
+      },
+      status: async () => ({ state: 'done', sessionId }), canPoll: () => true,
+      now: () => 0, sleep: async () => undefined, maxMs: 60000,
+    }));
+    assert.equal(reply.sessionId, sessionId);
+    opened++;
+  });
+  await Promise.all([submit(), submit()]);
+  assert.equal(opened, 1);
+  assert.deepEqual(state().tasks.mac.tasks.filter(t => t.sessionId === sessionId).map(t => t.mode), ['plan']);
+  const prompts = () => state().messages[`mac/${sessionId}`].filter(m => m.role === 'user').map(m => m.content);
+  assert.deepEqual(prompts(), ['first']);
+  const send = (choice: 'queue' | 'steer') => demoCall(h, 'mac', `task.${sendActions(choice, true).tap}`, { sessionId, text: choice });
+  assert.deepEqual(await send('queue'), { queued: true });
+  assert.deepEqual(prompts(), ['first']);
+  await send('steer');
+  assert.deepEqual(prompts(), ['first', 'steer']);
+  tick();
+  assert.deepEqual(prompts(), ['first', 'steer', 'queue']);
+});
 
 test('a send echoes the prompt, runs, then gets the canned reply', async () => {
   const { h, tick, state, timers } = host();

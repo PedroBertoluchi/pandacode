@@ -15,8 +15,8 @@ import { startChatTask } from '../connect/api/projects.ts';
 import { AUTO_TEAM, pickedTeam, startTeamTask, teamRoster, teamStartParams, type TeamRoster } from '../connect/api/team.ts';
 import { connect } from '../connect/client.ts';
 import { uuid } from '../connect/crypto.ts';
-import { draftStartId, keepsStartId, unsentStartError, unsentStartNotice, type DraftStart } from '../connect/start-retry.ts';
-import { draftKey, restoreDraft } from '../store/draft.ts';
+import { draftStartId, keepsStartId, startProjectOnce, unsentStartError, unsentStartNotice, type DraftStart } from '../connect/start-retry.ts';
+import { draftKey, restoreDraft, useDrafts } from '../store/draft.ts';
 import { chosenCloud, cloudHarnessRefusal, cloudStartBlock, cloudTaskForm, RUN_HERE, runOnChoices, type CloudTargets } from '../store/admin.ts';
 import { useHosts, useProviders, useTasks } from '../store/index.ts';
 import { haptic } from './ds/motion.ts';
@@ -83,7 +83,7 @@ export function useNewTask(initialDevice?: string) {
   // The user's picks; anything unpicked follows the last task on that computer.
   const [chosen, setChosen] = useState<Chosen>({});
   const [worktree, setWorktree] = useState(false);
-  const [starting, setStarting] = useState(false);
+  const starting = useDrafts(s => s.submitting);
   const projects = pickableProjects(list);
   const projectId = projects.find(p => p.id === chosen.projectId)?.id ?? recent?.projectId ?? projects[0]?.id ?? '';
   // The picked project's icon (the others show only as menu text).
@@ -111,21 +111,12 @@ export function useNewTask(initialDevice?: string) {
 
   // The draft's start id: a retry of the same draft after a lost reply reuses it, so the host
   // (which runs a repeated startId once) never starts the task twice.
-  const draftStart = useRef<DraftStart | null>(null);
   /** Starts the task; returns its session id and any worktree note. */
   const startTask = async (prompt: string, extra: Extra) => {
     const params = { projectId, worktree, prompt, provider, model, mode, effort: efforts.some(e => e.value === effort) ? effort! : undefined, ...extra };
-    const draft = draftStartId(draftStart.current, JSON.stringify([deviceId, params]), uuid);
-    draftStart.current = draft;
-    try {
-      const session = await connect.startTask(deviceId, { ...params, startId: draft.id });
-      draftStart.current = null;
-      void connect.listTasks(deviceId).catch(() => undefined);
-      return session;
-    } catch (e) {
-      if (!keepsStartId(e)) draftStart.current = null;
-      throw e;
-    }
+    const session = await startProjectOnce(deviceId, params, uuid, request => connect.startTask(deviceId, request));
+    void connect.listTasks(deviceId).catch(() => undefined);
+    return session;
   };
 
   const chatServed = useHostAllows(deviceId, 'chat.start');
@@ -236,8 +227,7 @@ export function useNewTask(initialDevice?: string) {
 
   /**
    * A Chat, a team or a task in the picked project, as the form says, with `images` uploaded first:
-   * the session id and any worktree note. `starting` stays on after a task or team starts (the
-   * screen moves on); a Chat and any failure clear it. Throws on failure. A start that made the
+   * the session id and any worktree note. Throws on failure. A start that made the
    * task but not its first message resolves too (`sent: false`): the prompt goes to that task's
    * composer draft and a "Message not sent" toast shows (or, with `deferNotice`, comes back as
    * `notice` for the caller to show once its sheet has gone), so the caller opens the task as usual.
@@ -249,33 +239,23 @@ export function useNewTask(initialDevice?: string) {
       if (!deferNotice) { notice(); return reply; }
       return { ...reply, notice };
     };
-    setStarting(true);
     haptic('medium');
-    if (cloud) {
-      try {
-        return noted(await startCloud(prompt.trim(), images), prompt.trim());
-      } catch (e) {
-        setStarting(false);
-        throw e;
-      }
-    }
+    if (cloud) return noted(await startCloud(prompt.trim(), images), prompt.trim());
     try {
       const extra: Extra = images.length ? { imageIds: await imageIdsFor(images) } : {};
       const text = prompt.trim();
       const reply: BeginReply = await (chat ? startChat(text, extra) : team ? startTeam(text, extra) : startTask(text, extra));
       uploaded.current = null;
-      if (chat) setStarting(false);
       return noted(reply, text);
     } catch (e) {
       if (!keepsStartId(e)) uploaded.current = null;
-      setStarting(false);
       throw e;
     }
   };
 
   return {
     hosts, deviceId, list, projects, projectId, provider, options, model, effort, efforts, mode, worktree, starting,
-    pick, pickDevice, pickProvider, pickModel, setWorktree, setStarting, problem, retry,
+    pick, pickDevice, pickProvider, pickModel, setWorktree, problem, retry,
     chat, chatServed, setChatPick, begin, method, allowed, gates,
     team, teamServed, setTeamOn, teamRoster: teamRosterNow, profileId, setTeamPick,
     runOn: cloud ? runOn : RUN_HERE, runOnOptions, setRunOn, cloud, cloudNote,

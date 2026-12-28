@@ -3,14 +3,32 @@
 // keys for labelling steered prompts (kept here, free of native imports, so tests can run them).
 import { create } from 'zustand';
 
-type Drafts = { text: Record<string, string>; focus: Record<string, number> };
+type Drafts = { text: Record<string, string>; focus: Record<string, number>; submitting: boolean };
 
 export const draftKey = (deviceId: string, sessionId: string) => `${deviceId}\u0000${sessionId}`;
 
 /** The New task sheet's prompt, so swiping the sheet away never loses it. */
 export const NEW_TASK_DRAFT = 'new-task';
 
-export const useDrafts = create<Drafts>(() => ({ text: {}, focus: {} }));
+export const useDrafts = create<Drafts>(() => ({ text: {}, focus: {}, submitting: false }));
+
+export async function submitNewTask(submit: () => Promise<void>) {
+  if (useDrafts.getState().submitting) return;
+  useDrafts.setState({ submitting: true });
+  try { await submit(); } finally { useDrafts.setState({ submitting: false }); }
+}
+
+export function clearSubmittedDraft(prompt: string) {
+  if ((useDrafts.getState().text[NEW_TASK_DRAFT] ?? '') !== prompt) return false;
+  setDraft(NEW_TASK_DRAFT, '');
+  return true;
+}
+
+export type SendMode = 'queue' | 'steer';
+export function sendActions(choice: SendMode, canSteer: boolean) {
+  const steer = canSteer && choice === 'steer';
+  return { tap: steer ? 'steer' : 'send', hold: canSteer ? (steer ? 'send' : 'steer') : undefined } as const;
+}
 
 /** Adds `text` after what is already typed, as the desktop's fillComposer does. */
 export const appendDraft = (current: string, text: string) => (current.trimEnd() ? `${current.trimEnd()}\n\n${text}` : text);

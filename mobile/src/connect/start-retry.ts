@@ -3,7 +3,7 @@
 // lost, asking the host how the start went (task.startStatus every 3 s, as the desktop's
 // mirror.rs does) instead of failing. Pure (tested in node, tests/connect-robust.test.ts).
 import { LOST, maybeRan, NOT_CONNECTED, OFFLINE, RATE, TIMED_OUT } from './rpc.ts';
-import type { StartStatus } from './types.ts';
+import type { StartParams, StartStatus } from './types.ts';
 
 export const START_POLL_MS = 3000;
 /** A start the host does not know (the request never arrived) is sent again at most this often. */
@@ -37,6 +37,21 @@ export interface DraftStart { key: string; id: string }
 /** The id for a tap: the last attempt's when the draft is unchanged and it may still be on the host. */
 export const draftStartId = (last: DraftStart | null, key: string, fresh: () => string): DraftStart =>
   last?.key === key ? last : { key, id: fresh() };
+
+let projectDraft: DraftStart | null = null;
+export async function startProjectOnce(device: string, params: Omit<StartParams, 'startId'>, fresh: () => string,
+  start: (request: StartParams & { startId: string }) => Promise<StartReply>): Promise<StartReply> {
+  const draft = draftStartId(projectDraft, JSON.stringify([device, params]), fresh);
+  projectDraft = draft;
+  try {
+    const reply = await start({ ...params, startId: draft.id });
+    projectDraft = null;
+    return reply;
+  } catch (error) {
+    if (!keepsStartId(error)) projectDraft = null;
+    throw error;
+  }
+}
 
 /** Whether a failed attempt keeps its id for the next tap: only when the host may have the start
  * (or never got it). An answer the host gave keeps a new id: it remembers a failed start an hour. */

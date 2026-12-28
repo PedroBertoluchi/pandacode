@@ -5,13 +5,14 @@
 // The project picker also offers Add project (the add-project sheet). The + under the prompt attaches
 // images and text files (where the computer serves image.put), as the composer does. Run on (where the
 // computer serves cloudAgents.start and has a connected cloud provider) starts it on a cloud machine instead. Cancel and Start sit in the native header, where the keyboard can't reach them.
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useKeyboardState } from 'react-native-keyboard-controller';
 import { BLOCKED_TITLE } from '../ui/menu-gate.ts';
 import { AccessNote } from '../ui/AccessNote.tsx';
 import { teamChoices, teamSummary } from '../connect/api/team.ts';
-import { NEW_TASK_DRAFT, setDraft, useDrafts } from '../store/draft.ts';
+import { clearSubmittedDraft, NEW_TASK_DRAFT, setDraft, submitNewTask, useDrafts } from '../store/draft.ts';
 import { Choice } from '../ui/Choice.tsx';
 import { AttachButton, AttachChips, useComposerAttach } from '../ui/ComposerAttach.tsx';
 import { Banner, Chevron, Collapse, EmptyState, geometry, Group, Row, Toggle, type as text } from '../ui/ds/index.ts';
@@ -34,6 +35,8 @@ export default function NewTask() {
   const CANCEL: HeaderItem = { label: 'Cancel', onPress: () => router.back() };
   const colors = useColors();
   const top = useSheetTop();
+  const navigation = useNavigation();
+  const keyboard = useKeyboardState(state => state.height);
   const params = useLocalSearchParams<{ device?: string }>();
   const form = useNewTask(params.device);
   const { hosts, deviceId, list, projects, projectId, provider, options, model, effort, efforts, mode, worktree, starting, pick } = form;
@@ -47,6 +50,7 @@ export default function NewTask() {
     // Chat and Add project stay listed when this phone's access keeps them off; picking one says why.
     const note = value === CHAT_CHOICE ? gates.chat.note : value === ADD_PROJECT_CHOICE ? gates.addProject.note : null;
     if (note) return Alert.alert(BLOCKED_TITLE, note);
+    if (value === ADD_PROJECT_CHOICE && starting) return;
     if (value === ADD_PROJECT_CHOICE) return router.push({ pathname: '/add-project', params: { device: deviceId } });
     setChatPick(value === CHAT_CHOICE);
     if (value !== CHAT_CHOICE) pick({ projectId: value });
@@ -63,13 +67,17 @@ export default function NewTask() {
   // finishes): shown while the sheet is up, the toast would sit behind it.
   const unsentNotice = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => unsentNotice.current?.(), []);
-  const start = async () => {
+  const start = () => submitNewTask(async () => {
+    if (!ready) return;
     try {
       const prepared = attach.prepare(prompt);
       if (!prepared) return;
       const { sessionId: session, note, notice } = await form.begin(prepared.text, prepared.images, { deferNotice: true });
-      setPrompt('');
       attach.clear();
+      if (!clearSubmittedDraft(prompt) || !navigation.isFocused()) {
+        notice?.();
+        return;
+      }
       unsentNotice.current = notice;
       router.dismiss();
       router.push({ pathname: '/task/[device]/[session]', params: { device: deviceId, session } });
@@ -77,7 +85,7 @@ export default function NewTask() {
     } catch (e) {
       Alert.alert('Could not start the task', (e as Error).message);
     }
-  };
+  });
 
   if (!hosts.length) {
     return (
@@ -100,14 +108,14 @@ export default function NewTask() {
   return (
     <>
       <HeaderActions left={[CANCEL]} right={[{ label: starting ? 'Starting…' : 'Start', primary: true, disabled: !ready, onPress: () => void start() }]} />
-      <ScrollView ref={scroll} automaticallyAdjustKeyboardInsets contentContainerStyle={[styles.form, { paddingTop: top }]}
+      <ScrollView ref={scroll} automaticallyAdjustKeyboardInsets contentContainerStyle={[styles.form, { paddingTop: top }, Platform.OS === 'android' && { paddingBottom: keyboard + geometry.screenMargin }]}
         keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" onContentSizeChange={follow}>
         <Banner visible={!!form.problem} tone="danger" title="Couldn't load this computer's options" body={form.problem ?? undefined} action={{ label: 'Retry', onPress: form.retry }} />
         {form.cloud
           ? <Banner visible={!!form.cloudNote} tone="warning" title="Can’t run on the cloud" body={form.cloudNote ?? undefined} />
           : <AccessNote device={deviceId} methods={[form.method]} />}
         <Group>
-          <TextInput value={prompt} onChangeText={setPrompt} placeholder="What should the agent do?" placeholderTextColor={colors.faint} multiline autoFocus
+          <TextInput value={prompt} onChangeText={setPrompt} editable={!starting} placeholder="What should the agent do?" placeholderTextColor={colors.faint} multiline autoFocus
             style={[text.body, styles.prompt, { color: colors.text }]} accessibilityLabel="Prompt" />
           {attach.items.length > 0 && (
             <View style={styles.attach}>
