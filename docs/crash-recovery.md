@@ -4,7 +4,7 @@ In this fork, PandaCode continues work on its own in two separate ways, and a tu
 
 After a restart (an update, or reopening the desktop app), every interrupted task continues, including one that had used tools. PandaCode asks the saved conversation to continue where it left off and does not send the original request again. A tool cut off by the restart may already have taken effect, so check external results.
 
-If the agent process exits, runs out of memory or loses its connection while the app stays open, a local Codex or Claude turn continues with its saved agent session after 5 and then 30 seconds, at most twice; the count survives a restart. A system message identifies the cause and attempt. Tool, subagent or approval activity, a missing saved session or no confirmed progress leaves the turn for manual review.
+If the agent process exits, runs out of memory or loses its connection while the app stays open, a local Codex or Claude turn continues with its saved agent session after 5 and then 30 seconds, at most twice; the count survives a restart. A system message says when it will resume and why; Stop or Esc cancels the wait. It resumes only on the account that ran the turn and never moves it to another one. Changing the default CLI login inside the same config folder is not detected. Tool, subagent or approval activity, a changed account, a refusal in the agent's output, a missing saved session or no confirmed progress leaves the turn for manual review.
 
 In both cases Stop, a pending approval or question, a usage limit, a queued message or a new message keeps the task from continuing on its own. The local auto-resume log records what was decided. Recovery cannot restore the memory of a dead process.
 

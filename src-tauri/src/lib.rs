@@ -7920,7 +7920,9 @@ fn prepare_task_run_locked(
     let live_cursor = agent.live_cursor.clone();
     let last_event = agent.last_event.clone();
     let output = agent.output.clone();
-    if admission.retry.as_ref().is_none_or(|retry| retry.recovery.is_none()) {
+    let recovering = admission.retry.as_ref().is_some_and(|retry| retry.recovery.is_some());
+    account_pool::keep_account(&session_id, recovering);
+    if !recovering {
         auto_resume::begin(store, &config, turn_message_id, !cloud && !maintenance && admission.kind.is_none() && admission.team.is_none());
     }
     // Marked under the agents lock, before the run is visible to a steer.
@@ -9211,6 +9213,8 @@ async fn start_prepared_run(
         let mut end = event(&session_id, "done", done);
         end.data = Some(if schedule_retry.is_some() {
             serde_json::json!({ "outcome": outcome, "retrying": true })
+        } else if let Some(ticket) = &recovery {
+            serde_json::json!({ "outcome": outcome, "recovering": ticket.delay() })
         } else {
             serde_json::json!({ "outcome": outcome })
         });

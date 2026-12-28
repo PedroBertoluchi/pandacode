@@ -88,6 +88,24 @@
   ],
   "jornadas": [
     {
+      "nome": "retomada-segura-apos-queda",
+      "arquivos": [
+        "docs/crash-recovery.md",
+        "scripts/testes-ligados",
+        "src-tauri/src/account_pool.rs",
+        "src-tauri/src/auto_resume.rs",
+        "src-tauri/src/claude_reserve.rs",
+        "src-tauri/src/lib.rs",
+        "src-tauri/src/providers.rs",
+        "src-tauri/src/providers/diagnostics.rs",
+        "src-tauri/src/storage/helpers.rs",
+        "src-tauri/src/storage/schema_v38.rs",
+        "src-tauri/src/storage/subagents.rs"
+      ],
+      "comando": "sh scripts/testes-ligados",
+      "teste": "src-tauri/src/auto_resume_tests.rs::restart_continues_a_turn_that_used_a_tool_only_once"
+    },
+    {
       "nome": "atualizar-so-com-o-pedro-longe",
       "arquivos": [
         "src/about-settings.ts",

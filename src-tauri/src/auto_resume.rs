@@ -16,7 +16,8 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS turn_recovery(
     sid TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     turn INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     provider TEXT NOT NULL, model TEXT NOT NULL, mode TEXT NOT NULL, project TEXT NOT NULL,
-    resume TEXT, phase TEXT NOT NULL, attempts INTEGER NOT NULL, stamp INTEGER NOT NULL)";
+    resume TEXT, phase TEXT NOT NULL, attempts INTEGER NOT NULL, stamp INTEGER NOT NULL,
+    account TEXT NOT NULL DEFAULT '')";
 
 pub(super) fn begin(store: &Store, config: &RunConfig, turn: i64, plain: bool) {
     let sid = &config.session_id;
@@ -26,7 +27,7 @@ pub(super) fn begin(store: &Store, config: &RunConfig, turn: i64, plain: bool) {
         && crate::slash_commands::split_command(config.prompt.trim()).is_none();
     let result = if eligible {
         store.db.execute("INSERT OR REPLACE INTO turn_recovery
-            SELECT id,?2,provider,model,mode,project_id,NULL,'starting',0,?3 FROM sessions WHERE id=?1",
+            SELECT id,?2,provider,model,mode,project_id,NULL,'starting',0,?3,'' FROM sessions WHERE id=?1",
             params![sid,turn,now()])
     } else {
         store.db.execute("DELETE FROM turn_recovery WHERE sid=?1", [sid])
@@ -58,14 +59,16 @@ impl Activity {
             return;
         }
         if let Ok(db) = store.lock() {
-            let sql = if unsafe_event {
-                "DELETE FROM turn_recovery WHERE sid=?1 AND turn=?2 AND phase<>'held'"
+            let updated = if unsafe_event {
+                db.db.execute("DELETE FROM turn_recovery WHERE sid=?1 AND turn=?2 AND phase<>'held'", params![event.session_id,self.turn])
             } else {
-                "UPDATE turn_recovery SET phase='active',resume=(SELECT resume_id FROM sessions WHERE id=?1)
-                 WHERE sid=?1 AND turn=?2 AND phase='starting'"
+                let account = db.db.query_row("SELECT provider FROM turn_recovery WHERE sid=?1", [&event.session_id], |r| r.get::<_,String>(0))
+                    .map(|provider| account(&event.session_id,&provider)).unwrap_or_default();
+                db.db.execute("UPDATE turn_recovery SET phase='active',resume=(SELECT resume_id FROM sessions WHERE id=?1),account=?3
+                    WHERE sid=?1 AND turn=?2 AND phase='starting'", params![event.session_id,self.turn,account])
             };
-            if db.db.execute(sql, params![event.session_id,self.turn]).is_err() {
-                eprintln!("Could not update turn recovery.");
+            if let Err(error) = updated {
+                eprintln!("Could not update turn recovery: {error}");
             }
         }
     }
@@ -79,11 +82,27 @@ pub(super) struct Ticket {
     phase: String,
     stamp: i64,
     provider: String,
+    account: String,
+}
+
+impl Ticket {
+    pub(super) fn delay(&self) -> i64 {
+        if self.attempts == 0 { 5_000 } else { 30_000 }
+    }
+}
+
+fn account(sid: &str, provider: &str) -> String {
+    crate::connections::for_task(sid, provider).map_or_else(String::new, |connection| connection.id)
+}
+
+fn recorded(store: &Store) -> crate::Result<bool> {
+    store.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='turn_recovery')", [], |r| r.get(0))
+        .map_err(|e|e.to_string())
 }
 
 fn pending(store: &Store, sid: &str) -> crate::Result<Option<Ticket>> {
     store.db.query_row("SELECT r.turn,(SELECT max(id) FROM messages WHERE session_id=s.id),
-        r.attempts,r.phase,r.stamp,r.provider FROM sessions s JOIN turn_recovery r ON r.sid=s.id
+        r.attempts,r.phase,r.stamp,r.provider,r.account FROM sessions s JOIN turn_recovery r ON r.sid=s.id
         WHERE s.id=?1 AND s.provider=r.provider AND s.model=r.model AND s.mode=r.mode AND s.project_id=r.project
         AND s.resume_id=r.resume AND length(trim(r.resume))>0
         AND s.stop_requested=0 AND s.archived=0 AND s.draft=0 AND s.task_stage<>'completed'
@@ -101,8 +120,9 @@ fn pending(store: &Store, sid: &str) -> crate::Result<Option<Ticket>> {
         AND NOT EXISTS(SELECT 1 FROM architect_team_meta WHERE session_id=?1)
         AND NOT EXISTS(SELECT 1 FROM machine_threads WHERE session_id=?1)
         AND NOT EXISTS(SELECT 1 FROM task_schedule_runs WHERE session_id=?1 AND at>=(SELECT created_at FROM messages WHERE id=r.turn))",
-        params![sid,now()-RECENT_MS], |r| Ok(Ticket { turn:r.get(0)?,last:r.get(1)?,attempts:r.get(2)?,phase:r.get(3)?,stamp:r.get(4)?,provider:r.get(5)? }))
+        params![sid,now()-RECENT_MS], |r| Ok(Ticket { turn:r.get(0)?,last:r.get(1)?,attempts:r.get(2)?,phase:r.get(3)?,stamp:r.get(4)?,provider:r.get(5)?,account:r.get(6)? }))
         .optional().map_err(|e|e.to_string())
+        .map(|ticket| ticket.filter(|ticket| ticket.account == account(sid,&ticket.provider)))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -113,31 +133,54 @@ enum Next {
 }
 
 fn next(store: &Store, sid: &str) -> crate::Result<Next> {
-    if let Some(ticket) = pending(store, sid)? {
-        return Ok(Next::Recover(ticket));
+    let recorded = recorded(store)?;
+    if recorded {
+        if let Some(ticket) = pending(store, sid)? {
+            return Ok(Next::Recover(ticket));
+        }
     }
-    let continues: bool = store.db.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND status='interrupted'
+    let held: bool = recorded && store.db.query_row("SELECT EXISTS(SELECT 1 FROM turn_recovery WHERE sid=?1 AND phase='held')", [sid], |r| r.get::<_,bool>(0))
+        .map_err(|e|e.to_string())?;
+    let continues: bool = !held && store.db.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND status='interrupted'
         AND stop_requested=0 AND limited_at IS NULL
-        AND NOT EXISTS(SELECT 1 FROM queued_messages WHERE session_id=?1)
-        AND NOT EXISTS(SELECT 1 FROM turn_recovery WHERE sid=?1 AND phase='held'))", [sid], |r| r.get(0))
+        AND NOT EXISTS(SELECT 1 FROM queued_messages WHERE session_id=?1))", [sid], |r| r.get::<_,bool>(0))
         .map_err(|e|e.to_string())?;
     Ok(if continues { Next::Continue } else { Next::Manual })
 }
 
 pub(crate) fn hold_waiting(db: &rusqlite::Connection) -> crate::Result<()> {
     db.execute("INSERT OR REPLACE INTO turn_recovery
-        SELECT s.id,max(m.id),coalesce(s.provider,''),coalesce(s.model,''),coalesce(s.mode,''),coalesce(s.project_id,''),NULL,'held',0,0
+        SELECT s.id,max(m.id),coalesce(s.provider,''),coalesce(s.model,''),coalesce(s.mode,''),coalesce(s.project_id,''),NULL,'held',0,0,''
         FROM sessions s JOIN messages m ON m.session_id=s.id AND m.role='user'
         WHERE s.status='waiting' GROUP BY s.id", []).map(|_|()).map_err(|e|e.to_string())
 }
 
+fn failure_line(turn: i64, cause: &str, retry: bool, error: &str) -> String {
+    format!("turn={turn} failure={cause} retry={retry} error={}", error.lines().collect::<Vec<_>>().join(" | "))
+}
+
+fn unresolved(id: &str, decision: &crate::Result<Next>) -> Option<(String, bool)> {
+    match decision {
+        Ok(Next::Manual) => Some((format!("interrupted task {id} requires manual review"), true)),
+        Err(error) => Some((format!("could not verify interrupted task {id}: {error}"), false)),
+        _ => None,
+    }
+}
+
+fn out_of_memory(line: &str) -> bool {
+    line.trim().strip_prefix("memory allocation of ").and_then(|s| s.strip_suffix(" bytes failed"))
+        .is_some_and(|n| n.parse::<u64>().is_ok())
+}
+
 fn reason(provider: &str, error: &str) -> &'static str {
-    match classify(provider,error) {
+    let rest = error.lines().filter(|line| !out_of_memory(line)).collect::<Vec<_>>().join("\n");
+    match classify(provider,&rest) {
         FailureClass::Auth => "auth",
         FailureClass::Limit => "limit",
-        _ if error == diagnostics::MEMORY => "memory",
-        _ if error == diagnostics::EXIT => "exit",
-        _ if diagnostics::disconnected(error) && !diagnostics::blocked(error) => "disconnect",
+        _ if diagnostics::blocked(&rest) => "other",
+        _ if error.starts_with(diagnostics::EXIT) && error.lines().last().is_some_and(out_of_memory) => "memory",
+        _ if error.starts_with(diagnostics::EXIT) => "exit",
+        _ if diagnostics::disconnected(error) => "disconnect",
         _ => "other",
     }
 }
@@ -145,16 +188,20 @@ fn reason(provider: &str, error: &str) -> &'static str {
 pub(super) fn failed(app: &tauri::AppHandle, db: &Store, sid: &str, turn: i64, error: &str, safe: bool) -> Option<Ticket> {
     let cause = reason(&db.session(sid).ok()?.provider,error);
     let ticket = if safe && matches!(cause,"exit" | "memory" | "disconnect") {
-        stage(db,sid,turn,cause).unwrap_or_else(|_| { note(app,"could not save recovery state"); None })
+        stage(db,sid,turn,cause).unwrap_or_else(|error| { note(app,&format!("could not save recovery state: {error}")); None })
     } else { None };
-    note(app,&format!("turn={turn} failure={cause} retry={}", ticket.is_some()));
+    note(app,&failure_line(turn,cause,ticket.is_some(),error));
     ticket
 }
 
 fn stage(db: &Store, sid: &str, turn: i64, cause: &str) -> crate::Result<Option<Ticket>> {
     let n=db.db.execute("UPDATE turn_recovery SET phase=?3,stamp=?4 WHERE sid=?1 AND turn=?2 AND phase='active'",
             params![sid,turn,cause,now()]).map_err(|e|e.to_string())?;
-    if n==1 { pending(db,sid) } else { Ok(None) }
+    if n!=1 { return Ok(None); }
+    let Some(ticket) = pending(db,sid)? else { return Ok(None) };
+    db.message(sid,"system",&format!("{}. Resuming the saved conversation in {} seconds (attempt {} of 2). Press Stop or Esc to cancel.",
+        cause_text(&ticket.phase),ticket.delay()/1000,ticket.attempts+1))?;
+    pending(db,sid)
 }
 
 pub(super) fn claim(store: &Store, sid: &str, ticket: &Ticket) -> crate::Result<()> {
@@ -164,17 +211,20 @@ pub(super) fn claim(store: &Store, sid: &str, ticket: &Ticket) -> crate::Result<
     let updated = store.db.execute("UPDATE turn_recovery SET attempts=attempts+1,phase='starting',stamp=?2 WHERE sid=?1",
         params![sid,now()]).map_err(|e|e.to_string())?;
     if updated != 1 { return Err("Recovery was cancelled.".into()); }
-    let cause = match ticket.phase.as_str() {
+    store.message(sid,"system",&format!("{}. Resuming the saved conversation (attempt {} of 2).",cause_text(&ticket.phase),ticket.attempts+1))
+}
+
+fn cause_text(phase: &str) -> &'static str {
+    match phase {
         "memory" => "The agent ran out of memory",
         "disconnect" => "The connection was interrupted",
         _ => "The agent exited unexpectedly",
-    };
-    store.message(sid,"system",&format!("{cause}. Resuming the saved conversation (attempt {} of 2).",ticket.attempts+1))
+    }
 }
 
 pub(super) fn launch(app: tauri::AppHandle, sid: String, ticket: Ticket) {
     tauri::async_runtime::spawn(async move {
-        let delay = if ticket.attempts==0 { 5_000 } else { 30_000 };
+        let delay = ticket.delay();
         let wait = (ticket.stamp.saturating_add(delay)-now()).clamp(0,delay);
         tokio::time::sleep(Duration::from_millis(wait as u64)).await;
         let turn = ticket.turn;
@@ -186,7 +236,10 @@ pub(super) fn launch(app: tauri::AppHandle, sid: String, ticket: Ticket) {
         let result = crate::launch_operation_admitted(app.clone(), app.state::<AppState>(), sid, None, None,
             crate::OperationAdmission { expected_project:None,goal:None,team:None,cloud_attach:false,kind:None,command:None,
                 retry:Some(retry),origin:crate::turn_origin::Origin::Unattended }).await;
-        note(&app,&format!("turn={turn} resumed={}",result.is_ok()));
+        match &result {
+            Ok(_) => note(&app,&format!("turn={turn} resumed=true")),
+            Err(error) => note(&app,&format!("turn={turn} resumed=false error={error}")),
+        }
         if result.is_ok() { let _ = app.emit("sessions-changed", ()); }
     });
 }
@@ -204,8 +257,8 @@ fn planned_path(app: &tauri::AppHandle) -> Option<PathBuf> {
 
 pub(crate) fn remember(app: &tauri::AppHandle, ids: &[String]) {
     let Some(path) = planned_path(app) else { return };
-    if std::fs::write(&path, serde_json::to_vec(ids).unwrap_or_default()).is_err() {
-        note(app, "could not remember the tasks to resume");
+    if let Err(error) = std::fs::write(&path, serde_json::to_vec(ids).unwrap_or_default()) {
+        note(app, &format!("could not remember the tasks to resume: {error}"));
     }
 }
 
@@ -243,7 +296,7 @@ pub(crate) fn start(app: tauri::AppHandle) {
         let since = crate::storage::now() - RECENT_MS;
         match app.state::<AppState>().store.lock().map_err(|_| "the store is unavailable".to_string()).and_then(|store| skipped(&store, since)) {
             Ok(ids) => ids.iter().for_each(|id| note(&app, &format!("skipped task {id}: interrupted more than 24 h ago"))),
-            Err(_) => note(&app, "could not list skipped tasks"),
+            Err(error) => note(&app, &format!("could not list skipped tasks: {error}")),
         }
         let mut done = HashSet::new();
         for round in 1..=ROUNDS {
@@ -260,18 +313,20 @@ pub(crate) fn start(app: tauri::AppHandle) {
                     continue;
                 }
             };
-            let solo = solo.unwrap_or_else(|_| {
-                note(&app, &format!("round {round}: could not list tasks to resume"));
+            let mut failed = false;
+            let solo = solo.unwrap_or_else(|error| {
+                note(&app, &format!("round {round}: could not list tasks to resume: {error}"));
+                failed = true;
                 Vec::new()
             });
-            let teams = teams.unwrap_or_else(|_| {
-                note(&app, &format!("round {round}: could not list teams to resume"));
+            let teams = teams.unwrap_or_else(|error| {
+                note(&app, &format!("round {round}: could not list teams to resume: {error}"));
+                failed = true;
                 Vec::new()
             });
             if round == 1 {
                 note(&app, &format!("startup: {} tasks and {} teams to resume", solo.len(), teams.len()));
             }
-            let mut failed = false;
             for id in solo {
                 if done.contains(&id) {
                     continue;
@@ -283,11 +338,15 @@ pub(crate) fn start(app: tauri::AppHandle) {
                         failed |= outcome(&app, round, &id, "task", result, &mut done);
                         continue;
                     }
-                    Ok(Next::Recover(ticket)) => launch(app.clone(),id.clone(),ticket),
-                    Ok(Next::Manual) => note(&app,"interrupted task requires manual review"),
-                    Err(_) => note(&app,"could not verify interrupted task"),
+                    Ok(Next::Recover(ticket)) => {
+                        launch(app.clone(),id.clone(),ticket);
+                        done.insert(id);
+                    }
+                    other => if let Some((line, settled)) = unresolved(&id,&other) {
+                        note(&app,&line);
+                        if settled { done.insert(id); } else { failed = true; }
+                    }
                 }
-                done.insert(id);
             }
             for id in teams {
                 if done.contains(&id) {
@@ -311,8 +370,8 @@ fn outcome(app: &tauri::AppHandle, round: usize, id: &str, kind: &str, result: c
             done.insert(id.to_string());
             false
         }
-        Err(_) => {
-            note(app, &format!("round {round}: could not resume {kind} {id}"));
+        Err(error) => {
+            note(app, &format!("round {round}: could not resume {kind} {id}: {error}"));
             true
         }
     }
@@ -340,12 +399,14 @@ pub(crate) fn interrupted(store: &crate::storage::Store, since: i64, planned: &[
             ids.push(id.clone());
         }
     }
-    let mut errors = store.db.prepare("SELECT sid FROM turn_recovery JOIN sessions ON id=sid
-        WHERE status='error' AND phase IN ('memory','disconnect','exit')
-        AND stamp>=?1").map_err(|e|e.to_string())?;
-    for sid in errors.query_map([since], |r| r.get::<_,String>(0)).map_err(|e|e.to_string())? {
-        let sid = sid.map_err(|e|e.to_string())?;
-        if !ids.contains(&sid) { ids.push(sid); }
+    if recorded(store)? {
+        let mut errors = store.db.prepare("SELECT sid FROM turn_recovery JOIN sessions ON id=sid
+            WHERE status='error' AND phase IN ('memory','disconnect','exit')
+            AND stamp>=?1").map_err(|e|e.to_string())?;
+        for sid in errors.query_map([since], |r| r.get::<_,String>(0)).map_err(|e|e.to_string())? {
+            let sid = sid.map_err(|e|e.to_string())?;
+            if !ids.contains(&sid) { ids.push(sid); }
+        };
     }
     let mut solo = Vec::new();
     for id in ids {
@@ -389,253 +450,5 @@ pub(crate) fn interrupted_teams(store: &crate::storage::Store, since: i64) -> cr
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn active(path: &Path) -> (Store, String, i64) {
-        let store = Store::open(path).unwrap();
-        let project = store.add_project(&std::env::temp_dir()).unwrap();
-        let sid = store.create_session(&project.id, "codex", "gpt-5", "ask").unwrap().id;
-        let turn = store.begin_task_turn(&sid, "Investigate").unwrap();
-        store.db.execute("UPDATE sessions SET resume_id='original' WHERE id=?1", [&sid]).unwrap();
-        let mut config = crate::task_run_config(store.session(&sid).unwrap(),std::env::temp_dir(),false);
-        config.auto_retry = true;
-        config.prompt = "Investigate".into();
-        begin(&store,&config,turn,true);
-        let db = Mutex::new(store);
-        Activity::new(turn).observe(&db,&crate::event(&sid,"text","partial"));
-        let store = db.into_inner().unwrap();
-        store.message(&sid,"assistant","partial").unwrap();
-        (store,sid,turn)
-    }
-
-    fn failure() -> (Store,String,Ticket) {
-        let (db,sid,turn) = active(Path::new(":memory:"));
-        db.message(&sid,"error",diagnostics::MEMORY).unwrap();
-        db.finish_task_turn(&sid,false,false).unwrap();
-        let ticket = stage(&db,&sid,turn,"memory").unwrap().unwrap();
-        (db,sid,ticket)
-    }
-
-    fn observe(store: Store, sid: &str, turn: i64, kind: &str) -> Store {
-        let db = Mutex::new(store);
-        Activity::new(turn).observe(&db,&crate::event(sid,kind,""));
-        db.into_inner().unwrap()
-    }
-
-    fn file() -> PathBuf {
-        std::env::temp_dir().join(format!("recovery-{}.sqlite3", uuid::Uuid::new_v4()))
-    }
-
-    #[test]
-    fn restart_continues_a_turn_that_used_a_tool_only_once() {
-        let path = file();
-        let (store,sid,turn) = active(&path);
-        drop(observe(store,&sid,turn,"tool"));
-        let db = Store::open(&path).unwrap();
-        assert_eq!(interrupted(&db,now()-RECENT_MS,&[]).unwrap(),vec![sid.clone()]);
-        assert_eq!(next(&db,&sid).unwrap(),Next::Continue);
-        db.begin_task_turn(&sid,PROMPT).unwrap();
-        assert!(interrupted(&db,now()-RECENT_MS,&[]).unwrap().is_empty());
-        assert_eq!(next(&db,&sid).unwrap(),Next::Manual);
-        drop(db);
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn restart_without_tool_activity_uses_the_same_single_path() {
-        let path = file();
-        let (store,sid,_) = active(&path);
-        drop(store);
-        let db = Store::open(&path).unwrap();
-        assert!(pending(&db,&sid).unwrap().is_none());
-        assert_eq!(next(&db,&sid).unwrap(),Next::Continue);
-        drop(db);
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn crash_with_the_app_open_after_a_tool_waits_for_review() {
-        let (store,sid,turn) = active(Path::new(":memory:"));
-        let db = observe(store,&sid,turn,"tool");
-        db.message(&sid,"error",diagnostics::MEMORY).unwrap();
-        db.finish_task_turn(&sid,false,false).unwrap();
-        assert!(stage(&db,&sid,turn,"memory").unwrap().is_none());
-        assert_eq!(next(&db,&sid).unwrap(),Next::Manual);
-        assert!(interrupted(&db,now()-RECENT_MS,&[]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn restart_leaves_stopped_waiting_limited_and_queued_tasks_alone() {
-        for change in ["stop","waiting","answered_by_shutdown","limited","queue","message"] {
-            let path = file();
-            let (mut store,sid,turn) = active(&path);
-            match change {
-                "stop" => store.request_stop(&sid).unwrap(),
-                "waiting" => store.status(&sid,"waiting").unwrap(),
-                "answered_by_shutdown" => {
-                    store.status(&sid,"waiting").unwrap();
-                    hold_waiting(&store.db).unwrap();
-                    store.status(&sid,"running").unwrap();
-                    store = observe(store,&sid,turn,"approval_cancelled");
-                }
-                "limited" => store.db.execute_batch("UPDATE sessions SET limited_at=1").unwrap(),
-                "queue" => { crate::message_queue::add(&store,&sid,"new",&serde_json::json!([])).unwrap(); }
-                _ => {}
-            }
-            drop(store);
-            let db = Store::open(&path).unwrap();
-            if change=="message" { db.begin_task_turn(&sid,"new").unwrap(); }
-            assert_eq!(next(&db,&sid).unwrap(),Next::Manual,"{change}");
-            drop(db);
-            std::fs::remove_file(path).unwrap();
-        }
-    }
-
-    #[test]
-    fn stop_message_queue_and_changed_identity_cancel_backoff() {
-        for change in ["stop","message","queue","session","mode","limited","approval","tool","subagent","input_request","steer"] {
-            let (db,sid,ticket) = failure();
-            match change {
-                "stop" => db.request_stop(&sid).unwrap(),
-                "message" => db.message(&sid,"user","new").unwrap(),
-                "queue" => { crate::message_queue::add(&db,&sid,"new",&serde_json::json!([])).unwrap(); }
-                "session" => db.db.execute_batch("UPDATE sessions SET resume_id='changed'").unwrap(),
-                "mode" => db.db.execute_batch("UPDATE sessions SET mode='full'").unwrap(),
-                "limited" => db.db.execute_batch("UPDATE sessions SET limited_at=1").unwrap(),
-                kind => {
-                    let store = Mutex::new(db);
-                    Activity::new(ticket.turn).observe(&store,&crate::event(&sid,kind,""));
-                    assert!(pending(&store.lock().unwrap(),&sid).unwrap().is_none(),"{change}");
-                    continue;
-                }
-            }
-            assert!(claim(&db,&sid,&ticket).is_err(),"{change}");
-            assert!(pending(&db,&sid).unwrap().is_none(),"{change}");
-        }
-    }
-
-    #[test]
-    fn failed_retry_is_durable_and_bounded_across_restarts() {
-        let path = std::env::temp_dir().join(format!("recovery-{}.sqlite3", uuid::Uuid::new_v4()));
-        let (mut db,sid,turn) = active(&path);
-        for attempts in 0..=2 {
-            db.message(&sid,"error",diagnostics::MEMORY).unwrap();
-            db.finish_task_turn(&sid,false,false).unwrap();
-            let before = stage(&db,&sid,turn,"memory").unwrap();
-            drop(db);
-            db=Store::open(&path).unwrap();
-            assert_eq!(pending(&db,&sid).unwrap(),before);
-            if attempts==2 { assert!(before.is_none()); break; }
-            let ticket = before.unwrap();
-            assert_eq!(ticket.attempts,attempts);
-            claim(&db,&sid,&ticket).unwrap();
-            db.retry_task_turn(&sid,turn).unwrap();
-            let store = Mutex::new(db);
-            Activity::new(turn).observe(&store,&crate::event(&sid,"text","partial"));
-            db=store.into_inner().unwrap();
-        }
-        drop(db);
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn planned_restart_survives_internal_stop_but_not_user_stop() {
-        let (db,sid,_) = active(Path::new(":memory:"));
-        db.db.execute_batch("UPDATE sessions SET status='interrupted'").unwrap();
-        assert_eq!(interrupted(&db,now()-RECENT_MS,std::slice::from_ref(&sid)).unwrap(),vec![sid.clone()]);
-        assert_eq!(next(&db,&sid).unwrap(),Next::Continue);
-        db.request_stop(&sid).unwrap();
-        assert_eq!(next(&db,&sid).unwrap(),Next::Manual);
-    }
-
-    #[test]
-    fn only_recognized_failures_can_resume() {
-        for (error,category) in [(diagnostics::MEMORY,"memory"),(diagnostics::EXIT,"exit"),
-            ("connection reset by peer","disconnect"),("connection reset by peer: usage limit","limit"),
-            ("stream disconnected before completion","disconnect"), ("connection reset by peer: permission denied","other"),
-            ("stream was interrupted: requires authentication","auth"),("cancelled","other"),("blocked","other")] {
-            assert_eq!(reason("codex",error),category);
-        }
-    }
-
-    #[test]
-    fn resumes_recent_restart_interrupted_and_planned_tasks_but_never_stopped_old_or_bot_tasks() {
-        let path = std::env::temp_dir().join(format!("pandacode-auto-resume-{}.sqlite3", uuid::Uuid::new_v4()));
-        let ids: Vec<String> = {
-            let store = crate::storage::Store::open(&path).unwrap();
-            let project = store.add_project(&std::env::temp_dir()).unwrap();
-            let ids: Vec<String> = (0..6).map(|_| store.create_session(&project.id, "claude", "sonnet", "auto").unwrap().id).collect();
-            store.db.execute("UPDATE sessions SET status='running',draft=0,updated_at=?1", [crate::storage::now()]).unwrap();
-            store.db.execute("UPDATE sessions SET stop_requested=1 WHERE id=?1", [&ids[1]]).unwrap();
-            store.db.execute("UPDATE sessions SET updated_at=0 WHERE id=?1", [&ids[2]]).unwrap();
-            store.db.execute("UPDATE sessions SET status='idle' WHERE id=?1", [&ids[3]]).unwrap();
-            store.db.execute("INSERT INTO bots(id) VALUES('bot')", []).ok();
-            store.db.execute("PRAGMA foreign_keys=OFF", []).unwrap();
-            store.db.execute("INSERT INTO bot_tasks(session_id,bot_id) VALUES(?1,'bot')", [&ids[4]]).unwrap();
-            ids
-        };
-        let store = crate::storage::Store::open(&path).unwrap();
-        store.db.execute("UPDATE sessions SET restart_interrupted=0 WHERE id=?1", [&ids[5]]).unwrap();
-        let since = crate::storage::now() - 60_000;
-        assert_eq!(super::interrupted(&store, since, &[]).unwrap(), vec![ids[0].clone()]);
-        let planned = [ids[5].clone(), ids[4].clone(), ids[3].clone(), ids[0].clone()];
-        assert_eq!(super::interrupted(&store, since, &planned).unwrap(), vec![ids[0].clone(), ids[5].clone()]);
-        drop(store);
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-        }
-    }
-
-    #[test]
-    fn a_crash_overnight_still_resumes_but_a_day_old_one_is_only_logged() {
-        let store = crate::storage::Store::open(std::path::Path::new(":memory:")).unwrap();
-        let project = store.add_project(&std::env::temp_dir()).unwrap();
-        let ids: Vec<String> = (0..4).map(|_| store.create_session(&project.id, "claude", "sonnet", "auto").unwrap().id).collect();
-        store.db.execute("PRAGMA foreign_keys=OFF", []).unwrap();
-        store.db.execute("INSERT INTO architect_workers(parent_session_id,worker_id,session_id) VALUES('lead','w',?1)", [&ids[3]]).unwrap();
-        let now = crate::storage::now();
-        let hour = 60 * 60 * 1000;
-        store.db.execute("UPDATE sessions SET draft=0,status='interrupted',restart_interrupted=1", []).unwrap();
-        for (id, age) in [(&ids[0], 10 * hour), (&ids[1], 25 * hour), (&ids[2], 9 * 24 * hour), (&ids[3], 25 * hour)] {
-            store.db.execute("UPDATE sessions SET updated_at=?2 WHERE id=?1", rusqlite::params![id, now - age]).unwrap();
-        }
-        let since = now - super::RECENT_MS;
-        assert_eq!(super::interrupted(&store, since, &[]).unwrap(), vec![ids[0].clone()]);
-        assert_eq!(super::skipped(&store, since).unwrap(), vec![ids[1].clone()]);
-    }
-
-    #[test]
-    fn the_planned_list_is_read_once() {
-        let path = std::env::temp_dir().join(format!("pandacode-resume-plan-{}.json", uuid::Uuid::new_v4()));
-        std::fs::write(&path, br#"["a","b"]"#).unwrap();
-        assert_eq!(super::take_planned(&path), vec!["a".to_string(), "b".to_string()]);
-        assert!(super::take_planned(&path).is_empty());
-    }
-
-    #[test]
-    fn resumes_only_teams_a_recent_restart_interrupted() {
-        let store = crate::storage::Store::open(std::path::Path::new(":memory:")).unwrap();
-        let project = store.add_project(&std::env::temp_dir()).unwrap();
-        let ids: Vec<String> = (0..5).map(|_| store.create_session(&project.id, "claude", "sonnet", "auto").unwrap().id).collect();
-        let (lead, worker, paused, old, paused_worker) = (&ids[0], &ids[1], &ids[2], &ids[3], &ids[4]);
-        let finished = store.create_session(&project.id, "claude", "sonnet", "auto").unwrap().id;
-        let finished_worker = store.create_session(&project.id, "claude", "sonnet", "auto").unwrap().id;
-        store.db.execute("PRAGMA foreign_keys=OFF", []).unwrap();
-        for (id, status) in [(lead, "interrupted"), (paused, "paused"), (old, "interrupted"), (&finished, "completed")] {
-            store.db.execute("INSERT INTO architect_teams(session_id,content) VALUES(?1,json_object('status',?2))", [id.as_str(), status]).unwrap();
-        }
-        for (parent, child) in [(lead, worker), (paused, paused_worker), (&finished, &finished_worker)] {
-            store.db.execute("INSERT INTO architect_workers(parent_session_id,worker_id,session_id) VALUES(?1,'w',?2)", [parent, child]).unwrap();
-        }
-        let now = crate::storage::now();
-        store.db.execute("UPDATE sessions SET draft=0,status='interrupted',restart_interrupted=1,updated_at=?1", [now]).unwrap();
-        store.db.execute("UPDATE sessions SET updated_at=0 WHERE id=?1", [old]).unwrap();
-        store.db.execute("UPDATE sessions SET status='idle',restart_interrupted=0 WHERE id=?1", [&finished]).unwrap();
-        assert_eq!(super::interrupted_teams(&store, now - 60_000).unwrap(), vec![lead.clone()]);
-        store.db.execute("UPDATE sessions SET restart_interrupted=0 WHERE id IN (?1,?2)", [lead, worker]).unwrap();
-        assert!(super::interrupted_teams(&store, now - 60_000).unwrap().is_empty());
-        store.db.execute("UPDATE sessions SET status='idle' WHERE id IN (?1,?2,?3)", [lead, paused, old]).unwrap();
-        assert!(super::interrupted(&store, now - 60_000, &[]).unwrap().is_empty(), "a worker is never resumed alone, even when its lead finished");
-    }
-}
+#[path = "auto_resume_tests.rs"]
+mod tests;

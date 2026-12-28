@@ -6638,7 +6638,7 @@ async fn run_launched_process(
             .as_ref()
             .map(|server| server.redact(&error))
             .unwrap_or(error);
-        diagnostics::harness_failure(&protocol.config.provider, &error, &diagnostic)
+        diagnostics::failure(&error, &diagnostic)
     })
 }
 
@@ -7847,11 +7847,6 @@ echo --include-hook-events
         assert!(pool[helper..helper + 200].contains("super::stop_taken();"));
     }
 
-    /// A stop taken during a transient-retry backoff ends the run as a stop, never as a failed
-    /// turn: returning the original error would make its error event save an error row with a
-    /// Retry button for a turn the user stopped. The pool's stop between accounts ends `Ok` the
-    /// same way. Direct calls need a real harness (`run_inner` spawns the provider), so the
-    /// invariant is held by source scan, like the loop-marks test above.
     #[test]
     fn retry_backoff_never_resends_an_acknowledged_turn() {
         let activity = Arc::new(Activity::default());
@@ -7861,6 +7856,11 @@ echo --include-hook-events
         assert!(activity.output.load(std::sync::atomic::Ordering::SeqCst));
     }
 
+    /// A stop taken during a transient-retry backoff ends the run as a stop, never as a failed
+    /// turn: returning the original error would make its error event save an error row with a
+    /// Retry button for a turn the user stopped. The pool's stop between accounts ends `Ok` the
+    /// same way. Direct calls need a real harness (`run_inner` spawns the provider), so the
+    /// invariant is held by source scan, like the loop-marks test above.
     #[test]
     fn a_stop_during_a_retry_backoff_is_not_a_failed_turn() {
         let source = include_str!("providers.rs");

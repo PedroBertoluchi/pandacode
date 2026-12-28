@@ -69,12 +69,9 @@ fn benign(line: &str) -> bool {
 }
 
 pub(crate) const EXIT: &str = "Agent exited before completing its response";
-pub(crate) const MEMORY: &str = "Agent exited before completing its response. Memory allocation failed.";
-pub(crate) const DISCONNECT: &str = "Agent connection was interrupted.";
-
 pub(crate) fn disconnected(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
-    ["stream was interrupted", "connection reset by peer", "socket hang up", "stream disconnected before completion", "agent connection was interrupted."]
+    ["stream was interrupted", "connection reset by peer", "socket hang up", "stream disconnected before completion"]
         .iter().any(|prefix| lower.starts_with(prefix))
 }
 
@@ -82,29 +79,6 @@ pub(crate) fn blocked(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     ["denied", "blocked", "forbidden", "cancelled", "canceled", "not allowed", "permission", "approval", "policy", "401", "403"]
         .iter().any(|word| lower.contains(word))
-}
-
-pub(super) fn harness_failure(provider: &str, error: &str, diagnostic: &str) -> String {
-    if !matches!(provider, "codex" | "claude") {
-        return failure(error, diagnostic);
-    }
-    if error == EXIT || disconnected(error) {
-        use super::failure::{classify, FailureClass};
-        let terminal = diagnostic.trim().lines().last().unwrap_or_default();
-        let detail = format!("{error}\n{diagnostic}");
-        return match classify(provider, &detail) {
-            FailureClass::Limit => "Agent exited at a usage limit.".into(),
-            FailureClass::Auth => "Agent exited. Sign in again (/login).".into(),
-            _ if blocked(error) || blocked(terminal) =>
-                "Agent exited after a refusal or cancellation. Review before continuing.".into(),
-            _ if error != EXIT => DISCONNECT.into(),
-            _ if terminal.trim().strip_prefix("memory allocation of ")
-                    .and_then(|s| s.strip_suffix(" bytes failed"))
-                    .is_some_and(|n| n.parse::<u64>().is_ok()) => MEMORY.into(),
-            _ => EXIT.into(),
-        };
-    }
-    failure(error, diagnostic)
 }
 
 /// Caller redacts transport credentials before passing either value here.
@@ -269,18 +243,12 @@ mod tests {
     }
 
     #[test]
-    fn executor_exit_keeps_the_cause_but_never_stderr_or_credentials() {
-        let exit = "Agent exited before completing its response";
-        assert!(harness_failure("antigravity", exit, "boom").contains("boom"));
-        let failure = |error: &str, detail: &str| harness_failure("codex", error, detail);
-        let detail = "https://private.invalid/?key=fixture-secret\nmemory allocation of 1572864 bytes failed";
-        assert_eq!(failure(exit, detail), "Agent exited before completing its response. Memory allocation failed.");
-        assert_eq!(failure(exit, "fatal: fixture-secret"), exit);
-        assert_eq!(failure("connection reset by peer", "https://private.invalid/?key=fixture-secret"), DISCONNECT);
-        assert_ne!(failure("connection reset by peer: permission denied", ""), DISCONNECT);
-        assert!(failure(exit, "usage limit").contains("usage limit"));
-        assert!(!failure(exit, "usage limit\nmemory allocation of 12 bytes failed").contains("Memory allocation"));
-        assert_eq!(failure(exit, "command blocked by PreToolUse hook\nmemory allocation of 12 bytes failed"), MEMORY);
+    fn executor_failures_keep_stderr_and_stay_retryable() {
+        use super::super::failure::{classify, FailureClass};
+        let failed = |detail| failure(EXIT, detail);
+        assert!(failed("error loading config: bad key").contains("bad key"));
+        assert_eq!(classify("codex", &failed("network timeout")), FailureClass::Transient);
+        assert!(failed("Error: permission denied\nAborted").contains("permission denied"));
     }
 
     #[test]

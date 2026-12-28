@@ -559,11 +559,26 @@ fn label(provider: &str, member: &str) -> String {
     connections::get(member).map_or_else(|| "another account".to_owned(), |c| format!("“{}”", c.name))
 }
 
+static KEPT: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+pub(crate) fn keep_account(session_id: &str, keep: bool) {
+    let Ok(mut kept) = KEPT.lock() else { return };
+    if keep {
+        kept.insert(session_id.to_owned());
+    } else {
+        kept.remove(session_id);
+    }
+}
+
+pub(crate) fn kept(session_id: &str) -> bool {
+    KEPT.lock().is_ok_and(|kept| kept.contains(session_id))
+}
+
 /// Moves the task to the best other account, carrying its harness session. `None` when the pool
 /// is off, no other account is ready, or the session could not be carried (the task then keeps
 /// its account and the usual limit banner applies).
 pub(crate) fn rotate(session_id: &str, provider: &str, resume_id: Option<&str>) -> Option<Switch> {
-    if !enabled(provider) {
+    if !enabled(provider) || kept(session_id) {
         return None;
     }
     let current = member(session_id, provider);
