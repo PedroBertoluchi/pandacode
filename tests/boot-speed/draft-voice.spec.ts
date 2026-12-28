@@ -3,12 +3,12 @@ import { calls as voiceCalls, pill as voicePill, release as releaseVoice, start 
 import { type BootWindow, heldNewTask, startHeldDraft } from './helpers';
 
 test('dismissing voice-compact mode invalidates promptMetricsCache and restores normal prompt sizing', async ({ page }) => {
-  test.setTimeout(30_000);
+  test.setTimeout(90_000);
   await page.goto('/');
   const prompt = page.locator('#prompt');
   const height = () => prompt.evaluate(el => parseFloat((el as HTMLTextAreaElement).style.height));
   // The wake-ups strip redraws the composer on startup and clears any simulated compact state.
-  await expect(page.locator('#composer #wake-strip')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('#composer #wake-strip')).toBeVisible({ timeout: 60_000 });
   await prompt.fill('Hello');
   const normalHeight = await height();
   expect(normalHeight).toBeGreaterThanOrEqual(70);

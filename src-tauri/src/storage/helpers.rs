@@ -214,6 +214,7 @@ pub(super) fn recover_after_restart(db: &mut Connection) -> Result<(usize, i64, 
         settle_unfinished_tools(db, None, TOOL_NOTICE, trackers_usable)
     })?;
     tracked("unfinished subagents", &|db| settle_unfinished_subagents(db, None, "stopped", trackers_usable))?;
+    tracked("waiting tasks", &|db| crate::auto_resume::hold_waiting(db))?;
     let restart_interrupted = tracked_recovery(&recovery, version, "interrupted tasks", |db| {
         let count: i64 = db.query_row(COUNT_RESTART_INTERRUPTED_SQL, [], |r| r.get(0)).map_err(|e| e.to_string())?;
         db.execute(INTERRUPT_SESSIONS_SQL, []).map_err(|e| e.to_string())?;

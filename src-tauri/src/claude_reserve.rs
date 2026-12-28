@@ -146,6 +146,7 @@ pub(super) fn after_limit(
             prompt: failed.text.clone(),
             text: failed.text,
             resume: false,
+            recovery: None,
             reserve: Some(Attempt {
                 model,
                 mode: mode.into(),

@@ -2498,6 +2498,12 @@ function zcodeModelAcceptsImages(task: Session): boolean {
   const id = task.model || 'default';
   return Boolean(provider('zcode')?.models.find(model => model.id === id)?.imageInput);
 }
+const recovering = new Set<string>();
+function awaitRecovery(id: string, ms: number): void {
+  recovering.add(id);
+  setTimeout(() => { if (recovering.delete(id)) renderComposer(); }, ms + 2000);
+  renderComposer();
+}
 function isRunning(id = state.sessionId): boolean { return teamActive(teams.get(id)) || state.streams.has(id) || ['running', 'starting', 'waiting', 'waiting_approval'].includes(taskOf(id)?.status ?? ''); }
 /** A team waiting out its lead's usage limit with nothing at work. It stays active (Stop works, prompts
  *  queue, it retries by itself), so `isRunning` holds; the sidebar and composer say limited, not working. */
@@ -5978,7 +5984,7 @@ function renderComposer(): void {
   // A bot's next model can be picked mid-turn; it applies from the next turn.
   const team = teams.get(s.id), togglingTeam = teamToggles.has(s.id), modelLocked = (running && !team && !botForThread()) || togglingTeam;
   const target = remoteTargetFor(s), offline = remoteOffline(s), checking = remoteChecks.has(s.id), retrying = target ? remoteRetries.has(target.deviceId) : false;
-  const sendControl = running
+  const sendControl = running || recovering.has(s.id)
     ? `<button type="button" class="send-button stop-button" data-action="stop" title="Stop task (Esc)" aria-label="${remoteStartCancels.has(s.id) ? 'Stopping…' : 'Stop task'}" ${remoteStartCancels.has(s.id) ? 'disabled' : ''}>${icon('stop')}</button>`
     : checking ? '<button type="button" class="secondary-button remote-checking" aria-label="Checking…" disabled>Checking…</button>'
     : offline ? `<button type="button" class="secondary-button remote-composer-retry" data-action="remote-retry" aria-label="${retrying ? 'Reconnecting…' : 'Retry connection'}" ${retrying ? 'disabled' : ''}>${icon('refresh')}<span>${retrying ? 'Reconnecting…' : 'Retry'}</span></button>`
@@ -9136,7 +9142,8 @@ function onAgent(event: AgentEvent): void {
     // A failed or stopped run holds the queue; a clean finish sends the next queued message.
     const ending = runEndings.get(sessionId); runEndings.delete(sessionId);
     // A usage limit is silent even when the host reports the run as failed.
-    const { outcome, retrying } = (event.data ?? {}) as { outcome?: string; retrying?: boolean };
+    const { outcome, retrying, recovering: wait } = (event.data ?? {}) as { outcome?: string; retrying?: boolean; recovering?: number };
+    if (wait) awaitRecovery(sessionId, wait);
     const notifyKind: 'done' | 'failed' | null = ending === 'limited' || ending === 'stopped' ? null : outcome ? (outcome === 'failed' ? 'failed' : outcome === 'successful' ? 'done' : null)
       : ending === 'failed' ? 'failed' : !ending ? 'done' : null;
     const team = teams.get(sessionId);
@@ -9182,6 +9189,7 @@ function onAgent(event: AgentEvent): void {
   if ((kind === 'approval_cancelled' || kind === 'input_cancelled') && !state.streams.has(sessionId)) return;
   const pendingChanges = state.streams.get(sessionId)?.pendingChanges;
   if (pendingChanges) materializeTurn(sessionId, pendingChanges);
+  recovering.delete(sessionId);
   const firstEvent = !state.streams.has(sessionId); const current = stream(sessionId); if (s) { s.status = 'running'; s.taskStage = 'in_progress'; }
   if (sessionId === state.sessionId && workTimerParked) unparkWorkTimer();
   if (firstEvent) loadWakeExchange(sessionId, current);
@@ -11872,6 +11880,7 @@ async function stopRemoteStart(s: Session, starting: NonNullable<ReturnType<type
 async function stopTask(s: Session): Promise<void> {
   const starting = remoteStart(s.id);
   if (starting && starting.stage !== 'error') return stopRemoteStart(s, starting);
+  if (recovering.delete(s.id)) { renderComposer(); await call('stop_session', { attended: true, sessionId: s.id }); return; }
   runEndings.set(s.id, 'stopped');
   const current = state.streams.get(s.id);
   if (current) { current.status = 'Stopping agent'; current.revision++; clearAgentInputs(current); renderStream(); btwPanel.event(s.id, 'status'); }
@@ -13044,7 +13053,7 @@ document.addEventListener('keydown', event => {
   else if (event.key === 'Escape' && settingsView && !event.defaultPrevented && !dialogEl().open && !document.querySelector('.floating-menu')) { event.preventDefault(); closeSettings(); }
   else if (event.key === 'Escape' && state.view !== 'conversation' && state.boardPanel && !event.defaultPrevented) { event.preventDefault(); closeMenus(); state.boardPanel = false; renderBoardView(); }
   else if (event.key === 'Escape' && (event.target as Element).closest?.('.composer-steer-bar, #approval-bar') && !event.defaultPrevented) { event.preventDefault(); promptField()?.focus({ preventScroll: true }); }
-  else if (event.key === 'Escape' && isRunning() && !terminalPanel.open && !event.defaultPrevented) { event.preventDefault(); if (session()) run(stopTask(session()!)); }
+  else if (event.key === 'Escape' && (isRunning() || recovering.has(state.sessionId)) && !terminalPanel.open && !event.defaultPrevented) { event.preventDefault(); if (session()) run(stopTask(session()!)); }
   // Last, so menus, dialogs, the composer and Stop keep Escape; it only closes a toast nothing else wanted it for. A lasting
   // notice (the crash notice) closes by Escape only with focus in it (toast-keys.ts).
   else if (event.key === 'Escape' && toastVisible($('#toast')) && !$('#toast').classList.contains('toast-dismissible') && !escapeTaken(event)) { event.preventDefault(); dismissToast(); }

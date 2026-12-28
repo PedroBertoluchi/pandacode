@@ -68,6 +68,19 @@ fn benign(line: &str) -> bool {
         || line.contains("received SIGTERM; flushed session logs")
 }
 
+pub(crate) const EXIT: &str = "Agent exited before completing its response";
+pub(crate) fn disconnected(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    ["stream was interrupted", "connection reset by peer", "socket hang up", "stream disconnected before completion"]
+        .iter().any(|prefix| lower.starts_with(prefix))
+}
+
+pub(crate) fn blocked(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    ["denied", "blocked", "forbidden", "cancelled", "canceled", "not allowed", "permission", "approval", "policy", "401", "403"]
+        .iter().any(|word| lower.contains(word))
+}
+
 /// Caller redacts transport credentials before passing either value here.
 pub(super) fn failure(error: &str, diagnostic: &str) -> String {
     let error = clean(error);
@@ -227,6 +240,15 @@ mod tests {
             "DeprecationWarning: ErrorClass is deprecated",
         );
         assert!(result.starts_with("Provider failed\nDetails:"));
+    }
+
+    #[test]
+    fn executor_failures_keep_stderr_and_stay_retryable() {
+        use super::super::failure::{classify, FailureClass};
+        let failed = |detail| failure(EXIT, detail);
+        assert!(failed("error loading config: bad key").contains("bad key"));
+        assert_eq!(classify("codex", &failed("network timeout")), FailureClass::Transient);
+        assert!(failed("Error: permission denied\nAborted").contains("permission denied"));
     }
 
     #[test]

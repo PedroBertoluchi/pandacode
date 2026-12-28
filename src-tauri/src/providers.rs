@@ -91,7 +91,7 @@ pub(crate) mod zcode;
 #[cfg(not(unix))]
 pub(crate) use launch::pty_command;
 pub(crate) use launch::{command, executable_path, external_path, std_command, widen_process_path};
-mod diagnostics;
+pub(crate) mod diagnostics;
 pub(crate) mod claude_auth;
 pub(crate) mod privacy;
 #[cfg(test)]
@@ -5284,6 +5284,7 @@ pub(crate) async fn run_with_tools_reporting(
     let identity = Protocol::new(config.clone());
     let activity = Arc::new(Activity::default());
     let sink = watch_activity(sink, activity.clone());
+    let host = watch_host(host, activity.clone());
     let provider = config.provider.clone();
     let result = {
         let _turn_metadata = TurnMetadataGuard(session_id.clone());
@@ -5331,8 +5332,8 @@ pub(crate) async fn run_with_tools_reporting(
 /// What a run has emitted that a retry must not duplicate.
 #[derive(Default)]
 struct Activity {
-    /// The harness produced output (text, thinking, a tool, a subagent): its turn has effects
-    /// a second run of the same turn would repeat.
+    /// The harness produced output (text, thinking, a tool, a subagent) or called a PandaCode
+    /// tool: its turn has effects a second run of the same turn would repeat.
     output: std::sync::atomic::AtomicBool,
     /// A usage limit fired: the limit path owns the failure.
     limited: std::sync::atomic::AtomicBool,
@@ -5342,13 +5343,25 @@ struct Activity {
 fn watch_activity(sink: Sink, activity: Arc<Activity>) -> Sink {
     use std::sync::atomic::Ordering;
     Arc::new(move |event: AgentEvent| {
-        if matches!(event.kind.as_str(), "text" | "thinking" | "tool" | "subagent") {
+        if matches!(event.kind.as_str(), "turn_start" | "text" | "thinking" | "tool" | "subagent" | "approval" | "input_request" | "user" | "steer") {
             activity.output.store(true, Ordering::SeqCst);
         }
         if event.kind == "limited" {
             activity.limited.store(true, Ordering::SeqCst);
         }
         sink(event);
+    })
+}
+
+fn watch_host(host: Option<ToolHost>, activity: Arc<Activity>) -> Option<ToolHost> {
+    use std::sync::atomic::Ordering;
+    host.map(|mut host| {
+        let handler = host.handler;
+        host.handler = Arc::new(move |name, args| {
+            activity.output.store(true, Ordering::SeqCst);
+            handler(name, args)
+        });
+        host
     })
 }
 
@@ -6448,7 +6461,7 @@ async fn run_launched_process(
                                 stray_notes.first().map_or("unexpected non-JSON stdout", String::as_str)
                             ));
                         }
-                        break Err("Agent exited before completing its response".into());
+                        break Err(diagnostics::EXIT.into());
                     }
                     // Retained bytes contain no newline: only scan this read.
                     // Rescanning the entire partial frame makes large tool
@@ -7845,6 +7858,54 @@ echo --include-hook-events
         assert!(pool[between..between + 400].contains("stopped_between_accounts("));
         let helper = pool.find("fn stopped_between_accounts(").unwrap();
         assert!(pool[helper..helper + 200].contains("super::stop_taken();"));
+    }
+
+    #[test]
+    fn retry_backoff_never_resends_an_acknowledged_turn() {
+        let activity = Arc::new(Activity::default());
+        let sink = watch_activity(Arc::new(|_| {}), activity.clone());
+        sink(crate::event("s", "turn_start", ""));
+        sink(crate::event("s", "error", "stream was interrupted"));
+        assert!(activity.output.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn retry_backoff_every_action_frame_blocks_a_repeat() {
+        let item = |kind: &str| json!({"method":"item/started","params":{"item":{"type":kind,"id":kind,"command":"git push","server":"docs","tool":"send","status":"inProgress","changes":[{"path":"a.txt","kind":{"type":"update"},"diff":""}]}}});
+        let claude = |name: &str| json!({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":name,"name":name,"input":{"command":"git push","prompt":"Run checks"}}]}});
+        let frames = [
+            ("codex", item("commandExecution")),
+            ("codex", item("fileChange")),
+            ("codex", item("mcpToolCall")),
+            ("codex", item("collabAgentToolCall")),
+            ("codex", json!({"id":77,"method":"item/commandExecution/requestApproval","params":{"command":"git push","itemId":"a"}})),
+            ("claude", claude("Bash")),
+            ("claude", claude("Task")),
+            ("claude", json!({"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git push"}}})),
+        ];
+        for (provider, frame) in frames {
+            let step = Protocol::new(config(provider)).receive(frame.clone()).unwrap();
+            assert!(step.events.iter().any(crate::claude_reserve::progress), "{provider} {frame}");
+            let activity = Arc::new(Activity::default());
+            let sink = watch_activity(Arc::new(|_| {}), activity.clone());
+            step.events.into_iter().for_each(|event| sink(event));
+            assert!(activity.output.load(std::sync::atomic::Ordering::SeqCst), "{provider} {frame}");
+        }
+    }
+
+    #[test]
+    fn retry_backoff_counts_a_pandacode_tool_call_that_shows_no_event() {
+        let mut protocol = Protocol::new(config("claude"));
+        let name = "mcp__pandacode_architect__pandacode_create_task";
+        protocol.mcp_tool_names.insert(name.into());
+        let step = protocol.receive(json!({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"t","name":name,"input":{"start":true}}]}})).unwrap();
+        assert!(!step.events.iter().any(crate::claude_reserve::progress));
+        let activity = Arc::new(Activity::default());
+        let host = ToolHost { tools: Vec::new(), approval_tools: Default::default(), handler: Arc::new(|_, _| Box::pin(async { Ok(json!({})) })) };
+        let host = watch_host(Some(host), activity.clone()).unwrap();
+        assert!(!activity.output.load(std::sync::atomic::Ordering::SeqCst));
+        drop((host.handler)("pandacode_create_task".into(), json!({"start":true})));
+        assert!(activity.output.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     /// A stop taken during a transient-retry backoff ends the run as a stop, never as a failed
