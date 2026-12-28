@@ -102,6 +102,76 @@ fn restart_leaves_stopped_waiting_limited_and_queued_tasks_alone() {
     }
 }
 
+fn fails(store: &Store, sid: &str) {
+    store.message(sid,"error",OOM).unwrap();
+    store.finish_task_turn(sid,false,false).unwrap();
+}
+
+fn never_repeats(store: &Store, sid: &str, case: &str) {
+    assert!(pending(store,sid).unwrap().is_none(),"{case}");
+    assert_eq!(next(store,sid).unwrap(),Next::Manual,"{case}");
+    assert!(interrupted(store,now()-RECENT_MS,&[]).unwrap().is_empty(),"{case}");
+}
+
+#[test]
+fn a_turn_with_any_action_is_never_repeated_by_itself() {
+    for case in ["tool","subagent","approval","approval_cancelled","input_request","input_cancelled","user","steer","turn_complete","limited","tool_on_text"] {
+        let path = file();
+        let (store,sid,turn) = active(&path);
+        let db = Mutex::new(store);
+        let effects = Activity::new(turn);
+        let mut event = crate::event(&sid,case,"");
+        if case=="tool_on_text" {
+            event.kind = "text".into();
+            event.tool = Some(crate::providers::ToolActivity { id:"t".into(), name:"Bash".into(), status:"running".into(), input:String::new(), output:String::new(), write_paths:None });
+        }
+        effects.observe(&db,&event);
+        let store = db.into_inner().unwrap();
+        fails(&store,&sid);
+        assert!(recover(&store,&sid,&effects,"memory").unwrap().is_none(),"{case}");
+        never_repeats(&store,&sid,case);
+        drop(store);
+        never_repeats(&Store::open(&path).unwrap(),&sid,case);
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn an_action_during_a_resumed_run_stops_the_next_attempt() {
+    for case in ["tool","subagent","approval"] {
+        let (db,sid,ticket) = failure();
+        claim(&db,&sid,&ticket).unwrap();
+        db.retry_task_turn(&sid,ticket.turn).unwrap();
+        let db = Mutex::new(db);
+        let effects = Activity::new(ticket.turn);
+        effects.observe(&db,&crate::event(&sid,"text","partial"));
+        effects.observe(&db,&crate::event(&sid,case,""));
+        let db = db.into_inner().unwrap();
+        fails(&db,&sid);
+        assert!(recover(&db,&sid,&effects,"memory").unwrap().is_none(),"{case}");
+        never_repeats(&db,&sid,case);
+    }
+}
+
+#[test]
+fn an_action_blocks_the_resume_even_when_the_database_refuses_to_forget_it() {
+    let (store,sid,turn) = active(Path::new(":memory:"));
+    store.db.execute_batch("CREATE TRIGGER keep_recovery BEFORE DELETE ON turn_recovery BEGIN SELECT RAISE(ABORT,'disk I/O error'); END").unwrap();
+    let db = Mutex::new(store);
+    let effects = Activity::new(turn);
+    effects.observe(&db,&crate::event(&sid,"subagent",""));
+    let store = db.into_inner().unwrap();
+    fails(&store,&sid);
+    assert!(recover(&store,&sid,&effects,"memory").unwrap().is_none());
+    never_repeats(&store,&sid,"refused delete");
+}
+
+#[test]
+fn the_restart_continuation_never_resends_the_request_and_forbids_repeating_actions() {
+    assert!(!PROMPT.contains("Investigate"));
+    assert!(PROMPT.contains("Never repeat external actions"));
+}
+
 #[test]
 fn stop_message_queue_and_changed_identity_cancel_backoff() {
     for change in ["stop","message","queue","session","mode","limited","approval","tool","subagent","input_request","steer"] {

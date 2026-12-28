@@ -5284,6 +5284,7 @@ pub(crate) async fn run_with_tools_reporting(
     let identity = Protocol::new(config.clone());
     let activity = Arc::new(Activity::default());
     let sink = watch_activity(sink, activity.clone());
+    let host = watch_host(host, activity.clone());
     let provider = config.provider.clone();
     let result = {
         let _turn_metadata = TurnMetadataGuard(session_id.clone());
@@ -5331,8 +5332,8 @@ pub(crate) async fn run_with_tools_reporting(
 /// What a run has emitted that a retry must not duplicate.
 #[derive(Default)]
 struct Activity {
-    /// The harness produced output (text, thinking, a tool, a subagent): its turn has effects
-    /// a second run of the same turn would repeat.
+    /// The harness produced output (text, thinking, a tool, a subagent) or called a PandaCode
+    /// tool: its turn has effects a second run of the same turn would repeat.
     output: std::sync::atomic::AtomicBool,
     /// A usage limit fired: the limit path owns the failure.
     limited: std::sync::atomic::AtomicBool,
@@ -5349,6 +5350,18 @@ fn watch_activity(sink: Sink, activity: Arc<Activity>) -> Sink {
             activity.limited.store(true, Ordering::SeqCst);
         }
         sink(event);
+    })
+}
+
+fn watch_host(host: Option<ToolHost>, activity: Arc<Activity>) -> Option<ToolHost> {
+    use std::sync::atomic::Ordering;
+    host.map(|mut host| {
+        let handler = host.handler;
+        host.handler = Arc::new(move |name, args| {
+            activity.output.store(true, Ordering::SeqCst);
+            handler(name, args)
+        });
+        host
     })
 }
 
@@ -7853,6 +7866,45 @@ echo --include-hook-events
         let sink = watch_activity(Arc::new(|_| {}), activity.clone());
         sink(crate::event("s", "turn_start", ""));
         sink(crate::event("s", "error", "stream was interrupted"));
+        assert!(activity.output.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn retry_backoff_every_action_frame_blocks_a_repeat() {
+        let item = |kind: &str| json!({"method":"item/started","params":{"item":{"type":kind,"id":kind,"command":"git push","server":"docs","tool":"send","status":"inProgress","changes":[{"path":"a.txt","kind":{"type":"update"},"diff":""}]}}});
+        let claude = |name: &str| json!({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":name,"name":name,"input":{"command":"git push","prompt":"Run checks"}}]}});
+        let frames = [
+            ("codex", item("commandExecution")),
+            ("codex", item("fileChange")),
+            ("codex", item("mcpToolCall")),
+            ("codex", item("collabAgentToolCall")),
+            ("codex", json!({"id":77,"method":"item/commandExecution/requestApproval","params":{"command":"git push","itemId":"a"}})),
+            ("claude", claude("Bash")),
+            ("claude", claude("Task")),
+            ("claude", json!({"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git push"}}})),
+        ];
+        for (provider, frame) in frames {
+            let step = Protocol::new(config(provider)).receive(frame.clone()).unwrap();
+            assert!(step.events.iter().any(crate::claude_reserve::progress), "{provider} {frame}");
+            let activity = Arc::new(Activity::default());
+            let sink = watch_activity(Arc::new(|_| {}), activity.clone());
+            step.events.into_iter().for_each(|event| sink(event));
+            assert!(activity.output.load(std::sync::atomic::Ordering::SeqCst), "{provider} {frame}");
+        }
+    }
+
+    #[test]
+    fn retry_backoff_counts_a_pandacode_tool_call_that_shows_no_event() {
+        let mut protocol = Protocol::new(config("claude"));
+        let name = "mcp__pandacode_architect__pandacode_create_task";
+        protocol.mcp_tool_names.insert(name.into());
+        let step = protocol.receive(json!({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"t","name":name,"input":{"start":true}}]}})).unwrap();
+        assert!(!step.events.iter().any(crate::claude_reserve::progress));
+        let activity = Arc::new(Activity::default());
+        let host = ToolHost { tools: Vec::new(), approval_tools: Default::default(), handler: Arc::new(|_, _| Box::pin(async { Ok(json!({})) })) };
+        let host = watch_host(Some(host), activity.clone()).unwrap();
+        assert!(!activity.output.load(std::sync::atomic::Ordering::SeqCst));
+        drop((host.handler)("pandacode_create_task".into(), json!({"start":true})));
         assert!(activity.output.load(std::sync::atomic::Ordering::SeqCst));
     }
 

@@ -10,7 +10,7 @@ use rusqlite::{params, OptionalExtension};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use tauri::Emitter;
 
-const PROMPT: &str = "PandaCode restarted in the middle of this turn (update or recovery). Continue where you left off.";
+const PROMPT: &str = "PandaCode restarted in the middle of this turn (update or recovery). Continue where you left off. Check what is already done. Never repeat external actions. If an outcome is uncertain, stop and ask.";
 
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS turn_recovery(
     sid TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
@@ -185,12 +185,17 @@ fn reason(provider: &str, error: &str) -> &'static str {
     }
 }
 
-pub(super) fn failed(app: &tauri::AppHandle, db: &Store, sid: &str, turn: i64, error: &str, safe: bool) -> Option<Ticket> {
+fn recover(db: &Store, sid: &str, effects: &Activity, cause: &str) -> crate::Result<Option<Ticket>> {
+    if effects.blocked.load(Ordering::SeqCst) { return Ok(None); }
+    stage(db,sid,effects.turn,cause)
+}
+
+pub(super) fn failed(app: &tauri::AppHandle, db: &Store, sid: &str, effects: &Activity, error: &str, safe: bool) -> Option<Ticket> {
     let cause = reason(&db.session(sid).ok()?.provider,error);
     let ticket = if safe && matches!(cause,"exit" | "memory" | "disconnect") {
-        stage(db,sid,turn,cause).unwrap_or_else(|error| { note(app,&format!("could not save recovery state: {error}")); None })
+        recover(db,sid,effects,cause).unwrap_or_else(|error| { note(app,&format!("could not save recovery state: {error}")); None })
     } else { None };
-    note(app,&failure_line(turn,cause,ticket.is_some(),error));
+    note(app,&failure_line(effects.turn,cause,ticket.is_some(),error));
     ticket
 }
 

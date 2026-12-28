@@ -8589,8 +8589,8 @@ async fn start_prepared_run(
         let limited_sink = newly_limited.clone();
         let reserve_progress = Arc::new(AtomicBool::new(false));
         let progress_sink = reserve_progress.clone();
-        let recovery = Arc::new(auto_resume::Activity::new(turn_message_id));
-        let recovery_sink = recovery.clone();
+        let effects = Arc::new(auto_resume::Activity::new(turn_message_id));
+        let recovery_sink = effects.clone();
         // A saved session the harness refused (`stale_resume`): the IDs this run started from
         // or reported, cleared at its end, and the raw error replaced with a clear one.
         let resumed = (config.provider.clone(), config.resume_id.clone());
@@ -8863,8 +8863,9 @@ async fn start_prepared_run(
             let progress = reserve_progress.clone();
             let host_store = store.clone();
             let host_sid = session_id.clone();
+            let host_effects = effects.clone();
             host.handler = Arc::new(move |name, args| {
-                recovery.observe(&host_store, &event(&host_sid, "tool", ""));
+                host_effects.observe(&host_store, &event(&host_sid, "tool", ""));
                 progress.store(true, Ordering::SeqCst);
                 handler(name, args)
             });
@@ -9158,7 +9159,7 @@ async fn start_prepared_run(
                 );
             }
             if let Some(error) = &provider_error {
-                recovery = auto_resume::failed(&app, &db, &session_id, turn_message_id, error,
+                recovery = auto_resume::failed(&app, &db, &session_id, &effects, error,
                     schedule_retry.is_none() && reserve.is_none() && !is_bot && !newly_limited.load(Ordering::SeqCst)
                     && persistence_error.lock().is_ok_and(|e| e.is_none()) && registry.is_some());
             }
