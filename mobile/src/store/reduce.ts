@@ -230,9 +230,17 @@ export function fromSubscribe(live: Live, status: TaskStatus, pending?: readonly
   const current = withHostActivity(live, host);
   if (!active(status)) return ended(current, status, team, hostSubagents(host));
   const valid = Array.isArray(pending) ? pending.filter(p => typeof p?.requestId === 'string' && p.requestId && typeof p.text === 'string') : undefined;
-  const approvals = valid ? valid.filter(p => p.kind === 'approval') : current.approvals;
-  const inputs = valid ? valid.filter(p => p.kind === 'input_request') : current.inputs;
-  const next = { ...current, status: approvals.length + inputs.length ? 'waiting' : status, approvals, inputs };
+  const requests = (kind: PendingRequest['kind'], known: PendingRequest[]) => valid?.filter(p => p.kind === kind).map(request => {
+    const same = known.find(previous => previous.requestId === request.requestId);
+    if (!same) return request;
+    return { ...request, data: request.data ?? same.data, tool: request.tool ?? same.tool };
+  }) ?? known;
+  const approvals = requests('approval', current.approvals);
+  const inputs = requests('input_request', current.inputs);
+  const hasPending = approvals.length + inputs.length > 0;
+  const activity = valid && !hasPending && (current.activity === 'Waiting for your answer' || current.activity === 'Waiting for approval')
+    ? 'Continuing task' : current.activity;
+  const next = { ...current, status: hasPending ? 'waiting' : status, approvals, inputs, activity };
   // Newer hosts list an architect as running while its team works: show what it waits on.
   return teamBusy(team) && (live.held || !active(live.status)) && !approvals.length && !inputs.length
     ? { ...next, held: live.held ?? 'idle', team, activity: waitingOn(team!.activeWorkers) }
@@ -277,7 +285,8 @@ const active = (status: TaskStatus) => status === 'running' || status === 'waiti
  */
 export function fromList(live: Live | undefined, status: TaskStatus, pending?: readonly PendingRequest[], host?: HostActivity, loaded?: TeamRun): Live | undefined {
   if (staleRunSnapshot(live, host)) return live;
-  if (live && (active(live.status) && !active(status) || active(status) && (pending !== undefined || host?.runTiming !== undefined))) {
+  if (live && (!active(status) && (active(live.status) || host?.runTiming !== undefined) ||
+    active(status) && (pending !== undefined || host?.runTiming !== undefined))) {
     return fromSubscribe(live, status, pending, host, loaded);
   }
   if (!live && (pending?.length || active(status))) {

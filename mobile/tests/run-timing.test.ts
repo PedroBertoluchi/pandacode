@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inboxSections, needsYouCount, type InboxInput } from '../src/store/inbox.ts';
+import { inboxSections, needsYouCount, removeTaskDecision, type InboxInput } from '../src/store/inbox.ts';
 import { acceptTiming, projectActivity, timesAt } from '../src/store/run-timing.ts';
 import { applyEvent, ended, fromList, fromSubscribe, idleLive } from '../src/store/reduce.ts';
 import type { TaskSummary } from '../src/connect/types.ts';
@@ -68,12 +68,32 @@ test('new list snapshots reconcile decisions before the task is subscribed', () 
   assert.equal(fromList(answered, 'waiting', [question], { runTiming: waiting }), answered);
 });
 
+test('a lightweight row keeps the form for the same pending question only', () => {
+  const data = { questions: [{ id: 'branch', options: [{ label: 'main' }] }] };
+  const request = { kind: 'input_request', requestId: 'q', text: 'Which branch?' };
+  const live = applyEvent(idleLive(), { ...request, sessionId: 't', data });
+  const listed = fromList(live, 'waiting', [request])!;
+  assert.deepEqual(listed.inputs[0].data, data);
+  const next = fromList(listed, 'waiting', [{ ...request, requestId: 'new' }])!;
+  assert.deepEqual(next.inputs, [{ ...request, requestId: 'new' }]);
+});
+
+test('a list confirming an answer clears the previous waiting activity', () => {
+  const started = fromSubscribe(idleLive(), 'running', [], { runTiming: { ...sample, phase: 'model' } });
+  const asked = applyEvent(started, { sessionId: 't', kind: 'input_request', requestId: 'q', text: 'Which branch?' });
+  assert.equal(asked.activity, 'Waiting for your answer');
+  const answered = fromList(asked, 'running', [], { runTiming: { ...sample, totalMs: 13_000, phase: 'model' } })!;
+  assert.equal(answered.status, 'running');
+  assert.equal(answered.activity, 'Continuing task');
+});
+
 test('an old end cannot clear a newer question through a list or subscription', () => {
   const question = { requestId: 'q', text: 'Continue?', kind: 'input_request' };
   const live = fromSubscribe(idleLive(), 'waiting', [question], { runTiming: sample });
   const prior = { ...sample, startedAt: startedAt - 20_000, phase: 'finished' };
   assert.equal(fromList(live, 'idle', [], { runTiming: prior }), live);
   assert.equal(fromSubscribe(live, 'idle', [], { runTiming: prior }), live);
+  assert.equal(fromList(idleLive(), 'idle', [], { runTiming: sample })?.status, 'idle');
 });
 
 test('the first timing event of a new turn retires the last account limit', () => {
@@ -95,6 +115,16 @@ test('a late cancellation only removes the matching request from the current tur
   assert.deepEqual(after.inputs, [question]);
   assert.equal(after.status, 'waiting');
   assert.equal(applyEvent(ended(after, 'failed'), cancellation).status, 'failed');
+});
+
+test('an accepted answer also retires the matching task-list entry', () => {
+  const approval = { kind: 'approval', requestId: 'same', text: 'Continue?' };
+  const question = { kind: 'input_request', requestId: 'same', text: 'Which branch?' };
+  const tasks = { pc: { tasks: [task('t', 'waiting', [approval, question])], projects: [] } };
+  const confirmed = removeTaskDecision(tasks, 'pc', 't', 'input_request', 'same');
+  assert.deepEqual(confirmed.pc?.tasks[0].pending, [approval]);
+  assert.deepEqual(tasks.pc.tasks[0].pending, [approval, question]);
+  assert.equal(removeTaskDecision(confirmed, 'pc', 't', 'input_request', 'same'), confirmed);
 });
 
 test('project counters include one run per task, with coverage and separate computers', () => {

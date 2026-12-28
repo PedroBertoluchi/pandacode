@@ -180,7 +180,7 @@ export const offersUnarchive = ({ task, status, badge }: { task: Pick<TaskSummar
 type TaskLists = Readonly<Record<string, TasksList | undefined>>;
 
 /** The lists with one task changed or, when `task` is given and it isn't listed, added; the same object otherwise. */
-function withTask(tasks: TaskLists, deviceId: string, sessionId: string, change: Partial<TaskSummary>, task?: TaskSummary): TaskLists {
+function withTask<T extends TaskLists>(tasks: T, deviceId: string, sessionId: string, change: Partial<TaskSummary>, task?: TaskSummary): T {
   const list = tasks[deviceId];
   if (!list) return tasks;
   if (list.tasks.some(t => t.sessionId === sessionId)) {
@@ -197,6 +197,12 @@ export const settleTask = (tasks: TaskLists, deviceId: string, task: TaskSummary
  * had before Archive, once thread.setStage put it back), out of Archived. */
 export const reopenTask = (tasks: TaskLists, deviceId: string, sessionId: string, stage: TaskSummary['stage'] = 'review'): TaskLists =>
   withTask(tasks, deviceId, sessionId, { stage, archived: false });
+
+export function removeTaskDecision<T extends TaskLists>(tasks: T, deviceId: string, sessionId: string, kind: string, requestId: string): T {
+  const pending = tasks[deviceId]?.tasks.find(task => task.sessionId === sessionId)?.pending;
+  if (!pending?.some(request => request.kind === kind && request.requestId === requestId)) return tasks;
+  return withTask(tasks, deviceId, sessionId, { pending: pending.filter(request => request.kind !== kind || request.requestId !== requestId) });
+}
 
 /** A refused archive puts back only that task: its `stage` and `archived` as `before` had them, or the
  * task itself at its old place when the archive dropped it from the list. Other tasks keep any news. */

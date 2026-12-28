@@ -47,6 +47,7 @@ import { planPull, pullCurrent } from '../store/git.ts';
 import { newestPage, olderByAfterId, pageMessages, workerNewer, workerNewest, workerOlder, type Fetch, type WorkerPage } from './paging.ts';
 import type { Live } from '../store/reduce.ts';
 import { acceptTiming } from '../store/run-timing.ts';
+import { removeTaskDecision } from '../store/inbox.ts';
 import type { AgentEvent, Bot, Changes, ConfigureParams, Device, Diff, MergeMethod, Message, MessagePage, Provider, ProviderModel, PullDetail, RunFinished, StartParams, SubscribeReply, TaskSummary, TasksList } from './types.ts';
 
 const RENEW_MS = 9 * 60_000;
@@ -1010,7 +1011,7 @@ async function fetchList(deviceId: string, limit?: number): Promise<TasksList> {
       const key = taskKey(deviceId, t.sessionId);
       const before = requested[key];
       const current = live[key];
-      if (current && (staleRunSnapshot(current, t) || current.status !== before?.status ||
+      if (current && (staleRunSnapshot(current, t) || current.status !== before?.status || current.lastEventAt !== before?.lastEventAt ||
         current.approvals !== before?.approvals || current.inputs !== before?.inputs)) {
         return { ...t, status: current.status, pending: [...current.approvals, ...current.inputs], runTiming: current.timing };
       }
@@ -1345,13 +1346,18 @@ function configureTask(deviceId: string, params: ConfigureParams) {
 /** An answered request leaves the live view at once (the card collapses), as on the desktop; a
  * refused answer brings it back. */
 function answered(deviceId: string, sessionId: string, requestId: string, kind: 'approval_cancelled' | 'input_cancelled', send: () => Promise<object>) {
+  const requestKind = kind === 'approval_cancelled' ? 'approval' : 'input_request';
+  const retire = (live: Live) => applyEvent(live, { sessionId, kind, text: '', requestId });
   return attempt(() => {
     const before = state().live[taskKey(deviceId, sessionId)];
-    const request = before && [...before.approvals, ...before.inputs].find(r => r.requestId === requestId);
-    editLive(deviceId, sessionId, live => applyEvent(live, { sessionId, kind, text: '', requestId }));
+    const requests = requestKind === 'approval' ? before?.approvals : before?.inputs;
+    const request = requests?.find(r => r.requestId === requestId);
+    editLive(deviceId, sessionId, retire);
     return () => { if (before && request) editLive(deviceId, sessionId, live => unanswered(live, request, before)); };
   }, async () => {
     await send();
+    editLive(deviceId, sessionId, retire);
+    patch(s => ({ tasks: removeTaskDecision(s.tasks, deviceId, sessionId, requestKind, requestId) }));
     return {};
   });
 }
