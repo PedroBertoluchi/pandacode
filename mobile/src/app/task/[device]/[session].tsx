@@ -23,7 +23,7 @@ import { CouncilCard } from '../../../ui/Council.tsx';
 import { ConnectionNotice } from '../../../ui/ConnectionQuality.tsx';
 import { UsageResumeToggle } from '../../../ui/UsageResumeToggle.tsx';
 import { useHostBlock, useHostSupports } from '../../../connect/api/capabilities.ts';
-import { Banner, CrossFadeText, crossFadeIn, crossFadeOut, geometry, haptic, PressScale, springs, StatusDot, type as textStyle, type Tone, useMotion } from '../../../ui/ds/index.ts';
+import { Banner, CrossFadeText, crossFadeIn, crossFadeOut, geometry, haptic, PressScale, springs, type as textStyle, type Tone, useMotion } from '../../../ui/ds/index.ts';
 import { Glass, hasGlass } from '../../../ui/Glass.tsx';
 import { ApprovalCard, InputCard } from '../../../ui/requests.tsx';
 import { isActive } from '../../../ui/status.tsx';
@@ -34,6 +34,9 @@ import { messageParam } from '../../../store/find.ts';
 import { useColors } from '../../../ui/theme.ts';
 import { NO_EDGE_EFFECTS, scrollToNewest, Transcript } from '../../../ui/transcript.tsx';
 import { useNow } from '../../../ui/Trace.tsx';
+import { ActivityIcon, RunTiming } from '../../../ui/RunTiming.tsx';
+import { useShallow } from 'zustand/react/shallow';
+import { timesAt } from '../../../store/run-timing.ts';
 import { WorkerNamesContext } from '../../../ui/ToolCards.tsx';
 import { useNames, useTeam } from '../../../ui/useTeam.ts';
 import { usePaneInsets } from '../../../ui/split.tsx';
@@ -122,16 +125,18 @@ function RunNotice({ deviceId, sessionId, status, bot }: { deviceId: string; ses
 }
 
 /** The run's one status, from the same state as the inbox's badge and clock; only this text ticks. */
-function RunStatus({ deviceId, sessionId, since, waiting, activity }: { deviceId: string; sessionId: string; since: number; waiting: boolean; activity: string }) {
+function RunStatus({ deviceId, sessionId, since, waiting, activity, tool, team }: { deviceId: string; sessionId: string; since: number; waiting: boolean; activity: string; tool?: string; team: boolean }) {
   const colors = useColors();
-  const now = useNow(!waiting);
+  const online = useConnect(s => s.connected && s.devices.some(d => d.id === deviceId && d.online));
+  const now = useNow(online && !waiting);
   const live = useConnect.getState().live[taskKey(deviceId, sessionId)];
   const stalled = waiting ? null : stalledFor(live?.lastEventAt ?? useConnect.getState().tasks[deviceId]?.tasks.find(t => t.sessionId === sessionId)?.lastEventAt, now);
-  const needsLook = waiting || stalled !== null;
-  const label = waiting ? 'Waiting on you' : stalled !== null ? `Stalled ${elapsedLabel(stalled)}` : `Working ${elapsedLabel(now - since)}`;
+  const needsLook = !online || waiting || stalled !== null;
+  const elapsed = live?.timing && live.timing.phase !== 'finished' ? timesAt(live.timing, now, online).totalMs : now - since;
+  const label = !online ? 'Computer offline' : waiting ? 'Waiting on agent' : stalled !== null ? `Stalled ${elapsedLabel(stalled)}` : `Working ${elapsedLabel(elapsed)}`;
   return (
     <>
-      <StatusDot tone={needsLook ? 'warning' : 'running'} pulse={!needsLook} />
+      {needsLook ? <Icon ios="hourglass" android="hourglass_empty" size={14} color={colors.warning} /> : <ActivityIcon tool={tool} team={team} color={colors.running} />}
       <CrossFadeText text={label} style={[textStyle.subheadMedium, styles.pillText, { color: needsLook ? colors.warning : colors.text }]} />
       {!waiting && !!activity && <View style={styles.pillActivity}><CrossFadeText text={activity} numberOfLines={1} style={[textStyle.footnote, { color: colors.muted }]} /></View>}
     </>
@@ -146,17 +151,18 @@ const Floaters = memo(function Floaters({ deviceId, sessionId, running, waiting,
     const key = taskKey(deviceId, sessionId);
     return runClockStart(s.live[key], s.tasks[deviceId]?.tasks.find(t => t.sessionId === sessionId)) || s.messages[key]?.findLast(m => m.role === 'user')?.createdAt || 0;
   });
-  const activity = useConnect(s => {
+  const [activity, tool, waitingOnTeam] = useConnect(useShallow(s => {
     const task = s.tasks[deviceId]?.tasks.find(t => t.sessionId === sessionId);
-    return glanceOf(s.live[taskKey(deviceId, sessionId)], task, rowTeam(task, team)).activity;
-  });
+    const glance = glanceOf(s.live[taskKey(deviceId, sessionId)], task, rowTeam(task, team));
+    return [glance.activity, glance.activityTool, !!glance.waitingOnTeam] as const;
+  }));
   if (!running && !away) return null;
   return (
     <View style={styles.floaters} pointerEvents="box-none">
       {running && (!!since || waiting) && (
         <Animated.View entering={crossFadeIn} exiting={crossFadeOut} style={styles.pillFrame}>
           <PillSurface>
-            <RunStatus deviceId={deviceId} sessionId={sessionId} since={since} waiting={waiting} activity={activity} />
+            <RunStatus deviceId={deviceId} sessionId={sessionId} since={since} waiting={waiting} activity={activity} tool={tool} team={waitingOnTeam} />
           </PillSurface>
         </Animated.View>
       )}
@@ -169,6 +175,16 @@ const Floaters = memo(function Floaters({ deviceId, sessionId, running, waiting,
           </Glass>
         </SpringIn>
       )}
+    </View>
+  );
+});
+
+const ThreadRunTiming = memo(function ThreadRunTiming({ deviceId, sessionId, running, onHeight }: { deviceId: string; sessionId: string; running: boolean; onHeight: (height: number) => void }) {
+  const timing = useConnect(s => s.live[taskKey(deviceId, sessionId)]?.timing);
+  const online = useConnect(s => s.connected && s.devices.some(d => d.id === deviceId && d.online));
+  return (
+    <View onLayout={e => onHeight(e.nativeEvent.layout.height)}>
+      <RunTiming sample={timing} online={online} active={running} style={styles.notice} />
     </View>
   );
 });
@@ -244,6 +260,7 @@ export default function TaskScreen() {
   const [dockHeight, setDockHeight] = useState(0);
   const [contentTop, setContentTop] = useState(0);
   const [composerHeight, setComposerHeight] = useState(COMPOSER_ESTIMATE);
+  const [timingHeight, setTimingHeight] = useState(0);
   const dockInset = Math.max(insets.bottom, 10);
   const { lift, settled: keyboard } = useKeyboardLift(dockInset);
   const { height: windowHeight, fontScale } = useWindowDimensions();
@@ -300,7 +317,7 @@ export default function TaskScreen() {
   // What the transcript keeps clear: from the top of the highest thing in the dock to the screen's bottom.
   const bottom = dockHeight && dockHeight - contentTop;
   // Request cards scroll in whatever the window leaves between the header and the composer.
-  const requestsMax = Math.max(MIN_REQUESTS, windowHeight - keyboard - header - composerHeight - FLOATER_ROW * Math.max(1, fontScale));
+  const requestsMax = Math.max(MIN_REQUESTS, windowHeight - keyboard - header - composerHeight - timingHeight - FLOATER_ROW * Math.max(1, fontScale));
   return (
     <WorkerNamesContext.Provider value={names}>
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
@@ -326,6 +343,7 @@ export default function TaskScreen() {
           <Animated.View layout={layout}>
             <ConnectionNotice deviceId={device} style={[styles.notice, { backgroundColor: colors.raised }]} />
           </Animated.View>
+          <ThreadRunTiming deviceId={device} sessionId={session} running={running} onHeight={setTimingHeight} />
           <Animated.View layout={layout}>
             <RunNotice deviceId={device} sessionId={session} status={running ? 'running' : settledStatus} bot={!!bot} />
           </Animated.View>

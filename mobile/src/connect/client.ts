@@ -13,7 +13,7 @@ import { BUILD_DEMO, DEMO_FILE, demoAtStart } from '../demo.ts';
 import { demoCall, type DemoHost } from '../demo-host.ts';
 import { delivering, settled, unconfirm, unconfirmedVerdict, undeliver, unmatched, withoutSent, type Sent } from '../store/sent.ts';
 import { applyTeamEvent, decodeTeam, decodeTeamRun, teamBusy, teamRun, type CouncilConfig, type Team } from '../store/team.ts';
-import { applyEvent, ended, fromList, fromSubscribe, idleLive, lastId, mergeMessages, prependMessages, staleLists, withTeamRun } from '../store/reduce.ts';
+import { applyEvent, ended, fromList, fromSubscribe, idleLive, lastId, mergeMessages, prependMessages, staleLists, withHostActivity, withTeamRun } from '../store/reduce.ts';
 import { cachedLastId, clearThreads, readThread, saveThread } from '../store/threads.ts';
 import { PrefetchQueue, prefetchOrder } from '../store/prefetch.ts';
 import { Cursors, encodeCursors, followReplay, parseCursors } from '../store/replay.ts';
@@ -46,6 +46,7 @@ import { attempt, configured, stopping, unanswered, unconfigured, unpaused, unst
 import { planPull, pullCurrent } from '../store/git.ts';
 import { newestPage, olderByAfterId, pageMessages, workerNewer, workerNewest, workerOlder, type Fetch, type WorkerPage } from './paging.ts';
 import type { Live } from '../store/reduce.ts';
+import { acceptTiming } from '../store/run-timing.ts';
 import type { AgentEvent, Bot, Changes, ConfigureParams, Device, Diff, MergeMethod, Message, MessagePage, Provider, ProviderModel, PullDetail, RunFinished, StartParams, SubscribeReply, TaskSummary, TasksList } from './types.ts';
 
 const RENEW_MS = 9 * 60_000;
@@ -661,7 +662,11 @@ async function finished(host: string, data: RunFinished) {
     const listed = data.team !== undefined ? decodeTeamRun(data.team) : teamRun(s.teams[key]);
     const team = hold && !teamBusy(listed) ? { status: 'running', activeWorkers: listed?.activeWorkers ?? 0 } : listed;
     // The host's run ends with its process, background subagents included: only the team holds.
-    const live = { ...s.live, [key]: ended(s.live[key], status, team, []) };
+    const current = s.live[key] ?? idleLive();
+    const completed = acceptTiming(undefined, data.runTiming, Date.now());
+    if (completed?.phase === 'finished' && current.timing && current.timing.startedAt > completed.startedAt) return {};
+    const next = completed?.phase === 'finished' ? withHostActivity(current, data) : current;
+    const live = { ...s.live, [key]: ended(next, status, team, []) };
     return { live, sent: editSent(s.sent, key, settled), tasks: withStatuses(s, host, live) };
   });
 }

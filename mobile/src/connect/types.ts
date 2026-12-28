@@ -27,7 +27,7 @@ export interface TaskSummary extends HostActivity {
 
 /** Newer hosts: when the run's newest event came and when it started (ms), and its subagents.
  * `team` (architect tasks only, checked by decodeTeamRun in src/store/team.ts): `{ status, activeWorkers }`. */
-export interface HostActivity { lastEventAt?: number | null; runStartedAt?: number | null; subagents?: unknown; subagentsTruncated?: boolean; team?: unknown }
+export interface HostActivity { runTiming?: unknown; lastEventAt?: number | null; runStartedAt?: number | null; subagents?: unknown; subagentsTruncated?: boolean; team?: unknown }
 
 export interface TasksList { tasks: TaskSummary[]; projects: Project[] }
 
@@ -65,7 +65,7 @@ export interface AgentEvent { sessionId: string; kind: string; text: string; req
 
 /** Newer hosts, architect tasks: `status` as tasks.list shows it ('running' while the team works),
  * `team` (`{ status, activeWorkers }`), and `teamSettled` on the extra run.finished sent when the team settles. */
-export interface RunFinished { sessionId: string; successful: boolean; stopped: boolean; text: string; status?: TaskStatus; team?: unknown; teamSettled?: boolean; kind?: 'run.finished'; seq?: number }
+export interface RunFinished { sessionId: string; successful: boolean; stopped: boolean; text: string; status?: TaskStatus; runTiming?: unknown; team?: unknown; teamSettled?: boolean; kind?: 'run.finished'; seq?: number }
 
 /** `startId`: one per deliberate start; the host runs a repeated start with it once. */
 export interface StartParams {

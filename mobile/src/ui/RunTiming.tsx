@@ -1,0 +1,97 @@
+import { useMemo, useState } from 'react';
+import { StyleSheet, Text, View, type ColorValue, type StyleProp, type ViewStyle } from 'react-native';
+import { elapsedLabel } from '../store/inbox.ts';
+import { projectActivity, sumActivity, timesAt, type TimedRow, type Times, type Timing } from '../store/run-timing.ts';
+import { toolKind } from '../store/trace.ts';
+import { Icon } from './Icon.tsx';
+import { traceIcon, useNow } from './Trace.tsx';
+import { Chevron, geometry, PressScale, type } from './ds/index.ts';
+import { useColors } from './theme.ts';
+
+export function ActivityIcon({ tool, team, size = 14, color }: { tool?: string; team?: boolean; size?: number; color: ColorValue }) {
+  const glyph = tool ? traceIcon(toolKind(tool)) : team ? { ios: 'person.2', android: 'group' } as const : { ios: 'brain', android: 'psychology' } as const;
+  return <Icon {...glyph} size={size} color={color} />;
+}
+
+const duration = (ms: number) => ms < 60_000 ? Math.floor(ms / 1_000) + 's' : elapsedLabel(ms);
+
+function timingParts(times: Times) {
+  const parts: [string, number][] = [['Tools', times.toolMs], ['Model est.', times.modelMs], ['Your decision', times.decisionMs], ['Total', times.totalMs]];
+  if (times.otherMs >= 1000) parts.push(['Other', times.otherMs]);
+  return parts;
+}
+
+export const timingLabel = (times: Times) => timingParts(times).map(([name, ms]) => name.replace('Model est.', 'Model estimate') + ' ' + duration(ms)).join(', ');
+
+function Values({ times, coverage, style }: { times: Times; coverage?: string; style?: StyleProp<ViewStyle> }) {
+  const colors = useColors();
+  const label = timingLabel(times);
+  return (
+    <View style={[styles.values, style]} accessible accessibilityLabel={coverage ? label + ', ' + coverage : label}>
+      {timingParts(times).map(([name, ms]) => (
+        <Text key={name} style={[type.footnote, { color: colors.muted }]}>
+          {name}{' '}<Text style={[styles.number, { color: colors.text }]}>{duration(ms)}</Text>
+        </Text>
+      ))}
+      {!!coverage && <Text style={[type.footnote, { color: colors.muted }]}>{coverage}</Text>}
+    </View>
+  );
+}
+
+export function RunTiming({ sample, online, active, style }: { sample?: Timing; online: boolean; active: boolean; style?: StyleProp<ViewStyle> }) {
+  const colors = useColors();
+  const now = useNow(online && !!sample && sample.phase !== 'finished');
+  if (sample) return <Values times={timesAt(sample, now, online)} style={style} />;
+  return active ? <View style={style}><Text style={[type.footnote, { color: colors.muted }]}>Time breakdown unavailable</Text></View> : null;
+}
+
+const ticking = (rows: readonly TimedRow[]) => rows.some(row => row.online && row.run.timing && row.run.timing.phase !== 'finished');
+
+export function SectionTiming({ rows }: { rows: readonly TimedRow[] }) {
+  const now = useNow(ticking(rows));
+  const total = sumActivity(rows, now);
+  if (!total.measured) return null;
+  const coverage = total.measured < total.count ? total.measured + '/' + total.count + ' measured' : undefined;
+  return <Values times={total.times} coverage={coverage} style={styles.section} />;
+}
+
+export function ProjectTiming({ rows }: { rows: readonly TimedRow[] }) {
+  const colors = useColors();
+  const [open, setOpen] = useState(false);
+  const now = useNow(open && ticking(rows));
+  const projects = useMemo(() => open ? projectActivity(rows, now) : [], [rows, now, open]);
+  if (!rows.some(row => !row.task.chat && !!row.task.projectId && !!row.run.timing)) return null;
+
+  return (
+    <View style={[styles.projects, { borderColor: colors.border, backgroundColor: colors.card }]}>
+      <PressScale scale={1} onPress={() => setOpen(value => !value)} accessibilityRole="button" accessibilityState={{ expanded: open }} style={styles.trigger}>
+        <Icon ios="chart.bar" android="bar_chart" size={16} color={colors.text} />
+        <Text style={[type.subheadMedium, styles.title, { color: colors.text }]}>Time by project</Text>
+        <Chevron expanded={open} />
+      </PressScale>
+      {open && (
+        <View style={styles.projectsBody}>
+          <Text style={[type.footnote, { color: colors.muted }]}>Latest turn per listed task. Parallel tasks add to the total.</Text>
+          {projects.map(project => (
+            <View key={project.key} style={[styles.project, { borderColor: colors.border }]}>
+              <Text style={[type.subheadMedium, { color: colors.text }]}>{project.name}</Text>
+              <Text style={[type.footnote, { color: colors.muted }]}>{project.computer}{' · '}{project.measured}/{project.count} measured</Text>
+              {project.measured > 0 && <Values times={project.times} />}
+            </View>
+          ))}
+        </View>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  values: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 10, rowGap: 3, alignItems: 'baseline' },
+  number: { fontVariant: ['tabular-nums'], fontWeight: '600' },
+  section: { paddingHorizontal: 12, paddingBottom: 8 },
+  projects: { borderRadius: geometry.cardRadius, borderWidth: StyleSheet.hairlineWidth, marginBottom: 10 },
+  trigger: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  title: { flex: 1 },
+  projectsBody: { paddingHorizontal: 12, paddingBottom: 8, gap: 8 },
+  project: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 8, gap: 3 },
+});

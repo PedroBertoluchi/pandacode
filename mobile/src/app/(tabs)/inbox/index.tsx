@@ -16,6 +16,7 @@ import { contentShown, useIntro } from '../../../ui/splash/handoff.ts';
 import { EmptyState, geometry, useMotion, useScrollEdge, useStagger } from '../../../ui/ds/index.ts';
 import { CardSlice, ComputerFilter, InboxNotices, InboxSkeleton, SectionHead, TravelCell, useFolds } from '../../../ui/InboxCard.tsx';
 import { InboxRow } from '../../../ui/InboxRow.tsx';
+import { ProjectTiming } from '../../../ui/RunTiming.tsx';
 import { Menu, type MenuItem } from '../../../ui/Menu.tsx';
 import { NewThread } from '../../../ui/NewThread.tsx';
 import { SearchResults, useThreadSearch } from '../../../ui/SearchResults.tsx';
@@ -45,9 +46,13 @@ function Inbox() {
   const refresh = useCallback(async () => { setRefreshing(true); await load(); setRefreshing(false); }, [load]);
 
   const foldsShown = JSON.stringify(folds.shown);
-  const items = useMemo(() => {
+  const { items, projectRows } = useMemo(() => {
     const shown = filterInbox(inbox, bots, { query, computer });
-    return inboxItems(shown.inbox, shown.bots, query.trim() ? 'all' : JSON.parse(foldsShown) as Record<SectionId, boolean>);
+    const { unsent: _unsent, ...listed } = shown.inbox;
+    return {
+      items: inboxItems(shown.inbox, shown.bots, query.trim() ? 'all' : JSON.parse(foldsShown) as Record<SectionId, boolean>),
+      projectRows: Object.values(listed).flat(),
+    };
   }, [inbox, bots, query, computer, foldsShown]);
   // Conversation text from computers that search it, under the title matches (not repeating them).
   const titled = useMemo(() => new Set(items.flatMap(item => (item.type === 'row' ? [item.row.key] : []))), [items]);
@@ -62,7 +67,7 @@ function Inbox() {
   const edge = useScrollEdge({ js: true });
 
   const render = ({ item, index }: { item: InboxItem; index: number }) => {
-    if (item.type === 'head') return <SectionHead section={item.section} count={item.count} open={item.open && !folds.closing(item.section)} computer={item.computer} entering={underIntro ? undefined : stagger(index)} onToggle={() => folds.toggle(item.section)} />;
+    if (item.type === 'head') return <SectionHead section={item.section} count={item.count} timed={item.timed} open={item.open && !folds.closing(item.section)} computer={item.computer} entering={underIntro ? undefined : stagger(index)} onToggle={() => folds.toggle(item.section)} />;
     // A row of a folded section only mounts when that section opens: they come in as a short cascade.
     const entering = item.type === 'row' && folds.shown[item.section] ? enter(item.position) : underIntro ? undefined : stagger(index);
     return (
@@ -131,6 +136,7 @@ function Inbox() {
           <>
             {!!filterName && <ComputerFilter name={filterName} onClear={clearComputer} />}
             <InboxNotices connected={connected} updating={updating} hasRows={items.length > 0} hosts={hosts} problems={problems} retry={refresh} style={styles.notices} />
+            <ProjectTiming rows={projectRows} />
           </>
         }
         ListFooterComponent={query.trim() ? <SearchResults hits={conversations.hits} query={query} searching={conversations.searching} /> : undefined}

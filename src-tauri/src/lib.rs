@@ -8467,6 +8467,9 @@ async fn start_prepared_run(
             Err(error) => eprintln!("PandaCode: could not find attachment storage: {error}"),
         }
     }
+    if !cloud_attach {
+        remote::run_started(&app, &session_id, &run_id, turn_started);
+    }
     // A cloud task's agent runs on its machine (cloud_agents::transport). Quitting must
     // leave that run alone, so this run neither stops it nor records an end while closing.
     let _ = app.emit("agent-event", event(&session_id, "status", "running"));
@@ -9189,7 +9192,7 @@ async fn start_prepared_run(
             serde_json::json!({ "outcome": outcome })
         });
         let _ = app.emit("agent-event", end);
-        remote::run_finished(&app, &session_id, successful, ended_stopped, done);
+        remote::run_finished(&app, &session_id, &settle_id, successful, ended_stopped, done);
         // A wake turn that never reached the agent gives its claim back (at-least-once).
         let restored = kind.is_some() && turn_message_id != 0 && store.lock().ok().is_some_and(|db| remote::orchestrate::restore_wake(&db, &session_id, turn_message_id).unwrap_or(false));
         // Settled machine threads wake this task now that it is idle.
@@ -9408,7 +9411,10 @@ async fn approval_reply(
     if unattended && approved {
         refuse_unattended_reply(tx, &session_id, UnattendedReply::Approve(&request_id))?;
     }
-    tx.respond_approval(&state.store, &session_id, request_id, approved)
+    tx.respond_approval(&state.store, &session_id, request_id.clone(), approved)?;
+    drop(agents);
+    remote::request_resolved(&app, &session_id, "approval_cancelled", request_id);
+    Ok(())
 }
 #[tauri::command]
 async fn list_providers(app: tauri::AppHandle, force: Option<bool>, device_id: Option<String>) -> Result<serde_json::Value> {
@@ -9553,17 +9559,23 @@ async fn answer_reply(
         .map_err(|_| "The agent stopped before accepting the answer.".to_owned())?;
     accepted?;
     let agents = lock_agents(&state.agents).map_err(|e| e.to_string())?;
+    let mut resolved = false;
     if let Some(agent) = agents.get(&session_id) {
         let mut approvals = agent.approvals.lock().map_err(|e| e.to_string())?;
         let mut pending_requests = agent.pending_requests.lock().map_err(|e| e.to_string())?;
         if approvals.contains(&request_id) {
             remove_pending_request(&mut approvals, Some(&mut pending_requests), &request_id);
             agent.live_cursor.approvals_changed();
+            resolved = true;
         }
         state.store.lock().map_err(|e| e.to_string())?.status(
             &session_id,
             if approvals.is_empty() { "running" } else { "waiting" },
         )?;
+    }
+    drop(agents);
+    if resolved {
+        remote::request_resolved(&app, &session_id, "input_cancelled", request_id);
     }
     Ok(())
 }

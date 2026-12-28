@@ -1656,7 +1656,7 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
             let requested = session_ids.clone();
             let (mut tasks, missing) = crate::blocking(move || {
                 let state = handle.state::<AppState>();
-                subscribed_tasks(&state, &requested)
+                subscribed_tasks(&state, &requested, Some(&remote(&handle)))
             })
             .await?;
             // In a block, so the lock is gone before the await below.
@@ -1707,7 +1707,7 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
             let handle = app.clone();
             tauri::async_runtime::spawn_blocking(crate::disclaim::carry(move || {
                 let state = handle.state::<AppState>();
-                tasks_list(&state, limit)
+                tasks_list(&state, limit, Some(&remote(&handle)))
             }))
             .await
             .map_err(|e| e.to_string())?
@@ -3472,7 +3472,7 @@ fn live_run(agent: &crate::RunningAgent) -> Result<LiveRun> {
 
 /// Returns local tasks and their projects for a viewer's task picker. Store::sessions
 /// already omits drafts and architect workers; mirrors are filtered and bot workspaces tagged here.
-fn tasks_list(state: &AppState, limit: usize) -> Result<Value> {
+fn tasks_list(state: &AppState, limit: usize, remote: Option<&super::Remote>) -> Result<Value> {
     let (last_event_by_session, pending_by_session) = {
         let agents = crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?;
         let mut last_event = HashMap::new();
@@ -3522,7 +3522,7 @@ fn tasks_list(state: &AppState, limit: usize) -> Result<Value> {
         let ids: Vec<&str> = sessions.iter().map(|task| task.id.as_str()).collect();
         observed_team_states(&state.store.lock().map_err(|e| e.to_string())?.db, &ids)?
     };
-    let tasks: Vec<Value> = sessions
+    let mut tasks: Vec<Value> = sessions
         .into_iter()
         .map(|task| {
             let project_name = project_names.get(&task.project_id).or_else(|| bots_by_project.get(&task.project_id).map(|(_, name)| name)).cloned().unwrap_or_default();
@@ -3560,6 +3560,7 @@ fn tasks_list(state: &AppState, limit: usize) -> Result<Value> {
             item
         })
         .collect();
+    add_run_timings(&mut tasks, remote);
     Ok(fit_task_lists(tasks, projects))
 }
 
@@ -3661,7 +3662,7 @@ fn subscribed_rows(db: &rusqlite::Connection, ids: &[String]) -> Result<HashMap<
 /// Each subscribed task that exists here: its status as this window shows it, its newest
 /// message id (so the viewer pulls what it missed) and its title; then the ids that are
 /// not tasks here (deleted, or never were), so the viewer stops waiting on them.
-fn subscribed_tasks(state: &AppState, ids: &[String]) -> Result<(Vec<Value>, Vec<Value>)> {
+fn subscribed_tasks(state: &AppState, ids: &[String], remote: Option<&super::Remote>) -> Result<(Vec<Value>, Vec<Value>)> {
     let (active_runs, pending_by_session) = {
         let agents = crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?;
         let mut active_runs = HashMap::new();
@@ -3678,6 +3679,7 @@ fn subscribed_tasks(state: &AppState, ids: &[String]) -> Result<(Vec<Value>, Vec
     let store = state.store.lock().map_err(|e| e.to_string())?;
     let teams = observed_team_states(&store.db, &ids.iter().map(String::as_str).collect::<Vec<_>>())?;
     let rows = subscribed_rows(&store.db, ids)?;
+    drop(store);
     let (mut tasks, mut missing) = (Vec::new(), Vec::new());
     for id in ids {
         let row = rows.get(id).cloned();
@@ -3700,6 +3702,7 @@ fn subscribed_tasks(state: &AppState, ids: &[String]) -> Result<(Vec<Value>, Vec
         }
         tasks.push(task);
     }
+    add_run_timings(&mut tasks, remote);
     fit_list(&mut missing, MISSING_BUDGET);
     // Room is left for the gone ids and what `Journal::resume` adds: a `seq` (and maybe
     // `gap`) per task and the replayed events.
@@ -4136,16 +4139,46 @@ fn prune_subscribers(inner: &mut super::Inner, now: Instant) -> bool {
 /// Numbers an event, keeps it for viewers that come back, and queues it for every device
 /// mirroring its task. Called on the agent-event hot path: nothing is cloned unless
 /// someone follows (or followed) this task.
+fn add_run_timings(tasks: &mut [Value], remote: Option<&super::Remote>) {
+    let Some(remote) = remote else { return };
+    let inner = remote.lock();
+    let now = Instant::now();
+    for task in tasks {
+        if let Some(timing) = task["sessionId"].as_str().and_then(|id| inner.run_timings.snapshot(id, now)) {
+            task["runTiming"] = json!(timing);
+        }
+    }
+}
+
+pub(super) fn run_started(app: &tauri::AppHandle, session_id: &str, run_id: &str, started: Instant) {
+    let Some(state) = app.try_state::<super::Remote>() else { return };
+    let timing = {
+        let mut inner = state.lock();
+        if !inner.settings.host_enabled {
+            return;
+        }
+        let started_at = crate::storage::now().saturating_sub(started.elapsed().as_millis() as i64);
+        inner.run_timings.start(session_id, run_id, started, started_at)
+    };
+    journaled(app, session_id, json!({"sessionId": session_id, "kind": "run_timing", "text": "", "data": timing}), Queue::Event);
+}
+
 pub(crate) fn agent_event(app: &tauri::AppHandle, event: &AgentEvent) {
     let Some(state) = app.try_state::<super::Remote>() else { return };
     let delay = {
         let mut inner = state.lock();
+        let timing = inner.run_timings.apply(event, Instant::now());
         if followed(&inner, &event.session_id).is_none() {
             inner.journal.unseen(&event.session_id);
             return;
         }
         let Ok(value) = serde_json::to_value(event) else { return };
-        journal_and_enqueue(&mut inner, &event.session_id, value, Queue::Event)
+        let delay = journal_and_enqueue(&mut inner, &event.session_id, value, Queue::Event);
+        let timing_delay = timing.and_then(|timing| {
+            let value = json!({"sessionId": event.session_id, "kind": "run_timing", "text": "", "data": timing});
+            journal_and_enqueue(&mut inner, &event.session_id, value, Queue::Event)
+        });
+        delay.or(timing_delay)
     };
     if let Some(delay) = delay {
         tauri::async_runtime::spawn(flush(app.clone(), delay));
@@ -4156,8 +4189,12 @@ pub(crate) fn agent_event(app: &tauri::AppHandle, event: &AgentEvent) {
 }
 
 /// Queues `run.finished` for every device mirroring the task.
-pub(crate) fn run_finished(app: &tauri::AppHandle, session_id: &str, successful: bool, stopped: bool, text: &str) {
-    journaled(app, session_id, json!({"sessionId": session_id, "successful": successful, "stopped": stopped, "text": text}), Queue::Finished);
+pub(crate) fn run_finished(app: &tauri::AppHandle, session_id: &str, run_id: &str, successful: bool, stopped: bool, text: &str) {
+    let mut value = json!({"sessionId": session_id, "successful": successful, "stopped": stopped, "text": text});
+    if let Some(timing) = app.try_state::<super::Remote>().and_then(|state| state.lock().run_timings.finish(session_id, run_id, Instant::now())) {
+        value["runTiming"] = json!(timing);
+    }
+    journaled(app, session_id, value, Queue::Finished);
     if wants_notify(app) {
         let _ = super::socket::relay(app, notify_frame("finished", 1));
     }
@@ -4483,7 +4520,7 @@ mod tests {
 
         for (saved, expected) in [("Workbench HQ", "Workbench HQ"), ("", folder.as_str())] {
             state.store.lock().unwrap().set_project_display_name(&project_id, saved).unwrap();
-            let reply = tasks_list(&state, 10).unwrap();
+            let reply = tasks_list(&state, 10, None).unwrap();
             assert_eq!(reply["tasks"][0]["sessionId"], task_id);
             assert_eq!(reply["tasks"][0]["projectName"], expected);
             assert_eq!(reply["projects"][0]["name"], expected);

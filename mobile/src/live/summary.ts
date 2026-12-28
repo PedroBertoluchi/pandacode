@@ -49,9 +49,10 @@ export interface Summarized {
  * the inbox's Running and Needs you sections.
  */
 export function summarize(inbox: Inbox, tracked: ReadonlySet<string>, updated: string, mark: string): Summarized {
-  const waiting = inbox.needs.filter(r => r.badge === 'approval' || r.badge === 'question');
+  const waiting = inbox.needs;
   const active = [...waiting, ...inbox.running];
-  const finished = [...inbox.recent, ...inbox.needs.filter(r => !waiting.includes(r)), ...inbox.settled].filter(r => tracked.has(r.key));
+  const ended = inbox.attention.filter(row => row.badge === 'failed' || row.badge === 'limited');
+  const finished = [...inbox.recent, ...ended, ...inbox.settled].filter(row => tracked.has(row.key));
   const rows = [...active, ...finished].map(toRow);
   const next = new Set([...tracked, ...active.map(r => r.key)]);
   const single = active.length === 1 ? active[0] : rows.length === 1 ? [...active, ...finished][0] : null;

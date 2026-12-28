@@ -94,7 +94,7 @@ test('platforms and computer summaries read as words', () => {
   assert.equal(platformName('macos'), 'macOS');
   assert.equal(platformName('plan9'), 'plan9');
   const inbox = sections({ mac: [task('r', { status: 'running' }), task('f', { status: 'failed' })], air: [task('a')] });
-  assert.equal(computerSummary(inbox, 'mac'), '1 running · 1 needs you');
+  assert.equal(computerSummary(inbox, 'mac'), '1 running · 1 to review');
   assert.equal(computerSummary(inbox, 'air'), '1 task');
   assert.equal(computerSummary(inbox, 'none'), '');
 });
@@ -110,16 +110,17 @@ test('a section all on one computer says so on its head; mixed sections say it p
   const inbox = sections({ mac: [task('f', { status: 'failed' }), task('a')], air: [task('b')] });
   const items = inboxItems(inbox, [], {});
   const headComputer = (id: string) => items.flatMap(i => (i.type === 'head' && i.section === id ? [i.computer] : []))[0];
-  assert.equal(headComputer('needs'), 'Studio');
+  assert.equal(headComputer('attention'), 'Studio');
   assert.equal(headComputer('recent'), undefined);
   assert.deepEqual(items.filter(i => i.type === 'row').map(i => i.type === 'row' && [i.key, i.showComputer]), [['mac/f', false], ['mac/a', true], ['air/b', true]]);
   const solo = inboxItems(sections({ mac: [task('f', { status: 'failed' }), task('a')] }), [], {});
   assert.ok(solo.every(i => (i.type === 'head' ? i.computer === undefined : !i.showComputer)));
 });
 
-test('the attention badge counts Needs you rows, not snoozed ones', () => {
-  const lists = { mac: { tasks: [task('f', { status: 'failed' }), task('q', { status: 'waiting' }), task('s', { status: 'failed' }), task('a')], projects: [] } };
+test('only unsnoozed questions and approvals count in the tab badge', () => {
+  const lists = { mac: { tasks: [task('f', { status: 'failed' }), task('q', { status: 'waiting', pending: [{ kind: 'input_request', requestId: 'q', text: 'Which one?' }] }),
+    task('s', { status: 'waiting', pending: [{ kind: 'approval', requestId: 's', text: 'Continue?' }] }), task('a')], projects: [] } };
   const inbox = inboxSections({ hosts: HOSTS, tasks: lists, live: {}, snoozed: { 'mac/s': NOW + 1000 }, pins: {}, outbox: [], now: NOW });
-  assert.equal(needsYouCount(inbox), 2);
+  assert.equal(needsYouCount(inbox), 1);
   assert.equal(needsYouCount(sections({})), 0);
 });

@@ -23,6 +23,7 @@ pub(crate) mod mirror;
 pub(crate) mod orchestrate;
 pub(crate) mod relay_connect;
 pub(crate) mod routes;
+mod run_timing;
 mod secrets;
 pub(crate) mod server_setup;
 mod setup_commands;
@@ -135,6 +136,7 @@ pub(crate) struct Inner {
     flush_frames: u32,
     /// Recent numbered events of followed tasks, replayed to viewers that come back.
     journal: host::Journal,
+    run_timings: run_timing::RunTimings,
     /// This computer as a viewer: event positions, shown cards and starts in flight.
     viewer: mirror::Viewer,
     replay: host::Replay,
@@ -373,9 +375,19 @@ pub(crate) fn agent_event(app: &tauri::AppHandle, event: &crate::providers::Agen
     host::agent_event(app, event);
 }
 
+pub(crate) fn request_resolved(app: &tauri::AppHandle, session_id: &str, kind: &str, request_id: String) {
+    let mut event = crate::event(session_id, kind, "");
+    event.request_id = Some(request_id);
+    host::agent_event(app, &event);
+}
+
+pub(crate) fn run_started(app: &tauri::AppHandle, session_id: &str, run_id: &str, started: Instant) {
+    host::run_started(app, session_id, run_id, started);
+}
+
 /// Hooked into every run end, with the text of its `done` event.
-pub(crate) fn run_finished(app: &tauri::AppHandle, session_id: &str, successful: bool, stopped: bool, text: &str) {
-    host::run_finished(app, session_id, successful, stopped, text);
+pub(crate) fn run_finished(app: &tauri::AppHandle, session_id: &str, run_id: &str, successful: bool, stopped: bool, text: &str) {
+    host::run_finished(app, session_id, run_id, successful, stopped, text);
 }
 
 /// Device names as presence last listed them, for mirrors' labels and errors.

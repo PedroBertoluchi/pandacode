@@ -1,5 +1,6 @@
 // Pure state transitions for messages and live runs; no React Native imports (tested in node).
 import type { AgentEvent, HostActivity, Message, PendingRequest, TaskStatus, ToolActivity } from '../connect/types.ts';
+import { acceptTiming, type Timing } from './run-timing.ts';
 import { decodeTeamRun, teamBusy, waitingOn, type TeamRun } from './team.ts';
 import { decodeSubagent, describeTool, parseFields, subagentActive, todosOf, toolKind, traceText, type Subagent, type Todo } from './trace.ts';
 
@@ -18,6 +19,7 @@ export type LiveItem =
 /** One task's in-flight run, built from the host's AgentEvents. */
 export interface Live {
   status: TaskStatus;
+  timing?: Timing;
   /** Status line, e.g. "Generating response", "Waiting for approval". */
   activity: string;
   items: LiveItem[];
@@ -88,6 +90,11 @@ const remove = (list: PendingRequest[], id?: string) => list.filter(p => p.reque
  * Every event, ignored or not, sets lastEventAt (`now`), which the inbox uses to spot a stalled run.
  */
 export function applyEvent(live: Live, event: AgentEvent, now = Date.now()): Live {
+  if (event.kind === 'run_timing') {
+    const timing = acceptTiming(live.timing, event.data, now);
+    if (timing === live.timing) return live;
+    return { ...live, timing, status: timing?.phase !== 'finished' && !active(live.status) ? 'running' : live.status };
+  }
   return { ...reduce(live, event, now), lastEventAt: now };
 }
 
@@ -174,6 +181,7 @@ const hostTime = (value: unknown) => (typeof value === 'number' && Number.isFini
 /** Newer hosts' lastEventAt, runStartedAt and subagents on a list row or subscribe reply; older hosts send none. */
 export function withHostActivity(live: Live, host: HostActivity | undefined): Live {
   if (!host) return live;
+  const timing = acceptTiming(live.timing, host.runTiming, Date.now());
   const lastEventAt = hostTime(host.lastEventAt);
   const startedAt = hostTime(host.runStartedAt);
   // An array (or an `{ items }` envelope).
@@ -181,11 +189,12 @@ export function withHostActivity(live: Live, host: HostActivity | undefined): Li
   const subagents = Array.isArray(raw) ? raw.map(decodeSubagent).filter((a): a is Subagent => !!a) : [];
   // A reply carrying subagents says whether they were cut; one without them says nothing.
   const carried = Array.isArray(raw);
-  if (lastEventAt === undefined && startedAt === undefined && !carried) return live;
+  if (lastEventAt === undefined && startedAt === undefined && !carried) return timing === live.timing ? live : { ...live, timing };
   const { subagentsCut, ...rest } = live;
   const cut = carried ? host.subagentsTruncated === true : subagentsCut === true;
   return {
     ...rest,
+    timing,
     lastEventAt: Math.max(live.lastEventAt ?? 0, lastEventAt ?? 0) || undefined,
     startedAt: startedAt ?? live.startedAt,
     subagents: subagents.length ? upsertSubagents(live.subagents, subagents) : live.subagents,
@@ -206,7 +215,7 @@ const hostSubagents = (host: HostActivity | undefined) => withHostActivity(idleL
  */
 export function fromSubscribe(live: Live, status: TaskStatus, pending?: readonly PendingRequest[], host?: HostActivity, loaded?: TeamRun): Live {
   const team = teamOf(host, loaded);
-  if (status !== 'running' && status !== 'waiting') return ended(live, status, team, hostSubagents(host));
+  if (!active(status)) return ended(withHostActivity(live, host), status, team, hostSubagents(host));
   const valid = pending?.filter(p => typeof p?.requestId === 'string' && p.requestId && typeof p.text === 'string');
   const approvals = valid ? valid.filter(p => p.kind === 'approval') : live.approvals;
   const inputs = valid ? valid.filter(p => p.kind === 'input_request') : live.inputs;
@@ -226,10 +235,13 @@ export function ended(live: Live | undefined, status: TaskStatus, team?: TeamRun
   const busy = teamBusy(team);
   // The newer snapshot of each one wins (a subagent the phone saw finish stays finished).
   const children = status === 'stopped' ? [] : upsertSubagents(live?.subagents?.filter(a => subagents.some(s => s.id === a.id)), subagents).filter(subagentActive);
-  if (!busy && !children.length) return live?.limited ? { ...idleLive(), status, limited: live.limited } : { ...idleLive(), status };
+  const timing = live?.timing?.phase === 'finished' ? live.timing : undefined;
+  if (!busy && !children.length) {
+    return { ...idleLive(), status, ...(live?.limited ? { limited: live.limited } : {}), ...(timing ? { timing } : {}) };
+  }
   return {
     ...idleLive(), status: 'running', activity: busy ? waitingOn(team!.activeWorkers) : '', held: status, team: busy ? team : undefined,
-    subagents: children, todos: live?.todos, limited: live?.limited, startedAt: live?.startedAt, lastEventAt: live?.lastEventAt,
+    subagents: children, timing, todos: live?.todos, limited: live?.limited, startedAt: live?.startedAt, lastEventAt: live?.lastEventAt,
   };
 }
 
@@ -254,9 +266,12 @@ export function fromList(live: Live | undefined, status: TaskStatus, pending?: r
   if (live && active(live.status) && !active(status)) return fromSubscribe(live, status, pending, host, loaded);
   if (!live && (pending?.length || active(status))) {
     const seeded = fromSubscribe(idleLive(), status, pending, host, loaded);
-    return pending?.length || seeded.lastEventAt || seeded.startedAt || seeded.subagents?.length || seeded.team ? seeded : undefined;
+    return pending?.length || seeded.lastEventAt || seeded.startedAt || seeded.subagents?.length || seeded.team || seeded.timing ? seeded : undefined;
   }
-  if (!live || !active(live.status)) return live;
+  if (!live) return undefined;
+  if (!active(live.status)) return pending?.length && active(status)
+    ? fromSubscribe(live, status, pending, host, loaded)
+    : withHostActivity(live, host);
   const team = teamOf(host, loaded);
   return withHostActivity(live.held && teamBusy(team) ? withTeamRun(live, team!) : live, host);
 }

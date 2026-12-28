@@ -65,7 +65,10 @@ export function useInbox() {
     setErrors(Object.fromEntries(ids.flatMap((id, i) => (results[i] && !TRANSIENT.has(results[i]) ? [[id, { message: results[i], at }]] : []))));
   }, [onlineKey]);
 
-  const inbox = useMemo(() => inboxSections({ hosts, tasks, live, glances, teams, snoozed, pins, outbox, now: minute * 60_000 + 59_999 }), [hosts, tasks, live, glances, teams, snoozed, pins, outbox, minute]);
+  const inbox = useMemo(() => inboxSections({
+    hosts: connected ? hosts : hosts.map(host => ({ ...host, online: false })),
+    tasks, live, glances, teams, snoozed, pins, outbox, now: minute * 60_000 + 59_999,
+  }), [connected, hosts, tasks, live, glances, teams, snoozed, pins, outbox, minute]);
   const bots = useMemo(() => botRows(hosts, allBots, tasks), [hosts, allBots, tasks]);
   useEffect(() => { if (Object.values(inbox).some(rows => rows.length)) markStartup('paint'); }, [inbox]);
   // A later list from the client's own refreshes, or the host going offline, clears an error.
