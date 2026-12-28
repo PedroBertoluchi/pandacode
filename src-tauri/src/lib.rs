@@ -14531,17 +14531,15 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         if let Some(web) = app.try_state::<web_server::WebServer>() { web.shutdown(); }
         jev::shutdown();
         app.state::<file_preview::FilePreviews>().shutdown();
+        if let Ok(store) = state.store.lock() {
+            if auto_resume::hold_waiting(&store.db).is_err() {
+                eprintln!("Could not hold waiting tasks.");
+            }
+        }
         if let Ok(agents) = lock_agents(&state.agents) {
             if code == Some(tauri::RESTART_EXIT_CODE) || app_restart::restart_requested() {
                 let running: Vec<String> = agents.keys().filter(|id| !cloud.contains(*id)).cloned().collect();
                 auto_resume::remember(app, &running);
-                if let Ok(store) = state.store.lock() {
-                    for id in &running {
-                        if auto_resume::mark_planned(&store,id).is_err() {
-                            eprintln!("Could not mark planned restart.");
-                        }
-                    }
-                }
             }
             for (_, tx) in agents.iter().filter(|(id, _)| !cloud.contains(*id)) {
                 let _ = tx.send(RunInput::Stop);
