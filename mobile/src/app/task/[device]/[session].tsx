@@ -34,7 +34,7 @@ import { messageParam } from '../../../store/find.ts';
 import { useColors } from '../../../ui/theme.ts';
 import { NO_EDGE_EFFECTS, scrollToNewest, Transcript } from '../../../ui/transcript.tsx';
 import { useNow } from '../../../ui/Trace.tsx';
-import { ActivityIcon, RunTiming } from '../../../ui/RunTiming.tsx';
+import { ActivityIcon, RunTiming, useTimingNow } from '../../../ui/RunTiming.tsx';
 import { useShallow } from 'zustand/react/shallow';
 import { timesAt } from '../../../store/run-timing.ts';
 import { WorkerNamesContext } from '../../../ui/ToolCards.tsx';
@@ -128,11 +128,15 @@ function RunNotice({ deviceId, sessionId, status, bot }: { deviceId: string; ses
 function RunStatus({ deviceId, sessionId, since, waiting, activity, tool, team }: { deviceId: string; sessionId: string; since: number; waiting: boolean; activity: string; tool?: string; team: boolean }) {
   const colors = useColors();
   const online = useConnect(s => s.connected && s.devices.some(d => d.id === deviceId && d.online));
-  const now = useNow(online && !waiting);
+  const sample = useConnect(s => s.live[taskKey(deviceId, sessionId)]?.timing);
+  const measured = !!sample && sample.phase !== 'finished';
+  const sharedNow = useTimingNow(online && !waiting && measured);
+  const fallback = useNow(online && !waiting && !measured);
+  const now = measured ? sharedNow : fallback;
   const live = useConnect.getState().live[taskKey(deviceId, sessionId)];
   const stalled = waiting ? null : stalledFor(live?.lastEventAt ?? useConnect.getState().tasks[deviceId]?.tasks.find(t => t.sessionId === sessionId)?.lastEventAt, now);
   const needsLook = !online || waiting || stalled !== null;
-  const elapsed = live?.timing && live.timing.phase !== 'finished' ? timesAt(live.timing, now, online).totalMs : now - since;
+  const elapsed = measured && sample ? timesAt(sample, now, online).totalMs : now - since;
   const label = !online ? 'Computer offline' : waiting ? 'Waiting on agent' : stalled !== null ? `Stalled ${elapsedLabel(stalled)}` : `Working ${elapsedLabel(elapsed)}`;
   return (
     <>

@@ -24,7 +24,7 @@ import { useColors } from './theme.ts';
 import { BranchChip, CHROME_FONT_SCALE, Chip, CrossFadeText, geometry, haptic, PressScale, springs, type, type Tone } from './ds/index.ts';
 import { HarnessLogo } from './harness.tsx';
 import { Icon } from './Icon.tsx';
-import { ActivityIcon, TimingValues, timingLabel } from './RunTiming.tsx';
+import { ActivityIcon, TimingValues, timingLabel, useTimingNow } from './RunTiming.tsx';
 import { ROW_PRESS_DELAY_MS } from './InboxCard.tsx';
 import { Menu, showActions, type MenuItem } from './Menu.tsx';
 import { BLOCKED_TITLE, gatedPress, menuGate } from './menu-gate.ts';
@@ -169,15 +169,15 @@ function clockOf(row: Row, now: number) {
 }
 
 /** What VoiceOver says for the row's status. */
-function spokenStatus(row: Row): string {
+function spokenStatus(row: Row, timingNow?: number): string {
   if (seenActive(row)) return lastSeen(row.task.seenAt!);
-  if (row.badge === 'working') return clockOf(row, Date.now()).text;
+  if (row.badge === 'working') return clockOf(row, timingNow ?? Date.now()).text;
   return row.badge ? badgeText(row) : `Updated ${ago(row.at)}${ago(row.at) === 'now' ? '' : ' ago'}`;
 }
 
-function Status({ row, colors }: { row: Row; colors: Colors }) {
+function Status({ row, colors, timingNow }: { row: Row; colors: Colors; timingNow?: number }) {
   if (seenActive(row)) return <Label ios="clock" android="schedule" color={colors.muted} text={lastSeen(row.task.seenAt!)} />;
-  if (row.badge === 'working') return <RunClock row={row} colors={colors} />;
+  if (row.badge === 'working') return <RunClock row={row} colors={colors} timingNow={timingNow} />;
   const badge = row.badge && BADGES[row.badge];
   if (badge) return <Label ios={badge.ios} android={badge.android} color={badge.tone ? colors[badge.tone] : colors.muted} text={badgeText(row)} />;
   return <CrossFadeText text={ago(row.at)} numberOfLines={1} style={[type.footnote, styles.time, { color: colors.muted }]} />;
@@ -206,8 +206,9 @@ function useTick(ticking = true) {
 
 /** "Working 6m" beside a pulsing dot, or "Stalled 4m" once no event came for STALL_MS. Only this ticks;
  * it reads the run's newest event time when it does, so streamed events never re-render the list. */
-function RunClock({ row, colors }: { row: Row; colors: Colors }) {
-  const { stalled, text } = clockOf(row, useTick());
+function RunClock({ row, colors, timingNow }: { row: Row; colors: Colors; timingNow?: number }) {
+  const fallback = useTick(timingNow === undefined);
+  const { stalled, text } = clockOf(row, timingNow ?? fallback);
   const size = useGlyphSize(12);
   if (stalled !== null) return <Label ios="hourglass" android="hourglass_empty" color={colors.warning} text={text} />;
   return <View style={styles.status}><ActivityIcon tool={row.run.activityTool} team={row.run.waitingOnTeam || row.run.agents > 0} size={size} color={colors.running} /><CrossFadeText text={text} numberOfLines={1} style={[type.footnoteMedium, { color: colors.running }]} /></View>;
@@ -365,7 +366,7 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sid
   const swipeRef = useRef<SwipeableMethods>(null);
   const { task } = row;
   const sample = row.badge === 'unsent' ? undefined : row.run.timing;
-  const now = useTick(row.online && !!sample && sample.phase !== 'finished');
+  const now = useTimingNow(row.online && !!sample && sample.phase !== 'finished');
   const times = sample ? timesAt(sample, now, row.online) : undefined;
   const workers = useConnect(s => { const team = s.teams[row.key]; return team && team !== 'outdated' ? team.workers.filter(workerActive).length : 0; });
   const agents = row.run.agents + workers;
@@ -392,7 +393,7 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sid
           <HarnessLogo id={task.provider} size={glyph} />
         </View>
         <View style={large ? styles.stack : styles.line}>
-          <Status row={row} colors={colors} />
+          <Status row={row} colors={colors} timingNow={sample?.phase !== 'finished' && sample ? now : undefined} />
           <Meta row={row} project={project} agents={agents} showComputer={showComputer} large={large} sidebar={sidebar} colors={colors} />
         </View>
         {times && <TimingValues times={times} />}
@@ -429,7 +430,7 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sid
   const timingText = times && timingLabel(times);
   const taskRow = (
     <View style={android && styles.grow} accessible accessibilityRole="button" accessibilityHint="Opens the task" accessibilityState={{ selected: !!selected }}
-      accessibilityLabel={[title, project, spokenStatus(row), row.badge === 'working' && row.run.activity, timingText, task.branch, row.computer].filter(Boolean).join(', ')}
+      accessibilityLabel={[title, project, spokenStatus(row, sample?.phase !== 'finished' && sample ? now : undefined), row.badge === 'working' && row.run.activity, timingText, task.branch, row.computer].filter(Boolean).join(', ')}
       accessibilityActions={[{ name: 'activate' }, ...menu.map(item => ({ name: item.label, label: item.label })), ...(agents ? [{ name: 'Show agents', label: 'Show agents' }] : [])]}
       onAccessibilityAction={act} onAccessibilityTap={open}>
       {android ? link : (

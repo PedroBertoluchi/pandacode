@@ -1,12 +1,42 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import { StyleSheet, Text, View, type ColorValue, type StyleProp, type ViewStyle } from 'react-native';
 import { elapsedLabel } from '../store/inbox.ts';
 import { projectActivity, sumActivity, timesAt, type TimedRow, type Times, type Timing } from '../store/run-timing.ts';
 import { toolKind } from '../store/trace.ts';
 import { Icon } from './Icon.tsx';
-import { traceIcon, useNow } from './Trace.tsx';
+import { traceIcon } from './Trace.tsx';
 import { Chevron, geometry, PressScale, type } from './ds/index.ts';
 import { useColors } from './theme.ts';
+
+let timingNow = Date.now();
+let timingInterval: ReturnType<typeof setInterval> | undefined;
+const timingListeners = new Set<() => void>();
+
+function refreshTimingClock() {
+  timingNow = Date.now();
+  for (const listener of timingListeners) listener();
+}
+
+function subscribeTimingClock(listener: () => void) {
+  timingListeners.add(listener);
+  if (timingInterval === undefined) {
+    timingNow = Date.now();
+    timingInterval = setInterval(refreshTimingClock, 15_000);
+  }
+  return () => {
+    timingListeners.delete(listener);
+    if (!timingListeners.size && timingInterval !== undefined) {
+      clearInterval(timingInterval);
+      timingInterval = undefined;
+    }
+  };
+}
+
+const timingSnapshot = () => timingNow;
+const noClock = () => () => {};
+export const useTimingNow = (ticking: boolean) => useSyncExternalStore(
+  ticking ? subscribeTimingClock : noClock, timingSnapshot, timingSnapshot,
+);
 
 export function ActivityIcon({ tool, team, size = 14, color }: { tool?: string; team?: boolean; size?: number; color: ColorValue }) {
   const glyph = tool ? traceIcon(toolKind(tool)) : team ? { ios: 'person.2', android: 'group' } as const : { ios: 'brain', android: 'psychology' } as const;
@@ -41,7 +71,7 @@ export function TimingValues({ times, coverage, style }: { times: Times; coverag
 
 export function RunTiming({ sample, online, active, style }: { sample?: Timing; online: boolean; active: boolean; style?: StyleProp<ViewStyle> }) {
   const colors = useColors();
-  const now = useNow(online && !!sample && sample.phase !== 'finished');
+  const now = useTimingNow(online && !!sample && sample.phase !== 'finished');
   if (sample) return <TimingValues times={timesAt(sample, now, online)} style={style} />;
   return active ? <View style={style}><Text style={[type.footnote, { color: colors.muted }]}>Time breakdown unavailable</Text></View> : null;
 }
@@ -49,7 +79,7 @@ export function RunTiming({ sample, online, active, style }: { sample?: Timing; 
 const ticking = (rows: readonly TimedRow[]) => rows.some(row => row.online && row.run.timing && row.run.timing.phase !== 'finished');
 
 export function SectionTiming({ rows }: { rows: readonly TimedRow[] }) {
-  const now = useNow(ticking(rows));
+  const now = useTimingNow(ticking(rows));
   const total = sumActivity(rows, now);
   if (!total.measured) return null;
   const coverage = total.measured < total.count ? total.measured + '/' + total.count + ' measured' : undefined;
@@ -58,15 +88,14 @@ export function SectionTiming({ rows }: { rows: readonly TimedRow[] }) {
 
 export function ProjectTiming({ rows }: { rows: readonly TimedRow[] }) {
   const colors = useColors();
-  const [openedAt, setOpenedAt] = useState<number | null>(null);
-  const open = openedAt !== null;
-  const now = useNow(open && ticking(rows));
-  const projects = useMemo(() => openedAt === null ? [] : projectActivity(rows, Math.max(now, openedAt)), [rows, now, openedAt]);
+  const [open, setOpen] = useState(false);
+  const now = useTimingNow(open && ticking(rows));
+  const projects = useMemo(() => open ? projectActivity(rows, now) : [], [rows, now, open]);
   if (!rows.some(row => !row.task.chat && !!row.task.projectId && !!row.run.timing)) return null;
 
   return (
     <View style={[styles.projects, { borderColor: colors.border, backgroundColor: colors.card }]}>
-      <PressScale scale={1} onPress={() => setOpenedAt(open ? null : Date.now())} accessibilityRole="button" accessibilityState={{ expanded: open }} style={styles.trigger}>
+      <PressScale scale={1} onPress={() => { if (!open) refreshTimingClock(); setOpen(!open); }} accessibilityRole="button" accessibilityState={{ expanded: open }} style={styles.trigger}>
         <Icon ios="chart.bar" android="bar_chart" size={16} color={colors.text} />
         <Text style={[type.subheadMedium, styles.title, { color: colors.text }]}>Time by project</Text>
         <Chevron expanded={open} />
