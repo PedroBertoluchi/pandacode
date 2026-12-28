@@ -1,0 +1,62 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-28T12:59:15.047Z",
+ "arquivos": {
+  "scripts/testes-ligados": "git:0128b69ecddd79f740b91dee9a10d21d15ce3e5a",
+  "src-tauri/src/account_pool.rs": "git:7d6c0cea63bc503d249c14ced42bf190d54cb9a6",
+  "src-tauri/src/auto_resume.rs": "git:0a5713ec0d9f872c6168898f67d3fe5fc803f9a6",
+  "src-tauri/src/claude_reserve.rs": "git:5d201245b262f4b26b742da5210638e110cfd35e",
+  "src-tauri/src/lib.rs": "git:e06422f30d0f0a82409856231f16d5c68df781ea",
+  "src-tauri/src/providers.rs": "git:2be818c8312ed43f4a69e4af56971f0ceac81b08",
+  "src-tauri/src/providers/diagnostics.rs": "git:191fb5fd46ae977826fbb2dee86e8a48e8ad3dd3",
+  "src-tauri/src/storage/helpers.rs": "git:bc583f8b0a696a3031c72b6083f655f540d92143",
+  "src-tauri/src/storage/schema_v38.rs": "git:1e02af15c17958aa83cd603517d207b53463184f",
+  "src-tauri/src/storage/subagents.rs": "git:03a534914e01c3849748803d33a7d294f1c187d8",
+  "src/main.ts": "git:f03fefe16683a59e9559361ddf6082289224e844"
+ },
+ "commit": "50a74015837d71ee09abab13a4b863ee7b21703b",
+ "jornadas": [
+  {
+   "nome": "retomada-segura-apos-queda",
+   "comando": "sh scripts/testes-ligados",
+   "saida": 0,
+   "sha256": "8a2d9c87b5a38c93543befec21e722101b38363ef94fe791e4eba2a03b8f9039",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "parar-a-espera-da-retomada",
+   "comando": "npx playwright test tests/turn-card/recovery-wait.spec.ts",
+   "saida": 0,
+   "sha256": "76996f0ffbb707b45b3f5672d255369e632c963c18fd6e458cb6f8fce8867d3d",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "recuperar-resposta-e-rascunho",
+   "comando": "npx playwright test --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "9149ec7eea6784422fe724a291df013431b4bc5a50ecd1909296a435b3d4efaa",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "read-more-fica-aberto",
+   "comando": "npx playwright test tests/turn-card/reply-stays-open.spec.ts",
+   "saida": 0,
+   "sha256": "24ae50eda9b8d030b9dde14a86107a967f1142b62b14c03d3a9d8b5ae2695d08",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "rolagem-e-barra-lateral",
+   "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
+   "saida": 0,
+   "sha256": "ad58ba167a17eddc5b8e155bb5127a426b1752bca8cfb848fb94469ca2fc4d45",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "encerrar-tarefa-com-worktree",
+   "comando": "npx playwright test tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "ec7d15694f2b5ad3a56a4e0db43668d9d20753cc83aebfffe5b7e2a5f148f3aa",
+   "reprovaSemMudanca": false
+  }
+ ]
+}
