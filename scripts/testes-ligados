@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 case "$1" in
-  mobile/tests/*.test.ts) cd mobile && node --test "${1#mobile/}" ;;
+  mobile/tests/*.test.ts) exec node --test "$@" ;;
   tests/*.spec.ts) exec ./node_modules/.bin/playwright test "$@" ;;
   tests/*.test.mjs) exec node --test "$@" ;;
   *) exit 2 ;;
