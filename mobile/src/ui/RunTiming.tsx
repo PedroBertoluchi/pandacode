@@ -57,14 +57,15 @@ export function SectionTiming({ rows }: { rows: readonly TimedRow[] }) {
 
 export function ProjectTiming({ rows }: { rows: readonly TimedRow[] }) {
   const colors = useColors();
-  const [open, setOpen] = useState(false);
+  const [openedAt, setOpenedAt] = useState<number | null>(null);
+  const open = openedAt !== null;
   const now = useNow(open && ticking(rows));
-  const projects = useMemo(() => open ? projectActivity(rows, now) : [], [rows, now, open]);
+  const projects = useMemo(() => openedAt === null ? [] : projectActivity(rows, Math.max(now, openedAt)), [rows, now, openedAt]);
   if (!rows.some(row => !row.task.chat && !!row.task.projectId && !!row.run.timing)) return null;
 
   return (
     <View style={[styles.projects, { borderColor: colors.border, backgroundColor: colors.card }]}>
-      <PressScale scale={1} onPress={() => setOpen(value => !value)} accessibilityRole="button" accessibilityState={{ expanded: open }} style={styles.trigger}>
+      <PressScale scale={1} onPress={() => setOpenedAt(open ? null : Date.now())} accessibilityRole="button" accessibilityState={{ expanded: open }} style={styles.trigger}>
         <Icon ios="chart.bar" android="bar_chart" size={16} color={colors.text} />
         <Text style={[type.subheadMedium, styles.title, { color: colors.text }]}>Time by project</Text>
         <Chevron expanded={open} />
