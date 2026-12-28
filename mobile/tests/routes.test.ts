@@ -120,6 +120,8 @@ test('New task exposes its header outside the Android bottom sheet and both entr
   }
   const sheet = readFileSync(new URL('new-task.tsx', app), 'utf8');
   assert.match(sheet, /if \(value === ADD_PROJECT_CHOICE && starting\) return;\s+if \(value === ADD_PROJECT_CHOICE\) return router\.push/, 'Add project must not cover the sheet while the task starts');
+  const split = readFileSync(new URL('../ui/NewThread.tsx', app), 'utf8');
+  assert.match(split, /gated\(gates\.addProject, \(\) => !starting && router\.push/, 'Add project must not cover the split view while the task starts');
 });
 
 test('the composer selects a persistent preference without dispatching the draft', () => {

@@ -92,7 +92,7 @@ export function NewThread() {
   const projectItems: MenuItem[] = [
     ...projects.map((p): MenuItem => ({ label: p.name, ios: 'folder', android: 'folder', checked: !chat && p.id === projectId, onPress: () => { setChatPick(false); pick({ projectId: p.id }); } })),
     ...(gates.chat.shown ? [{ label: 'Chat (no project)', ios: 'bubble.left', android: 'chat_bubble', checked: chat, ...gated(gates.chat, () => setChatPick(true)) } satisfies MenuItem] : []),
-    ...(gates.addProject.shown ? [{ label: 'Add project…', ios: 'plus', android: 'add', section: 'More', ...gated(gates.addProject, () => router.push({ pathname: '/add-project', params: { device: deviceId } })) } satisfies MenuItem] : []),
+    ...(gates.addProject.shown ? [{ label: 'Add project…', ios: 'plus', android: 'add', section: 'More', ...gated(gates.addProject, () => !starting && router.push({ pathname: '/add-project', params: { device: deviceId } })) } satisfies MenuItem] : []),
   ];
   const computerItems: MenuItem[] = hosts.map(h => ({ label: h.name, ios: 'desktopcomputer', android: 'computer', checked: h.id === deviceId, onPress: () => form.pickDevice(h.id) }));
   const optionItems: MenuItem[] = [
