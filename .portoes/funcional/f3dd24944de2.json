@@ -1,0 +1,37 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-28T14:57:39.556Z",
+ "arquivos": {
+  "mobile/src/app/(tabs)/inbox/index.tsx": "git:714eeadfa0fa9f9259040a0a52c93c89dbe401b8",
+  "mobile/src/app/task/[device]/[session].tsx": "git:592765c344997584aeae37c2b56b0c4939265192",
+  "mobile/src/connect/client.ts": "git:e210fc8a919ac72a07543d7863ceda8fddc39050",
+  "mobile/src/connect/types.ts": "git:7096ff23ac436defc705ec69219f7ba1d345427a",
+  "mobile/src/live/summary.ts": "git:31a053ce64850ab0b42ee053cf2fbc011f0f7215",
+  "mobile/src/store/inbox.ts": "git:969f75833b76fbdae7d0912aa24c5b2f5fd375b6",
+  "mobile/src/store/reduce.ts": "git:be53809d43c0ead1dbc2ef0687aba60ac1c11708",
+  "mobile/src/store/run-timing.ts": "git:ba48c68091660aa32be7885491cee931fadc5b59",
+  "mobile/src/ui/InboxCard.tsx": "git:b7d8851c0cf4bd702ed32c6da8df41152d839005",
+  "mobile/src/ui/InboxRow.tsx": "git:9492566a3761735f799b43171c4f870f6b0eac3f",
+  "mobile/src/ui/RunTiming.tsx": "git:83869fdabc89f4c8b4d9cd2d36630b31ad55361a",
+  "mobile/src/ui/Sidebar.tsx": "git:aeb47e497487c85620850ff26d468501b91c29c6",
+  "mobile/src/ui/Trace.tsx": "git:3a83acbfbada5d124dce43df0265023ba18b7272",
+  "mobile/src/ui/useInbox.ts": "git:74dc1304c1d4a1f7fb0a6ee1a3d899ab54016ae2"
+ },
+ "commit": "f3dd24944de20e5899f99d50386eec873cfd4e27",
+ "jornadas": [
+  {
+   "nome": "mobile-nova-tarefa-e-conversa",
+   "comando": "node --test mobile/tests/routes.test.ts mobile/tests/resume-send.test.ts mobile/tests/render-recovery.test.ts mobile/tests/inbox.test.ts mobile/tests/turns.test.ts mobile/tests/demo-host.test.ts mobile/tests/start-retry.test.ts mobile/tests/steer-label.test.ts",
+   "saida": 0,
+   "sha256": "05b2a3a7ea2022073305cd7b99aa4fc972da7b5085f68488f34b76a4170fec68",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "mobile-tempos-e-decisoes",
+   "comando": "node --test mobile/tests/run-timing.test.ts mobile/tests/inbox-filter.test.ts mobile/tests/reduce.test.ts mobile/src/live/summary.test.ts",
+   "saida": 0,
+   "sha256": "a43fc32443454b5cd80c64f40168f41e9bb77f7b6d8c8e606091269fb1c7c996",
+   "reprovaSemMudanca": true
+  }
+ ]
+}
