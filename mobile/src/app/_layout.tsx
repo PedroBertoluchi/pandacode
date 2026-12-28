@@ -8,7 +8,7 @@ import { connect } from '../connect/client.ts';
 import { LiveActivityHost } from '../live/LiveActivityHost.tsx';
 import { HOME, SIGN_IN } from '../routes.ts';
 import { useStatus } from '../store/index.ts';
-import { useOutboxFlusher } from '../store/local.ts';
+import { loadSendMode, useOutboxFlusher } from '../store/local.ts';
 import { usePushNotifications } from '../ui/push.ts';
 import { loadAppearance } from '../ui/appearance.ts';
 import { hasGlass } from '../ui/Glass.tsx';
@@ -91,6 +91,7 @@ export default function RootLayout() {
   const guardedSheet = { ...sheet, ...androidModal };
   useEffect(() => {
     void loadAppearance();
+    void loadSendMode();
     void connect.init(); // or demo mode (src/demo.ts)
   }, []);
   useOutboxFlusher();

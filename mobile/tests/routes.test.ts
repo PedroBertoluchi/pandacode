@@ -109,3 +109,30 @@ test('New task navigation stays bound to the current Android activity', () => {
     assert.doesNotMatch(source, /import \{[^}]*\brouter\b[^}]*\} from 'expo-router'/, screen);
   }
 });
+
+test('New task exposes its header outside the Android bottom sheet and both entry points serialize submission', () => {
+  const layout = readFileSync(new URL('_layout.tsx', app), 'utf8');
+  assert.match(layout, /name="new-task" options=\{\{ \.\.\.guardedSheet,/);
+  for (const name of ['new-task.tsx', '../ui/NewThread.tsx']) {
+    const file = readFileSync(new URL(name, app), 'utf8');
+    assert.match(file, /submitNewTask\(async \(\) => \{\s+if \(!ready\) return;/);
+    assert.match(file, /!clearSubmittedDraft\(prompt\) \|\| !navigation.isFocused\(\)/);
+  }
+  const sheet = readFileSync(new URL('new-task.tsx', app), 'utf8');
+  assert.match(sheet, /if \(value === ADD_PROJECT_CHOICE && starting\) return;\s+if \(value === ADD_PROJECT_CHOICE\) return router\.push/, 'Add project must not cover the sheet while the task starts');
+  const split = readFileSync(new URL('../ui/NewThread.tsx', app), 'utf8');
+  assert.match(split, /gated\(gates\.addProject, \(\) => !starting && router\.push/, 'Add project must not cover the split view while the task starts');
+});
+
+test('the composer selects a persistent preference without dispatching the draft', () => {
+  const composer = readFileSync(new URL('../ui/Composer.tsx', app), 'utf8');
+  const local = readFileSync(new URL('../store/local.ts', app), 'utf8');
+  const layout = readFileSync(new URL('_layout.tsx', app), 'utf8');
+  assert.match(layout, /void loadSendMode\(\)/);
+  assert.match(local, /await get\(SEND_MODE_KEY\)/);
+  assert.match(local, /await set\(SEND_MODE_KEY, choice\)/);
+  assert.match(composer, /<Segmented accessibilityLabel="Send mode"[^>]+onChange=\{setSendMode\}/);
+  assert.match(composer, /sendActions\(mode.choice, steerable && !attach.hasImages\)/);
+  assert.doesNotMatch(composer, /setSendMode\(|setSteer\(/);
+  assert.match(composer, /if \(slashSupported && isSlashText\(prompt\)\)/);
+});

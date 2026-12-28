@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { LOST } from '../src/connect/rpc.ts';
-import { followStart, unsentFields } from '../src/connect/start-retry.ts';
+import { startProjectOnce, followStart, unsentFields } from '../src/connect/start-retry.ts';
 
 const base = { canPoll: () => true, sleep: async () => undefined, now: () => 0, maxMs: 60_000 };
 
@@ -25,4 +25,20 @@ test('unsentFields passes only a not-sent result', () => {
   assert.deepEqual(unsentFields({ sent: false, error: 'busy' }), { sent: false, error: 'busy' });
   assert.deepEqual(unsentFields({ sent: false }), { sent: false, error: 'The computer did not say why.' });
   assert.deepEqual(unsentFields({}), {});
+});
+
+test('a lost Plan start retries the same request after reopening, then a fresh start gets a new id', async () => {
+  const calls: string[] = [];
+  const start = () => startProjectOnce('device', { projectId: 'project', worktree: false, prompt: 'plan this', provider: 'codex', model: 'default', mode: 'plan' },
+    () => String(calls.length), async params => {
+      assert.equal(params.mode, 'plan');
+      assert.equal(params.prompt, 'plan this');
+      calls.push(params.startId);
+      if (calls.length === 1) throw new Error(LOST);
+      return { sessionId: 's' };
+    });
+  await assert.rejects(start(), { message: LOST });
+  await start();
+  await start();
+  assert.deepEqual(calls, ['0', '0', '2']);
 });
