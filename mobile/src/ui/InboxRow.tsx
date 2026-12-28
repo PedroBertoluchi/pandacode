@@ -17,14 +17,14 @@ import { connect } from '../connect/client.ts';
 import { markOpen } from '../connect/perf.ts';
 import { approvalSummary, branchFits, elapsedLabel, offersSettle, offersUnarchive, pendingApproval, runClockStart, sameInboxTask, stalledFor, tomorrowMorning, type InboxRow as Row } from '../store/inbox.ts';
 import { taskKey, useConnect } from '../store/index.ts';
+import { timesAt } from '../store/run-timing.ts';
 import { workerActive } from '../store/team.ts';
 import { removeOutbox, retryOutbox, snooze, unsnooze } from '../store/local.ts';
 import { useColors } from './theme.ts';
 import { BranchChip, CHROME_FONT_SCALE, Chip, CrossFadeText, geometry, haptic, PressScale, springs, type, type Tone } from './ds/index.ts';
 import { HarnessLogo } from './harness.tsx';
 import { Icon } from './Icon.tsx';
-import { ActivityIcon, RunTiming, timingLabel } from './RunTiming.tsx';
-import { timesAt } from '../store/run-timing.ts';
+import { ActivityIcon, TimingValues, timingLabel } from './RunTiming.tsx';
 import { ROW_PRESS_DELAY_MS } from './InboxCard.tsx';
 import { Menu, showActions, type MenuItem } from './Menu.tsx';
 import { BLOCKED_TITLE, gatedPress, menuGate } from './menu-gate.ts';
@@ -194,12 +194,13 @@ function Label({ ios, android, color, text }: { ios: MenuItem['ios']; android: M
 /** Labels that count time re-render on their own, at most this often. */
 const TICK_MS = 15_000;
 
-function useTick() {
+function useTick(ticking = true) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
+    if (!ticking) return;
     const timer = setInterval(() => setNow(Date.now()), TICK_MS);
     return () => clearInterval(timer);
-  }, []);
+  }, [ticking]);
   return now;
 }
 
@@ -353,7 +354,7 @@ const TITLE_LINES = 2;
 /** `sidebar` is the iPhone Duo's list: a rounded fill on the `selected` row, and `how` (sidebar-nav.ts)
  * opens without stacking: replacing the open task, or back to the root first over a feature screen.
  * Left out (the inbox tab) a row pushes. `showComputer`: more than one computer is listed. */
-export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, minute, sidebar, selected, how }: { row: Row; snoozed: boolean; showComputer: boolean; minute: number; sidebar?: boolean; selected?: boolean; how?: SidebarOpen }) {
+export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sidebar, selected, how }: { row: Row; snoozed: boolean; showComputer: boolean; minute: number; sidebar?: boolean; selected?: boolean; how?: SidebarOpen }) {
   const colors = useColors();
   const large = useWindowDimensions().fontScale >= LARGE_TEXT;
   const glyph = useGlyphSize(15);
@@ -363,6 +364,9 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, min
   const armed = useRef(false);
   const swipeRef = useRef<SwipeableMethods>(null);
   const { task } = row;
+  const sample = row.badge === 'unsent' ? undefined : row.run.timing;
+  const now = useTick(row.online && !!sample && sample.phase !== 'finished');
+  const times = sample ? timesAt(sample, now, row.online) : undefined;
   const workers = useConnect(s => { const team = s.teams[row.key]; return team && team !== 'outdated' ? team.workers.filter(workerActive).length : 0; });
   const agents = row.run.agents + workers;
   const project = task.chat ? 'Chat' : task.projectName || 'Project';
@@ -391,7 +395,7 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, min
           <Status row={row} colors={colors} />
           <Meta row={row} project={project} agents={agents} showComputer={showComputer} large={large} sidebar={sidebar} colors={colors} />
         </View>
-        {row.run.timing && row.badge !== 'unsent' && <RunTiming sample={row.run.timing} online={row.online} active={false} />}
+        {times && <TimingValues times={times} />}
       </View>
     </PressScale>
   );
@@ -422,7 +426,7 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, min
       </Link.Menu>
     </Link>
   ) : <Link href={href} asChild>{body}</Link>;
-  const timingText = row.run.timing && timingLabel(timesAt(row.run.timing, minute * 60_000, row.online));
+  const timingText = times && timingLabel(times);
   const taskRow = (
     <View style={android && styles.grow} accessible accessibilityRole="button" accessibilityHint="Opens the task" accessibilityState={{ selected: !!selected }}
       accessibilityLabel={[title, project, spokenStatus(row), row.badge === 'working' && row.run.activity, timingText, task.branch, row.computer].filter(Boolean).join(', ')}

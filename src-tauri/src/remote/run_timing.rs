@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const RECENT_RUNS: usize = 500;
+const ACTIVE_ITEMS: usize = 128;
+const ITEM_ID_BYTES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +43,7 @@ struct RunTiming {
     since: Instant,
     phase: Phase,
     model: bool,
+    collecting: bool,
     durations: [Duration; 3],
     tools: Vec<(String, String)>,
     decisions: HashSet<(bool, String)>,
@@ -51,6 +54,18 @@ fn millis(duration: Duration) -> u64 {
 }
 
 impl RunTiming {
+    fn can_track(&self, id: &str) -> bool {
+        id.len() <= ITEM_ID_BYTES && self.tools.len() + self.decisions.len() < ACTIVE_ITEMS
+    }
+
+    fn stop_breakdown(&mut self, now: Instant) -> Snapshot {
+        self.transition(Phase::Other, now);
+        self.collecting = false;
+        self.tools = Vec::new();
+        self.decisions = HashSet::new();
+        self.snapshot(now)
+    }
+
     fn transition(&mut self, phase: Phase, now: Instant) {
         if phase == self.phase {
             return;
@@ -95,7 +110,7 @@ impl RunTiming {
     }
 
     fn apply(&mut self, event: &AgentEvent, now: Instant) -> Option<Snapshot> {
-        if self.phase == Phase::Finished {
+        if !self.collecting || self.phase == Phase::Finished {
             return None;
         }
 
@@ -120,6 +135,9 @@ impl RunTiming {
                 if tool.status == "running" {
                     self.model = true;
                     if !self.tools.iter().any(|(id, _)| id == &tool.id) {
+                        if !self.can_track(&tool.id) {
+                            return Some(self.stop_breakdown(now));
+                        }
                         self.tools
                             .push((tool.id.clone(), tool.name.chars().take(80).collect()));
                     }
@@ -130,8 +148,14 @@ impl RunTiming {
             }
             "approval" | "input_request" | "approval_cancelled" | "input_cancelled" => {
                 let id = event.request_id.as_ref()?;
+                if id.len() > ITEM_ID_BYTES {
+                    return Some(self.stop_breakdown(now));
+                }
                 let request = (event.kind.starts_with("approval"), id.clone());
                 if matches!(event.kind.as_str(), "approval" | "input_request") {
+                    if !self.decisions.contains(&request) && !self.can_track(id) {
+                        return Some(self.stop_breakdown(now));
+                    }
                     self.decisions.insert(request);
                 } else {
                     self.decisions.remove(&request);
@@ -162,7 +186,16 @@ impl RunTimings {
         run_id: &str,
         started: Instant,
         started_at: i64,
-    ) -> Snapshot {
+    ) -> Option<Snapshot> {
+        if self.runs.len() >= RECENT_RUNS && !self.runs.contains_key(session) {
+            let oldest = self
+                .runs
+                .iter()
+                .filter(|(_, run)| run.phase == Phase::Finished)
+                .min_by_key(|(_, run)| run.since)
+                .map(|(id, _)| id.clone())?;
+            self.runs.remove(&oldest);
+        }
         let run = RunTiming {
             run_id: run_id.into(),
             started,
@@ -170,13 +203,14 @@ impl RunTimings {
             since: started,
             phase: Phase::Other,
             model: false,
+            collecting: true,
             durations: Default::default(),
             tools: Vec::new(),
             decisions: HashSet::new(),
         };
         let snapshot = run.snapshot(Instant::now());
         self.runs.insert(session.into(), run);
-        snapshot
+        Some(snapshot)
     }
 
     pub(super) fn apply(&mut self, event: &AgentEvent, now: Instant) -> Option<Snapshot> {
@@ -187,27 +221,22 @@ impl RunTimings {
         Some(self.runs.get(session)?.snapshot(now))
     }
 
+    pub(super) fn snapshots(&self, now: Instant) -> HashMap<String, Snapshot> {
+        self.runs
+            .iter()
+            .map(|(id, run)| (id.clone(), run.snapshot(now)))
+            .collect()
+    }
+
     pub(super) fn finish(&mut self, session: &str, run_id: &str, now: Instant) -> Option<Snapshot> {
         let run = self.runs.get_mut(session)?;
         if run.run_id != run_id || run.phase == Phase::Finished {
             return None;
         }
         run.transition(Phase::Finished, now);
-        run.tools.clear();
-        run.decisions.clear();
-        let snapshot = run.snapshot(now);
-        if self.runs.len() > RECENT_RUNS {
-            if let Some(oldest) = self
-                .runs
-                .iter()
-                .filter(|(_, run)| run.phase == Phase::Finished)
-                .min_by_key(|(_, run)| run.since)
-                .map(|(id, _)| id.clone())
-            {
-                self.runs.remove(&oldest);
-            }
-        }
-        Some(snapshot)
+        run.tools = Vec::new();
+        run.decisions = HashSet::new();
+        Some(run.snapshot(now))
     }
 }
 
@@ -217,11 +246,26 @@ mod tests {
     use crate::providers::ToolActivity;
 
     #[test]
+    fn oversized_identifiers_leave_unclassified_time_without_storing_the_identifier() {
+        let started = Instant::now();
+        let mut runs = RunTimings::default();
+        runs.start("session", "run", started, 1000).unwrap();
+        let mut event = crate::event("session", "approval", "");
+        event.request_id = Some("x".repeat(ITEM_ID_BYTES + 1));
+        assert_eq!(runs.apply(&event, started).unwrap().phase, Phase::Other);
+        let timing = runs
+            .snapshot("session", started + Duration::from_secs(2))
+            .unwrap();
+        assert_eq!((timing.decision_ms, timing.total_ms), (0, 2000));
+        assert!(runs.runs["session"].decisions.is_empty());
+    }
+
+    #[test]
     fn overlapping_tools_and_decisions_divide_the_host_clock_once() {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut runs = RunTimings::default();
-        runs.start("session", "first", start, 1000);
+        runs.start("session", "first", start, 1000).unwrap();
         let mut event = crate::event("session", "turn_start", "");
         runs.apply(&event, at(2));
         for (time, id) in [(4, "tool-a"), (5, "tool-b")] {
@@ -264,7 +308,7 @@ mod tests {
             (4000, 3000, 3000, 12000)
         );
         assert_eq!(runs.snapshot("session", at(100)).unwrap().total_ms, 12000);
-        runs.start("session", "second", at(14), 15000);
+        runs.start("session", "second", at(14), 15000).unwrap();
         assert!(runs.finish("session", "first", at(15)).is_none());
         assert_eq!(runs.snapshot("session", at(15)).unwrap().total_ms, 1000);
     }

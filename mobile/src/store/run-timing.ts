@@ -20,16 +20,21 @@ export interface Timing extends Omit<Times, 'otherMs'> {
 
 const milliseconds = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 
+export function olderTiming(candidate: Timing, current: Timing): boolean {
+  return candidate.startedAt < current.startedAt || (candidate.startedAt === current.startedAt &&
+    (candidate.totalMs < current.totalMs || (current.phase === 'finished' && candidate.phase !== 'finished')));
+}
+
 export function acceptTiming(previous: Timing | undefined, raw: unknown, receivedAt: number): Timing | undefined {
   if (!raw || typeof raw !== 'object') return previous;
   const { startedAt, totalMs, toolMs, modelMs, decisionMs, phase, toolName } = raw as Partial<Timing>;
   if (!milliseconds(startedAt) || !milliseconds(totalMs) || !milliseconds(toolMs) || !milliseconds(modelMs) ||
     !milliseconds(decisionMs) || toolMs + modelMs + decisionMs > totalMs || !phase || !PHASES.includes(phase)) return previous;
   const name = phase === 'tool' && typeof toolName === 'string' ? toolName.slice(0, 80) || undefined : undefined;
-  if (previous && (startedAt < previous.startedAt || (startedAt === previous.startedAt &&
-    (totalMs < previous.totalMs || (previous.phase === 'finished' && phase !== 'finished') ||
-      (totalMs === previous.totalMs && phase === previous.phase && name === previous.toolName))))) return previous;
-  return { startedAt, totalMs, toolMs, modelMs, decisionMs, phase, toolName: name, receivedAt };
+  const timing = { startedAt, totalMs, toolMs, modelMs, decisionMs, phase, toolName: name, receivedAt };
+  if (previous && (olderTiming(timing, previous) || (startedAt === previous.startedAt &&
+    totalMs === previous.totalMs && phase === previous.phase && name === previous.toolName))) return previous;
+  return timing;
 }
 
 export function timesAt(timing: Timing, now: number, online: boolean): Times {

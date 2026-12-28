@@ -13,7 +13,7 @@ import { BUILD_DEMO, DEMO_FILE, demoAtStart } from '../demo.ts';
 import { demoCall, type DemoHost } from '../demo-host.ts';
 import { delivering, settled, unconfirm, unconfirmedVerdict, undeliver, unmatched, withoutSent, type Sent } from '../store/sent.ts';
 import { applyTeamEvent, decodeTeam, decodeTeamRun, teamBusy, teamRun, type CouncilConfig, type Team } from '../store/team.ts';
-import { applyEvent, ended, fromList, fromSubscribe, idleLive, lastId, mergeMessages, prependMessages, staleLists, withHostActivity, withTeamRun } from '../store/reduce.ts';
+import { applyEvent, ended, fromList, fromSubscribe, idleLive, lastId, mergeMessages, prependMessages, staleLists, staleRunSnapshot, withHostActivity, withTeamRun } from '../store/reduce.ts';
 import { cachedLastId, clearThreads, readThread, saveThread } from '../store/threads.ts';
 import { PrefetchQueue, prefetchOrder } from '../store/prefetch.ts';
 import { Cursors, encodeCursors, followReplay, parseCursors } from '../store/replay.ts';
@@ -664,7 +664,7 @@ async function finished(host: string, data: RunFinished) {
     // The host's run ends with its process, background subagents included: only the team holds.
     const current = s.live[key] ?? idleLive();
     const completed = acceptTiming(undefined, data.runTiming, Date.now());
-    if (completed?.phase === 'finished' && current.timing && current.timing.startedAt > completed.startedAt) return {};
+    if (completed?.phase === 'finished' && staleRunSnapshot(current, data)) return {};
     const next = completed?.phase === 'finished' ? withHostActivity(current, data) : current;
     const live = { ...s.live, [key]: ended(next, status, team, []) };
     return { live, sent: editSent(s.sent, key, settled), tasks: withStatuses(s, host, live) };
@@ -998,6 +998,7 @@ function listTasks(deviceId: string, limit?: number): Promise<TasksList> {
 
 /** A host's list; then (never before it) glances, icons, bots and prefetch, all background. */
 async function fetchList(deviceId: string, limit?: number): Promise<TasksList> {
+  const requested = state().live;
   const reply = await call<TasksList>(deviceId, 'tasks.list', limit === undefined ? {} : { limit });
   markStartup('list');
   const list = { tasks: Array.isArray(reply?.tasks) ? reply.tasks : [], projects: Array.isArray(reply?.projects) ? reply.projects : [] };
@@ -1005,14 +1006,21 @@ async function fetchList(deviceId: string, limit?: number): Promise<TasksList> {
     // A task already waiting can be answered as soon as it opens; a run that ended while the
     // phone wasn't listening stops showing as working.
     const live = { ...s.live };
-    for (const t of list.tasks) {
+    const tasks = list.tasks.map(t => {
       const key = taskKey(deviceId, t.sessionId);
-      const next = fromList(live[key], t.status, Array.isArray(t.pending) ? t.pending : undefined, t, teamRun(s.teams[key]));
+      const before = requested[key];
+      const current = live[key];
+      if (current && (staleRunSnapshot(current, t) || current.status !== before?.status ||
+        current.approvals !== before?.approvals || current.inputs !== before?.inputs)) {
+        return { ...t, status: current.status, pending: [...current.approvals, ...current.inputs], runTiming: current.timing };
+      }
+      const next = fromList(current, t.status, Array.isArray(t.pending) ? t.pending : undefined, t, teamRun(s.teams[key]));
       if (next) live[key] = next;
-    }
-    return { live, tasks: { ...s.tasks, [deviceId]: { ...list, loadedAt: Date.now() } } };
+      return t;
+    });
+    return { live, tasks: { ...s.tasks, [deviceId]: { ...list, tasks, loadedAt: Date.now() } } };
   });
-  glance(deviceId, list.tasks.filter(t => active(t.status)).map(t => t.sessionId));
+  glance(deviceId, (state().tasks[deviceId]?.tasks ?? list.tasks).filter(t => active(t.status)).map(t => t.sessionId));
   void projectIcons(deviceId, list.tasks.map(t => t.projectId));
   if (!state().outdated[deviceId]) void listBots(deviceId).catch(() => undefined);
   schedulePrefetch();

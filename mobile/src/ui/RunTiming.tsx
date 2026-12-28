@@ -23,15 +23,16 @@ function timingParts(times: Times) {
 
 export const timingLabel = (times: Times) => timingParts(times).map(([name, ms]) => name.replace('Model est.', 'Model estimate') + ' ' + duration(ms)).join(', ');
 
-function Values({ times, coverage, style }: { times: Times; coverage?: string; style?: StyleProp<ViewStyle> }) {
+export function TimingValues({ times, coverage, style }: { times: Times; coverage?: string; style?: StyleProp<ViewStyle> }) {
   const colors = useColors();
   const label = timingLabel(times);
   return (
     <View style={[styles.values, style]} accessible accessibilityLabel={coverage ? label + ', ' + coverage : label}>
       {timingParts(times).map(([name, ms]) => (
-        <Text key={name} style={[type.footnote, { color: colors.muted }]}>
-          {name}{' '}<Text style={[styles.number, { color: colors.text }]}>{duration(ms)}</Text>
-        </Text>
+        <View key={name} style={styles.stat}>
+          <Text style={[type.footnote, { color: colors.muted }]}>{name}</Text>
+          <Text style={[type.footnote, styles.number, { color: colors.text }]}>{duration(ms)}</Text>
+        </View>
       ))}
       {!!coverage && <Text style={[type.footnote, { color: colors.muted }]}>{coverage}</Text>}
     </View>
@@ -41,7 +42,7 @@ function Values({ times, coverage, style }: { times: Times; coverage?: string; s
 export function RunTiming({ sample, online, active, style }: { sample?: Timing; online: boolean; active: boolean; style?: StyleProp<ViewStyle> }) {
   const colors = useColors();
   const now = useNow(online && !!sample && sample.phase !== 'finished');
-  if (sample) return <Values times={timesAt(sample, now, online)} style={style} />;
+  if (sample) return <TimingValues times={timesAt(sample, now, online)} style={style} />;
   return active ? <View style={style}><Text style={[type.footnote, { color: colors.muted }]}>Time breakdown unavailable</Text></View> : null;
 }
 
@@ -52,7 +53,7 @@ export function SectionTiming({ rows }: { rows: readonly TimedRow[] }) {
   const total = sumActivity(rows, now);
   if (!total.measured) return null;
   const coverage = total.measured < total.count ? total.measured + '/' + total.count + ' measured' : undefined;
-  return <Values times={total.times} coverage={coverage} style={styles.section} />;
+  return <TimingValues times={total.times} coverage={coverage} style={styles.section} />;
 }
 
 export function ProjectTiming({ rows }: { rows: readonly TimedRow[] }) {
@@ -77,7 +78,7 @@ export function ProjectTiming({ rows }: { rows: readonly TimedRow[] }) {
             <View key={project.key} style={[styles.project, { borderColor: colors.border }]}>
               <Text style={[type.subheadMedium, { color: colors.text }]}>{project.name}</Text>
               <Text style={[type.footnote, { color: colors.muted }]}>{project.computer}{' · '}{project.measured}/{project.count} measured</Text>
-              {project.measured > 0 && <Values times={project.times} />}
+              {project.measured > 0 && <TimingValues times={project.times} />}
             </View>
           ))}
         </View>
@@ -88,6 +89,7 @@ export function ProjectTiming({ rows }: { rows: readonly TimedRow[] }) {
 
 const styles = StyleSheet.create({
   values: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 10, rowGap: 3, alignItems: 'baseline' },
+  stat: { flexDirection: 'row', alignItems: 'baseline', gap: 4 },
   number: { fontVariant: ['tabular-nums'], fontWeight: '600' },
   section: { paddingHorizontal: 12, paddingBottom: 8 },
   projects: { borderRadius: geometry.cardRadius, borderWidth: StyleSheet.hairlineWidth, marginBottom: 10 },

@@ -2407,7 +2407,6 @@ async fn once_per_send(key: Option<String>, run: impl std::future::Future<Output
 /// harness's own `*_cancelled` would: through the same forwarding as any agent event.
 fn answered(app: &tauri::AppHandle, session_id: String, kind: &str, request_id: String) {
     let event = AgentEvent { session_id, kind: kind.into(), text: String::new(), request_id: Some(request_id), data: None, tool: None };
-    agent_event(app, &event);
     let _ = app.emit("agent-event", event);
 }
 
@@ -3473,6 +3472,7 @@ fn live_run(agent: &crate::RunningAgent) -> Result<LiveRun> {
 /// Returns local tasks and their projects for a viewer's task picker. Store::sessions
 /// already omits drafts and architect workers; mirrors are filtered and bot workspaces tagged here.
 fn tasks_list(state: &AppState, limit: usize, remote: Option<&super::Remote>) -> Result<Value> {
+    let timings = run_timing_rows(remote, None);
     let (last_event_by_session, pending_by_session) = {
         let agents = crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?;
         let mut last_event = HashMap::new();
@@ -3560,7 +3560,7 @@ fn tasks_list(state: &AppState, limit: usize, remote: Option<&super::Remote>) ->
             item
         })
         .collect();
-    add_run_timings(&mut tasks, remote);
+    add_run_timings(&mut tasks, &timings);
     Ok(fit_task_lists(tasks, projects))
 }
 
@@ -3663,6 +3663,7 @@ fn subscribed_rows(db: &rusqlite::Connection, ids: &[String]) -> Result<HashMap<
 /// message id (so the viewer pulls what it missed) and its title; then the ids that are
 /// not tasks here (deleted, or never were), so the viewer stops waiting on them.
 fn subscribed_tasks(state: &AppState, ids: &[String], remote: Option<&super::Remote>) -> Result<(Vec<Value>, Vec<Value>)> {
+    let timings = run_timing_rows(remote, Some(ids));
     let (active_runs, pending_by_session) = {
         let agents = crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?;
         let mut active_runs = HashMap::new();
@@ -3702,7 +3703,7 @@ fn subscribed_tasks(state: &AppState, ids: &[String], remote: Option<&super::Rem
         }
         tasks.push(task);
     }
-    add_run_timings(&mut tasks, remote);
+    add_run_timings(&mut tasks, &timings);
     fit_list(&mut missing, MISSING_BUDGET);
     // Room is left for the gone ids and what `Journal::resume` adds: a `seq` (and maybe
     // `gap`) per task and the replayed events.
@@ -4139,12 +4140,19 @@ fn prune_subscribers(inner: &mut super::Inner, now: Instant) -> bool {
 /// Numbers an event, keeps it for viewers that come back, and queues it for every device
 /// mirroring its task. Called on the agent-event hot path: nothing is cloned unless
 /// someone follows (or followed) this task.
-fn add_run_timings(tasks: &mut [Value], remote: Option<&super::Remote>) {
-    let Some(remote) = remote else { return };
+fn run_timing_rows(remote: Option<&super::Remote>, ids: Option<&[String]>) -> HashMap<String, super::run_timing::Snapshot> {
+    let Some(remote) = remote else { return HashMap::new() };
     let inner = remote.lock();
     let now = Instant::now();
+    match ids {
+        Some(ids) => ids.iter().filter_map(|id| Some((id.clone(), inner.run_timings.snapshot(id, now)?))).collect(),
+        None => inner.run_timings.snapshots(now),
+    }
+}
+
+fn add_run_timings(tasks: &mut [Value], timings: &HashMap<String, super::run_timing::Snapshot>) {
     for task in tasks {
-        if let Some(timing) = task["sessionId"].as_str().and_then(|id| inner.run_timings.snapshot(id, now)) {
+        if let Some(timing) = task["sessionId"].as_str().and_then(|id| timings.get(id)) {
             task["runTiming"] = json!(timing);
         }
     }
@@ -4160,7 +4168,9 @@ pub(super) fn run_started(app: &tauri::AppHandle, session_id: &str, run_id: &str
         let started_at = crate::storage::now().saturating_sub(started.elapsed().as_millis() as i64);
         inner.run_timings.start(session_id, run_id, started, started_at)
     };
-    journaled(app, session_id, json!({"sessionId": session_id, "kind": "run_timing", "text": "", "data": timing}), Queue::Event);
+    if let Some(timing) = timing {
+        journaled(app, session_id, json!({"sessionId": session_id, "kind": "run_timing", "text": "", "data": timing}), Queue::Event);
+    }
 }
 
 pub(crate) fn agent_event(app: &tauri::AppHandle, event: &AgentEvent) {

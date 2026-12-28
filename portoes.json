@@ -42,6 +42,10 @@
         "mobile/src/app/task/[device]/[session].tsx",
         "mobile/src/ui/Composer.tsx",
         "mobile/src/ui/InboxRow.tsx",
+        "mobile/src/ui/InboxCard.tsx",
+        "mobile/src/ui/RunTiming.tsx",
+        "mobile/src/ui/Sidebar.tsx",
+        "mobile/src/ui/Trace.tsx",
         "mobile/src/ui/NewThread.tsx",
         "mobile/src/ui/RouteRecovery.tsx",
         "mobile/src/ui/transcript.tsx"
@@ -122,6 +126,27 @@
       ],
       "comando": "node --test mobile/tests/routes.test.ts mobile/tests/resume-send.test.ts mobile/tests/render-recovery.test.ts mobile/tests/inbox.test.ts mobile/tests/turns.test.ts mobile/tests/demo-host.test.ts mobile/tests/start-retry.test.ts mobile/tests/steer-label.test.ts",
       "teste": "mobile/tests/demo-host.test.ts::Plan starts once across double tap and lost response, Steer interrupts and Queue waits"
+    },
+    {
+      "nome": "mobile-tempos-e-decisoes",
+      "arquivos": [
+        "mobile/src/app/(tabs)/inbox/index.tsx",
+        "mobile/src/app/task/[device]/[session].tsx",
+        "mobile/src/connect/client.ts",
+        "mobile/src/connect/types.ts",
+        "mobile/src/live/summary.ts",
+        "mobile/src/store/inbox.ts",
+        "mobile/src/store/reduce.ts",
+        "mobile/src/store/run-timing.ts",
+        "mobile/src/ui/InboxCard.tsx",
+        "mobile/src/ui/InboxRow.tsx",
+        "mobile/src/ui/RunTiming.tsx",
+        "mobile/src/ui/Sidebar.tsx",
+        "mobile/src/ui/Trace.tsx",
+        "mobile/src/ui/useInbox.ts"
+      ],
+      "comando": "node --test mobile/tests/run-timing.test.ts mobile/tests/inbox-filter.test.ts mobile/tests/reduce.test.ts mobile/src/live/summary.test.ts",
+      "teste": "mobile/tests/run-timing.test.ts::only confirmed requests count as Needs you on an online computer"
     },
     {
       "nome": "recuperar-resposta-e-rascunho",
