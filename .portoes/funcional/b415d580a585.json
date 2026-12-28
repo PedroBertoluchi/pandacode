@@ -1,0 +1,41 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-28T08:02:48.990Z",
+ "arquivos": {
+  "src/brand-mark.ts": "git:b21042ba663d41ab1238e26209b9a759a5461607",
+  "src/main.ts": "git:0f393e86714a4d2a82f5d010972005c748e6e90c",
+  "src/transcript-rows.ts": "git:21142bd07d79975e4ed5c9cb96c64fde3fc8c9d5",
+  "src/transcript-view.ts": "git:30309f2cb06180a7320f6eccdd962f89803aa9b7"
+ },
+ "commit": "b415d580a5850e57630f1e3cbe2b9ce4721b5122",
+ "jornadas": [
+  {
+   "nome": "recuperar-resposta-e-rascunho",
+   "comando": "npx playwright test --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "0e21ea4388fbf12f9c3cafc9b190e21296f7fa57e1989fe9705cd0080440d1d5",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "read-more-fica-aberto",
+   "comando": "npx playwright test tests/turn-card/reply-stays-open.spec.ts",
+   "saida": 0,
+   "sha256": "7a3ba258f4593c459da6f08dc7af5794f03b9145cde86712711030af2f250182",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "rolagem-e-barra-lateral",
+   "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
+   "saida": 0,
+   "sha256": "074f1016e1ccfb6cd1b6f4a59a7b7c8b58ad86ac299932ced67c8d49430fcb2f",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "encerrar-tarefa-com-worktree",
+   "comando": "npx playwright test tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "ebb2a266058d4d51381511e645f1294fa27a0dc0418b5c245f8968da23448c4d",
+   "reprovaSemMudanca": false
+  }
+ ]
+}

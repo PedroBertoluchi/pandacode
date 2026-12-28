@@ -92,7 +92,6 @@ import { botAvatarHtml } from './bot-avatars';
 import type { BotMessageMarker } from './bot-thread';
 import type { Activity as BotActivity, FailoverAsk } from './bots';
 import { mountExternalLinks } from './external-links';
-import { mountDesktopBrand } from './brand-mark';
 import { starPanda } from './star-panda';
 import { PROJECT_LINKS } from './project-links';
 import { bindMessageActions, messageActionsHtml } from './message-actions';
@@ -1050,7 +1049,17 @@ $app.innerHTML = `<div class="workspace${state.inspector ? '' : ' inspector-clos
   <section id="settings-page" aria-label="Settings" hidden></section>
   <aside id="inspector" class="inspector" aria-label="Project inspector"${state.inspector ? '' : ' hidden'}><div class="inspector-strip"><nav class="inspector-tabs" role="tablist" aria-label="Panel views">${INSPECTOR_AVAILABLE.map(view => `<div class="inspector-tab" data-view="${view}" hidden><button class="inspector-tab-button" role="tab" aria-selected="false" tabindex="-1" data-action="${INSPECTOR_ACTIONS[view]}" aria-label="${INSPECTOR_TITLES[view]}" title="${escape(INSPECTOR_TIPS[view] ?? INSPECTOR_TITLES[view])}">${icon(INSPECTOR_ICONS[view])}<span class="inspector-tab-label">${INSPECTOR_TITLES[view]}</span>${view === 'changes' ? '<span id="changes-count" class="inspector-tab-count"></span>' : view === 'design' ? '<span id="design-count" class="inspector-tab-count"></span>' : ''}</button>${button('close-inspector-tab', `Close ${INSPECTOR_TITLES[view]}`, 'close', 'inspector-tab-close', `data-view="${view}" tabindex="-1"`)}</div>`).join('')}${button('inspector-add-tab', 'Open a view', 'plus', 'inspector-tab-add', 'aria-haspopup="dialog"')}</nav><h2 id="inspector-title" class="sr-only">${INSPECTOR_TITLES[inspectorTabs.selected]}</h2><div class="inspector-strip-actions">${button('refresh-inspector', 'Refresh project', 'refresh', '', 'id="inspector-refresh"')}${button('toggle-thread-pane', 'Show thread', 'thread', 'thread-pane-show', `id="thread-pane-show" aria-controls="main-pane" aria-expanded="true" aria-keyshortcuts="${THREAD_PANE_SHORTCUT}" hidden`, threadPaneTip('Show thread'))}${button('toggle-inspector', 'Hide inspector', 'panel', 'inspector-hide')}</div></div><div id="inspector-content" class="inspector-content"></div><section id="browser-panel" class="browser-panel" aria-label="Browser" hidden></section><section id="simulator-panel" class="simulator-panel" aria-label="Simulators" hidden></section><section id="vm-panel" class="vm-panel" aria-label="Virtual machines" hidden></section><section id="design-panel" class="design-panel" aria-label="Design" hidden></section><section id="file-panel" class="file-panel" aria-label="Open files" hidden><div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files" hidden></div><section id="file-view" class="file-view" role="tabpanel" aria-label="Open file" hidden></section></section></aside>
 </div><div id="toast" class="toast" hidden><span class="toast-text" role="status" aria-atomic="false"></span></div><dialog id="dialog"></dialog>`;
-mountDesktopBrand($('.brand-name'));
+const brandHost = $('.brand-name');
+let brandAtLaunch: boolean | undefined;
+const brandVisibility = new IntersectionObserver(entries => {
+  const visible = entries.some(entry => entry.isIntersecting);
+  brandAtLaunch ??= visible;
+  const intro = brandAtLaunch;
+  if (!visible) return;
+  brandVisibility.disconnect();
+  run(import('./brand-mark').then(({ mountDesktopBrand }) => mountDesktopBrand(brandHost, intro)));
+});
+brandVisibility.observe($('.sidebar > .brand'));
 /* Launch typing (src/boot-prompt.ts): the static #boot-prompt field from index.html waits in the composer area while boot
  * reads. The first composer adopts it unless a creation press during boot has reserved it for its own draft. */
 let bootPrompt: BootPrompt | undefined;
@@ -3571,9 +3580,10 @@ const turnWorkerStart = (turn: TranscriptTurn): number | undefined => turn.worke
 function refreshTeamProgress(): void {
   const transcript = document.getElementById('transcript');
   if (!transcript) return;
+  const team = teams.get(state.sessionId), workers = team?.workers ?? [];
+  if (!workers.length && !transcript.querySelector('.team-progress')) return;
   const chatRows = Boolean(botForThread());
   const liveHost = transcript.querySelector<HTMLElement>(chatRows ? '#team-progress-host' : '.turn-card #team-progress-host');
-  const team = teams.get(state.sessionId), workers = team?.workers ?? [];
   const slots = [...transcript.querySelectorAll<HTMLElement>(chatRows ? '.team-progress-slot' : '.turn-card .team-progress-slot')].reverse();
   const placed = new Map<HTMLElement, typeof workers>(slots.map(slot => [slot, []]));
   if (liveHost) placed.set(liveHost, []);
