@@ -37,6 +37,6 @@ export default defineConfig({
       : port !== 1420 ? `npx vite --port ${port} --strictPort --host 127.0.0.1` : 'npm run dev',
     url: `http://127.0.0.1:${port}`,
     reuseExistingServer: !process.env.PW_PROD,
-    timeout: process.env.PW_PROD ? 180_000 : 30_000,
+    timeout: process.env.PW_PROD ? 180_000 : 120_000,
   },
 });

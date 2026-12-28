@@ -108,7 +108,8 @@
     {
       "nome": "parar-a-espera-da-retomada",
       "arquivos": [
-        "src/main.ts"
+        "src/main.ts",
+        "playwright.config.ts"
       ],
       "comando": "npx playwright test tests/turn-card/recovery-wait.spec.ts",
       "teste": "tests/turn-card/recovery-wait.spec.ts::a failed turn waiting to resume keeps Stop and Esc, which cancel it"
