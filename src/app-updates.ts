@@ -1,15 +1,15 @@
 /* Automatic updates from GitHub Releases. The app checks the latest release's
  * latest.json (tauri.conf.json `plugins.updater`) shortly after launch and every six
  * hours, downloads a newer version in the background, and installs it with a restart
- * once no agent is working and the window has been idle for a while, so a restart never
- * cuts a run short. Every download is verified against the public key built into the
+ * once no agent is working and the window has been idle for a while. Agents that keep it
+ * waiting for hours are restarted over only while the user is away from the computer, and resume. Every download is verified against the public key built into the
  * app before it installs. Settings → About → Updates picks Automatic, Notify me (checks,
  * then asks with Install and restart / Later in the header) or Off (no checks of its own).
  * A Linux copy not started from an AppImage (unpacked, or a distro package) is never
  * installed over in place: it only reports the update. The request carries no personal
  * data. The browser preview never checks. */
 import { call, nativeDesktop, preview } from './bridge';
-import { CHECK_EVERY, downloadsOnItsOwn, restartNow, updatePrompt, type UpdateMode, type UpdateState } from './app-updates-policy';
+import { CHECK_EVERY, downloadsOnItsOwn, restartNow, updatePrompt, waitedForAgents, type UpdateMode, type UpdateState } from './app-updates-policy';
 import { PROJECT_LINKS } from './project-links';
 import { errorText } from './error-text';
 export { describeUpdate, type UpdateMode, type UpdateState } from './app-updates-policy';
@@ -91,12 +91,22 @@ export function startAppUpdates(host: UpdatesHost): AppUpdates {
     }
     if (state.kind === 'ready' && restartTimer === undefined) {
       restartTimer = window.setInterval(() => {
-        if (restartNow(mode, approved, host.busy(), lastInput, Date.now(), readySince)) void restart(false);
+        void restartWhenAllowed();
       }, 30_000);
     } else if (state.kind !== 'ready' && restartTimer !== undefined) {
       window.clearInterval(restartTimer);
       restartTimer = undefined;
     }
+  }
+  /** Milliseconds since the last input anywhere on the computer: input in other programs never
+   * reaches this window. Where the system clock is not available, this window's own is used. */
+  async function awayFor(): Promise<number> {
+    try { return await call<number | null>('app_update_user_idle') ?? Date.now() - lastInput; }
+    catch (cause) { console.warn('Could not read how long the computer has been idle:', cause); return 0; }
+  }
+  async function restartWhenAllowed(): Promise<void> {
+    const away = mode === 'automatic' && host.busy() && waitedForAgents(readySince) ? await awayFor() : 0;
+    if (restartNow(mode, approved, host.busy(), lastInput, Date.now(), readySince, away)) await restart(false);
   }
   const set = (next: UpdateState) => { state = next; syncTimers(); listeners.forEach(listener => listener()); publish(); };
   const message = (cause: unknown) => errorText(cause, 'An unexpected error occurred.');

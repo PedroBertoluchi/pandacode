@@ -17,13 +17,14 @@ test.beforeEach(async ({ page }) => {
         if (window.__failVisible && !document.hidden) { window.__failVisible = false; throw new Error('Visible report failed.'); }
       }
       if (command === 'get_messages') {
-        (window.__historyReads ??= []).push(args.sessionId);
+        (window.__historyReads ??= []).push(args);
         const held = window.__live?.[args.sessionId];
-        if (held) return { messages: messages[args.sessionId] ?? [], hasOlder: false, ...held };
+        if (held && args.liveOnly === true && args.beforeId == null) return held;
       }
       switch (command) {`);
     await route.fulfill({ response, body: body + `
       window.__agent = event => emit('agent-event', event);
+      window.__getMessages = args => invoke('get_messages', args);
     ` });
   });
   await page.goto('/');
@@ -37,7 +38,7 @@ const setHidden = (page: Page, hidden: boolean) => page.evaluate(value => {
   Object.defineProperty(document, 'hidden', { configurable: true, value });
   document.dispatchEvent(new Event('visibilitychange'));
 }, hidden);
-const reads = (page: Page, id: string) => page.evaluate(sessionId => ((window as any).__historyReads ?? []).filter((read: string) => read === sessionId).length, id);
+const reads = (page: Page, id: string) => page.evaluate(sessionId => ((window as any).__historyReads ?? []).filter((read: { sessionId: string }) => read.sessionId === sessionId), id);
 const visibleCalls = (page: Page) => page.evaluate(() => ((window as any).__visibleCalls ?? []) as (string | null)[]);
 
 async function startLive(page: Page): Promise<string> {
@@ -50,15 +51,41 @@ async function startLive(page: Page): Promise<string> {
 
 test('a running thread shown again draws the live text it missed while hidden, once', async ({ page }) => {
   const id = await startLive(page);
+  const before = (await reads(page, id)).length;
   await setHidden(page, true);
   // While hidden Rust sends no text; its buffer keeps growing.
   await page.evaluate(sessionId => { (window as any).__live = { [sessionId]: { liveText: 'Before hidden output', liveMsgSeq: 1 } }; }, id);
   await setHidden(page, false);
   await expect(live(page)).toContainText('Before hidden output');
+  expect((await reads(page, id)).slice(before)).toEqual([{ sessionId: id, liveOnly: true }]);
   // A delta overlapping the snapshot is trimmed, not repeated.
   await agent(page, { sessionId: id, kind: 'text', text: 'hidden output and more', liveOffset: 7, liveMsgSeq: 1 });
   await expect(live(page)).toContainText('Before hidden output and more');
   await expect.poll(() => live(page).innerText().then(text => text.split('Before').length - 1)).toBe(1);
+});
+
+test('a gap in the live stream reads only the snapshot and applies the missing suffix once', async ({ page }) => {
+  const id = await startLive(page);
+  const before = (await reads(page, id)).length;
+  await page.evaluate(sessionId => { (window as any).__live = { [sessionId]: { liveText: 'Before gap', liveMsgSeq: 1 } }; }, id);
+  await agent(page, { sessionId: id, kind: 'text', text: ' filled', liveOffset: 10, liveMsgSeq: 1 });
+  await expect(live(page)).toContainText('Before gap filled');
+  expect((await live(page).innerText()).split('filled').length - 1).toBe(1);
+  expect((await reads(page, id)).slice(before)).toEqual([{ sessionId: id, liveOnly: true }]);
+});
+
+test('preview keeps the journal on short reads and honors pagination before liveOnly', async ({ page }) => {
+  const { full, short, older } = await page.evaluate(async () => {
+    const read = (window as any).__getMessages, sessionId = 'session-4';
+    const full = await read({ sessionId });
+    const short = await read({ sessionId, liveOnly: true });
+    const older = await read({ sessionId, liveOnly: true, beforeId: full.messages.at(-1).id + 1 });
+    return { full, short, older };
+  });
+  expect(full.messages.length).toBeGreaterThan(0);
+  expect(full.journalWatermark).toBeDefined();
+  expect(short).toEqual({ messages: [], hasOlder: false, journalWatermark: full.journalWatermark });
+  expect(older).toEqual({ messages: full.messages, hasOlder: false });
 });
 
 test('an idle thread shown again reads no history', async ({ page }) => {
@@ -67,7 +94,7 @@ test('an idle thread shown again reads no history', async ({ page }) => {
   await setHidden(page, true);
   await setHidden(page, false);
   await page.waitForTimeout(300);
-  expect(await reads(page, id)).toBe(before);
+  expect(await reads(page, id)).toEqual(before);
 });
 
 test('a failed visible-thread report is sent again by the next view change', async ({ page }) => {

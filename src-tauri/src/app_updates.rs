@@ -346,6 +346,37 @@ pub fn app_update_install_supported() -> bool {
     install_supported_now()
 }
 
+/// Milliseconds since the last keyboard or mouse input anywhere in this Windows session, for the
+/// page's decision to restart over running agents. `None` where PandaCode has no system clock for
+/// it; the page then uses its own window's.
+#[tauri::command]
+pub fn app_update_user_idle() -> Result<Option<u32>, String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::SystemInformation::GetTickCount;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        let mut last = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        // SAFETY: `last` is a live, correctly sized structure for the duration of the call.
+        if !unsafe { GetLastInputInfo(&mut last) }.as_bool() {
+            return Err("Windows did not report the last input.".into());
+        }
+        // SAFETY: takes no arguments and only reads the system clock.
+        Ok(Some(idle_ms(unsafe { GetTickCount() }, last.dwTime)))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(None)
+    }
+}
+
+/// Both clocks are the same 32-bit tick count, which wraps every 49.7 days. An input newer than
+/// the reading of `now` is no idle time at all, not 49 days of it.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn idle_ms(now: u32, last_input: u32) -> u32 {
+    let idle = now.wrapping_sub(last_input);
+    if idle > u32::MAX / 2 { 0 } else { idle }
+}
+
 fn install_supported_now() -> bool {
     targets::install_supported(
         std::env::consts::OS,
@@ -454,6 +485,17 @@ mod tests {
             ENGINES_SHUTTING_DOWN.store(false, Ordering::SeqCst);
             HOLDS_ENGINES.set(false);
         }
+    }
+
+    #[test]
+    fn idle_time_survives_the_tick_count_wrapping_and_never_reads_future_input_as_idle() {
+        assert_eq!(idle_ms(900_500, 500), 900_000);
+        assert_eq!(idle_ms(400, u32::MAX - 599), 1_000);
+        assert_eq!(idle_ms(1_000, 1_001), 0);
+        #[cfg(windows)]
+        assert!(app_update_user_idle().unwrap().is_some());
+        #[cfg(not(windows))]
+        assert_eq!(app_update_user_idle(), Ok(None));
     }
 
     #[test]

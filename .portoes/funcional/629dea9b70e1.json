@@ -1,0 +1,30 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-27T12:16:47.593Z",
+ "arquivos": {
+  "mobile/src/app/(tabs)/inbox/index.tsx": "git:18e84d7b2de05ec98a12cfd8659440c649ad0a2c",
+  "mobile/src/app/_layout.tsx": "git:5e4dca058438a8270d74408e56382e00e49b0cf4",
+  "mobile/src/app/new-task.tsx": "git:1d281364be3a42c5805d3b8f622edea495101c62",
+  "mobile/src/app/task/[device]/[session].tsx": "git:8a5707a2335a2c7b28ac251944dab00f650f443d",
+  "mobile/src/connect/client.ts": "git:61d669cc7c6c13915b5b740a7ca71c6dc6098607",
+  "mobile/src/connect/resume-send.ts": "git:a7e66d722bdce984e1be8e45777497ba241c5488",
+  "mobile/src/store/inbox.ts": "git:c1351f3f3dccb60650328b83bd6a44a822b82526",
+  "mobile/src/store/render-recovery.ts": "git:c4efe7eb515aabff2041e5aa1642b89f31a1dbd3",
+  "mobile/src/store/turns.ts": "git:80fe9cb8f25610e24a0796d58f6070be603d4f05",
+  "mobile/src/ui/Composer.tsx": "git:4da856025b73d7831a278e5b4892b703ff4b8cd9",
+  "mobile/src/ui/InboxRow.tsx": "git:f27479f9546c4aafe364dc8562939f38212a38e3",
+  "mobile/src/ui/NewThread.tsx": "git:375d4315d845d77c19e1bf2c861d726e151fbefc",
+  "mobile/src/ui/RouteRecovery.tsx": "git:62c32ad4c126a00f08d3432ce3df93b5c9adc07a",
+  "mobile/src/ui/transcript.tsx": "git:e6c26cb92c889059b6e2780c6c019d469dcb1ae5"
+ },
+ "commit": "629dea9b70e168dd46854b8d34e180e3f6696774",
+ "jornadas": [
+  {
+   "nome": "mobile-nova-tarefa-e-conversa",
+   "comando": "node --test mobile/tests/routes.test.ts mobile/tests/resume-send.test.ts mobile/tests/render-recovery.test.ts mobile/tests/inbox.test.ts mobile/tests/turns.test.ts mobile/tests/demo-host.test.ts",
+   "saida": 0,
+   "sha256": "6bec8edfdcc22b9c63d2d1c03a96d499e84385e1c57a33a9e6a12145cb687cef",
+   "reprovaSemMudanca": true
+  }
+ ]
+}

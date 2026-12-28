@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { shortcuts } from './helpers/shortcuts';
 
 const prompt = (page: Page) => page.getByRole('textbox', { name: 'Message your coding agent', exact: true });
 const panel = (page: Page) => page.getByRole('region', { name: 'Queued messages', exact: true });
@@ -89,7 +90,7 @@ test('the composer Steer button shows the message pending, then delivered', asyn
 test('a harness without live steering sends it when the turn ends', async ({ page }) => {
   await page.locator('.task-item[data-id="session-3"]').click();
   await startRun(page);
-  await expect(prompt(page)).toHaveAttribute('placeholder', /⌘↩ steers now/);
+  await expect(prompt(page)).toHaveAttribute('placeholder', (await shortcuts(page)).followUpHint);
   await prompt(page).fill('Then add tests');
   await prompt(page).press('ControlOrMeta+Enter');
   await expect(lastUser(page).locator('.steer-state')).toHaveText('Sends when this turn ends');
@@ -104,9 +105,10 @@ test('a local attachment changes Steer to Queue until removed or queued with the
   const action = page.locator('#composer [data-action="steer"]');
   const drop = () => page.evaluate(() => window.dispatchEvent(new CustomEvent('pandacode-preview-drop', { detail: ['/preview/search.ts'] })));
   const remove = page.getByRole('button', { name: 'Remove search.ts', exact: true });
+  const { followUpHint, steerDescription } = await shortcuts(page);
   const expectSteer = async () => {
-    await expect(field).toHaveAttribute('placeholder', 'Queue a follow-up · ⌘↩ steers now');
-    await expect(field).toHaveAccessibleDescription(/Command Enter to steer the running turn/);
+    await expect(field).toHaveAttribute('placeholder', followUpHint);
+    await expect(field).toHaveAccessibleDescription(steerDescription);
     await expect(action).toHaveAccessibleName('Steer the running turn');
     await expect(action).toHaveAttribute('title', /^Steer: send into the running turn \((⌘|Ctrl) Enter\)$/);
   };

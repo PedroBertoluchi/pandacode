@@ -2452,6 +2452,8 @@ mod live_loom {
         state.remember_journals(&recovered).unwrap();
         let page = |before| live_message_page(&state.store, &state.agents, sid, before).unwrap();
         assert_eq!(page(None).live.journal_watermark, Some(expected));
+        let short = read_message_page(&state.store, &state.agents, sid, None, true).unwrap();
+        assert_eq!(short.live.journal_watermark, Some(expected));
         assert_eq!(page(Some(1)).live.journal_watermark, None);
         state.store.lock().unwrap().db.execute("UPDATE sessions SET restart_interrupted=0 WHERE id=?1", [sid]).unwrap();
         assert_eq!(page(None).live.journal_watermark, None);
@@ -5510,10 +5512,11 @@ async fn get_messages(
     state: State<'_, AppState>,
     session_id: String,
     before_id: Option<i64>,
+    live_only: Option<bool>,
 ) -> Result<LiveMessagePage> {
     let store = state.store.clone();
     let agents = state.agents.clone();
-    blocking(move || live_message_page(&store, &agents, &session_id, before_id)).await
+    blocking(move || read_message_page(&store, &agents, &session_id, before_id, live_only.unwrap_or(false))).await
 }
 
 #[derive(Serialize)]
@@ -5533,6 +5536,10 @@ fn current_snapshot(store: &Store, sid: &str, agent: Option<&RunningAgent>) -> L
 }
 
 pub(crate) fn live_message_page(store: &Mutex<Store>, agents: &Agents, session_id: &str, before_id: Option<i64>) -> Result<LiveMessagePage> {
+    read_message_page(store, agents, session_id, before_id, false)
+}
+
+fn read_message_page(store: &Mutex<Store>, agents: &Agents, session_id: &str, before_id: Option<i64>, live_only: bool) -> Result<LiveMessagePage> {
     // Older pages contain saved history only. Take the usual agents → store order for a
     // current page so a message boundary can't move the live text between the two reads.
     let agents = before_id.is_none().then(|| lock_agents(agents)).transpose().map_err(|e| e.to_string())?;
@@ -5544,7 +5551,13 @@ pub(crate) fn live_message_page(store: &Mutex<Store>, agents: &Agents, session_i
         LiveSnapshot::default()
     };
     drop(agents);
-    Ok(LiveMessagePage { page: store.listed_message_page(session_id, before_id)?, live })
+    let page = if live_only && before_id.is_none() {
+        store.require_session(session_id)?;
+        storage::ListedMessagePage { messages: Vec::new(), has_older: false }
+    } else {
+        store.listed_message_page(session_id, before_id)?
+    };
+    Ok(LiveMessagePage { page, live })
 }
 
 #[tauri::command]
@@ -6732,6 +6745,51 @@ mod desktop_emit_tests {
         }
         let older = live_message_page(&state.store, &state.agents, &task.id, Some(100)).unwrap();
         assert!(serde_json::to_value(older).unwrap().get("liveText").is_none());
+    }
+
+    #[test]
+    fn live_only_reads_skip_saved_history() {
+        let (state, project) = concurrent_task_tests::test_state();
+        let store = state.store.lock().unwrap();
+        let task = store.create_session(&project, "claude", "sonnet", "auto").unwrap();
+        let body = "x".repeat(20 * 1024);
+        let ids: Vec<_> = (0..100).map(|_| store.insert_message(&task.id, "user", &body).unwrap()).collect();
+        drop(store);
+        let (tx, _rx) = unbounded_channel();
+        let agent = RunningAgent::new(tx, Arc::new(AtomicBool::new(false)));
+        let cursor = agent.live_cursor.append(&mut agent.assistant.lock().unwrap(), "live reply");
+        *agent.live_cursor.journal_reader.lock().unwrap() = Some(crash_guard::journal::Snapshot {
+            sequence: 2, transcript: 100, ..Default::default()
+        });
+        state.agents.lock().unwrap().insert(task.id.clone(), agent);
+
+        let read = |before, live_only| read_message_page(&state.store, &state.agents, &task.id, before, live_only).unwrap();
+        let full = read(None, false);
+        let short = read(None, true);
+        assert_eq!(full.page.messages.len(), ids.len());
+        assert!(short.page.messages.is_empty() && !short.page.has_older);
+        assert_eq!(short.live.live_text.as_deref(), Some("live reply"));
+        assert_eq!(short.live.live_msg_seq, Some(cursor.msg_seq));
+        assert_eq!(short.live.journal_watermark.unwrap().sequence, 2);
+        assert_eq!(serde_json::to_value(&short.live).unwrap(), serde_json::to_value(&full.live).unwrap());
+        let older = read(Some(ids[3]), true);
+        assert_eq!(older.page.messages.iter().map(|row| row.message.id).collect::<Vec<_>>(), ids[..3]);
+        assert!(older.live.live_text.is_none() && older.live.journal_watermark.is_none());
+        let missing = read_message_page(&state.store, &state.agents, "missing", None, true);
+        assert_eq!(missing.err().as_deref(), Some(storage::SESSION_NOT_FOUND));
+
+        for pair in 1..=4 {
+            for live_only in [pair % 2 == 0, pair % 2 != 0] {
+                let start = std::time::Instant::now();
+                let page = read(None, live_only);
+                let read_ns = start.elapsed().as_nanos();
+                let start = std::time::Instant::now();
+                let bytes = serde_json::to_vec(&page).unwrap().len();
+                let serialize_ns = start.elapsed().as_nanos();
+                assert!(if live_only { bytes < 1024 } else { bytes >= body.len() * ids.len() });
+                eprintln!("pair={pair} live_only={live_only} bytes={bytes} read_ns={read_ns} serialize_ns={serialize_ns}");
+            }
+        }
     }
 
     #[test]
@@ -14724,6 +14782,7 @@ pub(crate) fn main_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> boo
         crash_guard::commands::crash_report_reveal,
         sessions_missing,
         app_updates::app_update_install_supported,
+        app_updates::app_update_user_idle,
         app_restart::restart_app,
         auto_resume::prepare_update_restart,
         app_updates::app_update_publish,

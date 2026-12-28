@@ -4,9 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 
 // The pure parts of the updater: modes, when a downloaded update may restart the app, and what About says.
-const { readyToRestart, restartNow, downloadsOnItsOwn, parseUpdateMode, updatePrompt, describeUpdate, CHECK_EVERY, IDLE_BEFORE_RESTART, MAX_WAIT_FOR_AGENTS } = await import('../src/app-updates-policy.ts');
+const { readyToRestart, restartNow, downloadsOnItsOwn, parseUpdateMode, updatePrompt, describeUpdate, CHECK_EVERY, IDLE_BEFORE_RESTART, MAX_WAIT_FOR_AGENTS, AWAY_BEFORE_RESTART_OVER_AGENTS } = await import('../src/app-updates-policy.ts');
 
-async function desktop(t, candidate = null, call = async () => false) {
+async function desktop(t, candidate = null, call = async () => false, busy = () => false) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1_000_000 });
   const globals = {
     window: { setTimeout, clearTimeout, setInterval: t.mock.fn(setInterval), clearInterval },
@@ -36,7 +36,7 @@ async function desktop(t, candidate = null, call = async () => false) {
   });
   t.after(() => hooks.deregister());
   const { startAppUpdates } = await import('../src/app-updates.ts');
-  return startAppUpdates({ busy: () => false, notify: () => assert.fail('unexpected notification') });
+  return startAppUpdates({ busy, notify: () => assert.fail('unexpected notification') });
 }
 
 // The fork remembers running tasks before asking the app to install, one native call more than upstream.
@@ -89,6 +89,62 @@ test('refused automatic installs still wait for idle after new input', async t =
   assert.equal(attempts, 1);
 });
 
+/** A ready update held by a running agent, with `idle` answering the computer's idle time. */
+async function heldByAgents(t, idle) {
+  const seen = { installs: 0, idleReads: 0 };
+  const updates = await desktop(t, { rid: 1, version: '2' }, async command => {
+    if (command === 'app_update_install_supported') return true;
+    if (command === 'app_update_download') return 2;
+    if (command === 'app_update_user_idle') { seen.idleReads++; return idle(); }
+    if (command === 'app_update_install') { seen.installs++; return false; }
+  }, () => true);
+  await updates.check();
+  assert.equal(updates.state.kind, 'ready');
+  return { updates, seen };
+}
+
+test('an update held by agents waits for the user to leave the computer, not just this window', async t => {
+  let away = IDLE_BEFORE_RESTART;
+  const { seen } = await heldByAgents(t, () => away);
+  t.mock.timers.tick(MAX_WAIT_FOR_AGENTS - 30_000);
+  await flush();
+  assert.deepEqual(seen, { installs: 0, idleReads: 0 });
+  t.mock.timers.tick(30_000);
+  await flush();
+  assert.deepEqual(seen, { installs: 0, idleReads: 1 });
+  away = AWAY_BEFORE_RESTART_OVER_AGENTS;
+  t.mock.timers.tick(30_000);
+  await flush();
+  assert.deepEqual(seen, { installs: 1, idleReads: 2 });
+});
+
+test('an unreadable idle time never restarts over agents', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const { seen } = await heldByAgents(t, () => { throw new Error('no answer'); });
+  t.mock.timers.tick(MAX_WAIT_FOR_AGENTS);
+  await flush();
+  assert.ok(seen.idleReads > 0);
+  assert.equal(seen.installs, 0);
+});
+
+test('without a system clock the window itself must go untouched for as long', async t => {
+  const { seen } = await heldByAgents(t, () => null);
+  t.mock.timers.tick(MAX_WAIT_FOR_AGENTS - 30_000);
+  window.input();
+  t.mock.timers.tick(30_000);
+  await flush();
+  assert.deepEqual(seen, { installs: 0, idleReads: 1 });
+  t.mock.timers.tick(AWAY_BEFORE_RESTART_OVER_AGENTS - 30_000);
+  await flush();
+  assert.equal(seen.installs, 1);
+});
+
+test('Restart to update installs at once over running agents', async t => {
+  const { updates, seen } = await heldByAgents(t, () => 0);
+  await updates.restart();
+  assert.deepEqual(seen, { installs: 1, idleReads: 0 });
+});
+
 test('the idle automatic updater sleeps between release checks', async t => {
   const updates = await desktop(t);
   assert.equal(updates.mode, 'automatic');
@@ -138,7 +194,7 @@ test('only Automatic on an installable copy downloads by itself', () => {
   assert.equal(downloadsOnItsOwn('off', true), false);
 });
 
-test('Notify me restarts only after Install and restart and never over a running agent; Automatic waits for agents, then restarts over them after MAX_WAIT_FOR_AGENTS', () => {
+test('Notify me restarts only after Install and restart and never over a running agent; Automatic waits for agents, then restarts over them only with the user away', () => {
   const now = 10_000_000, idle = now - IDLE_BEFORE_RESTART, active = now;
   assert.equal(restartNow('notify', false, false, idle, now), false);
   assert.equal(restartNow('notify', true, false, active, now), true);
@@ -146,9 +202,13 @@ test('Notify me restarts only after Install and restart and never over a running
   assert.equal(restartNow('automatic', false, false, idle, now), true);
   assert.equal(restartNow('automatic', false, false, active, now), false);
   assert.equal(restartNow('automatic', true, true, idle, now), true);
-  assert.equal(restartNow('automatic', false, true, idle, now, now - MAX_WAIT_FOR_AGENTS + 1), false);
-  assert.equal(restartNow('automatic', false, true, idle, now, now - MAX_WAIT_FOR_AGENTS), true);
-  assert.equal(restartNow('automatic', false, true, active, now, now - MAX_WAIT_FOR_AGENTS), false);
+  const away = AWAY_BEFORE_RESTART_OVER_AGENTS, waited = now - MAX_WAIT_FOR_AGENTS;
+  assert.equal(restartNow('automatic', false, true, idle, now, waited), false);
+  assert.equal(restartNow('automatic', false, true, idle, now, waited, away - 1), false);
+  assert.equal(restartNow('automatic', false, true, idle, now, waited, away), true);
+  assert.equal(restartNow('automatic', false, true, idle, now, waited + 1, away), false);
+  assert.equal(restartNow('automatic', false, false, idle, now, waited, 0), true);
+  assert.equal(restartNow('notify', false, true, idle, now, waited, away), false);
   assert.equal(restartNow('off', false, false, idle, now), false);
 });
 
@@ -166,7 +226,7 @@ test('About explains each state in one line', () => {
   const now = Date.parse('2026-10-18T12:00:00Z');
   assert.equal(describeUpdate({ kind: 'current', checkedAt: now - 5 * 60_000 }, 'automatic', now), 'Up to date · checked 5m ago');
   assert.equal(describeUpdate({ kind: 'downloading', version: '0.3.1', percent: 42 }, 'automatic'), 'Downloading 0.3.1 · 42%');
-  assert.match(describeUpdate({ kind: 'ready', version: '0.3.1' }, 'automatic'), /^0\.3\.1 is ready\. PandaCode restarts when your agents finish and you pause; agents still running after 2 hours continue/);
+  assert.equal(describeUpdate({ kind: 'ready', version: '0.3.1' }, 'automatic'), '0.3.1 is ready. Restarts when agents finish, or after 2 h if you’re away for 15 min.');
   assert.equal(describeUpdate({ kind: 'ready', version: '0.3.1' }, 'notify'), '0.3.1 is ready. Restart to finish.');
   assert.equal(describeUpdate({ kind: 'idle' }, 'off'), 'Automatic updates are off.');
   assert.equal(describeUpdate({ kind: 'idle' }, 'notify'), 'Checks GitHub Releases automatically.');
@@ -174,6 +234,11 @@ test('About explains each state in one line', () => {
   assert.match(describeUpdate({ kind: 'error', message: 'offline' }, 'automatic'), /offline$/);
 });
 
+
+test('the setup suggestion says when an update may restart over agents', async () => {
+  const { recommendations } = await import('../src/settings-recommendations.ts');
+  assert.equal(recommendations({ updateMode: 'automatic' }).find(item => item.id === 'updates').why, 'Installs with no agent working, or after 2 h if you’re away.');
+});
 
 test('running tasks are remembered before the installer can exit the process (Windows exits inside install)', async () => {
   const source = await readFile(new URL('../src/app-updates.ts', import.meta.url), 'utf8');

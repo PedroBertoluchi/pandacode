@@ -1,0 +1,279 @@
+{
+ "tipo": "visual",
+ "quando": "2026-12-27T11:20:25.093Z",
+ "arquivos": {
+  "src/redesign/conversation.css": "git:7115152fadefd6d78cb606537672f9f102164e6a",
+  "src/sidebar-tree.css": "git:1e9366e6dbdba30941d0c89021efb95d6e6ee865",
+  "src/turn-card.css": "git:799a2c126248fa5486c68ab6ffa7477dbc9da1d5"
+ },
+ "commit": "f5935bb02334e942c681a46c3ceb1af2e70ed1c1",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "revisao-visual.md",
+  "sha256": "35ac5c147f9b12b86c47244e43772c406d29da8eeaefde17e6fcc21ecb01b3de"
+ },
+ "referencia": {
+  "arquivo": "native-chat.png",
+  "sha256": "4cedd8be987559611cc4ec4d36fe37b22a09d4008bcd7fa127d85c4156006b73"
+ },
+ "abertos": {
+  "P0": 0,
+  "P1": 0
+ },
+ "itens": {
+  "hierarquia": "ok",
+  "espacamento": "ok",
+  "alinhamento": "ok",
+  "tipografia": "ok",
+  "cor-e-contraste": "ok",
+  "carregamento": "ok",
+  "textos": "ok",
+  "igual-a-referencia": "ok"
+ },
+ "fotos": [
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "carregando",
+   "largura": "1024x900",
+   "sha256": "1daf033b736affc911a27444bc367bb2da221a67e10808a087a6152137b65336"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "carregando",
+   "largura": "1280x800",
+   "sha256": "b85121c069828686b7a01cc18d9a17dfe98fa3f5fb552590fdadeea6f9a24b59"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "carregando",
+   "largura": "1366x900",
+   "sha256": "3cc9442e01db56f61287ea43a3de373de7b9fedf713cf923c109bc8356244d0f"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "carregando",
+   "largura": "1440x900",
+   "sha256": "d319a5ae6b6b37bbc274dd28bf02040cdb939892b6d0b8582e5d9cafdd5eaa80"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "carregando",
+   "largura": "1920x1080",
+   "sha256": "bdfe63e6b7f3dfa159fed4bf5299ce5cfcdc1d67e1a029f14b721a4a0fec13c8"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "carregando",
+   "largura": "320x740",
+   "sha256": "36defa476bbfd583c8aab19dc145358ab67c028a3a53be07215fb6c06eed05d6"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "carregando",
+   "largura": "360x800",
+   "sha256": "a19f26d28455e6c5afa1d3230b79f748be30b228a910771ebece9d94b979812d"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "carregando",
+   "largura": "390x844",
+   "sha256": "288499d8bff1c9c72740c4a5101c0074a77edc885b2fead1a7a4df2878f07d50"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "carregando",
+   "largura": "768x900",
+   "sha256": "22f8b3aaf8ac9e87c98448cf359cf940edff066a9e60d3434b660f53dbb7885a"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "carregando",
+   "largura": "900x900",
+   "sha256": "833ca2f941375f8be12ca8f7bf7b097033efad8518a3ce40ba0f93582313fdd3"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "erro",
+   "largura": "1024x900",
+   "sha256": "6225e025e4b470e9d0ccbe665f2aaff318bdd2e23d6a66ef05af8832246550f7"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "erro",
+   "largura": "1280x800",
+   "sha256": "7f9a09a41e6d861990b0933697b69a3169fa5e7cb3c1545d5ab0e0974f593ae9"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "erro",
+   "largura": "1366x900",
+   "sha256": "d6e2e68b9de3c7743fa07843c0d18d1b00f5608fb00d8814ae8d6b9e9049f87c"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "erro",
+   "largura": "1440x900",
+   "sha256": "609e29950f9a1b5d4410ce6ba598e21d28ea029317b25d3ed90804d97bdbf660"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "erro",
+   "largura": "1920x1080",
+   "sha256": "a81330641a6384021021fcc0c77913474f2e381c3fae52b8cf8b5e0d5b539628"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "erro",
+   "largura": "320x740",
+   "sha256": "672f3ee25195c5fa3d9bf2596aaa8508c25c463cfa7da8fdc1cd02e1ed32d2e9"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "erro",
+   "largura": "360x800",
+   "sha256": "d44026a15f83e88d65a9de4f8034ea7c7a4d4b8631e78649ca63a74df57a9099"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "erro",
+   "largura": "390x844",
+   "sha256": "dec6bdb95c2cc484fcbfc3a6060b31ce63edec97ec17e562b92453b04a25394b"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "erro",
+   "largura": "768x900",
+   "sha256": "82eb17a5a84b8636a7380c46eddcadab7603362664285fb950ef6927acdc38a1"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "erro",
+   "largura": "900x900",
+   "sha256": "60c1c2278fecf2c30f2d1ba28eb6bc572b2d87550a16c2b657498e326bf8124c"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "sucesso",
+   "largura": "1024x900",
+   "sha256": "645b1e6f18ca1a2653f157a70b7266402155638e62f9cdf83ba6ae867143df7a"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "sucesso",
+   "largura": "1280x800",
+   "sha256": "44a0dd9ce88183612f1f1244f3fefd6e35f838d3afdf3e3fd4704bba0d4e8d16"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "sucesso",
+   "largura": "1366x900",
+   "sha256": "81438b3d3045fc646b1012126940b86075165a1e36ca27cdcf9cf2da1032d95a"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "sucesso",
+   "largura": "1440x900",
+   "sha256": "bd3c507da836d6705f5b9574241779b7817db9fc842eae3a5c5c00ede3ec0f22"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "sucesso",
+   "largura": "1920x1080",
+   "sha256": "cfc520acd405777fbed6f9ffb14c92a5866f7d11d16f89e4afaf639e757839a6"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "sucesso",
+   "largura": "320x740",
+   "sha256": "deadab66c304270424218740388f6a1b6da02b33ab4dd8fabdcbeb43298f962a"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "sucesso",
+   "largura": "360x800",
+   "sha256": "191ac5dffbb384b65a4b35a10dd204e0023a96d5d698c3e21f4f3a4c29aff5ce"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "sucesso",
+   "largura": "390x844",
+   "sha256": "3d4002aca51aa5e93f931829fe659221ebd88d1f95798e71ab7b85c812ddb24a"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "sucesso",
+   "largura": "768x900",
+   "sha256": "4887e25c74d2934a132581649f5dd3c7960b32a4ba0bfd209ccfdcc5fbed9151"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "sucesso",
+   "largura": "900x900",
+   "sha256": "d83435a12241c3b6e405e0ec74b188d3bfe1f490bd872fb0e47a2958019f6e74"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "vazio",
+   "largura": "1024x900",
+   "sha256": "56eb015cd469fdc015f5b3fdf10d3e91f30b042e34eaed12cb1bc0b6c27dc2af"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "vazio",
+   "largura": "1280x800",
+   "sha256": "f8954bdeef89767c147ce24af04712fd2631685fda22adc863940726896dbc0c"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "vazio",
+   "largura": "1366x900",
+   "sha256": "5110a19424ae572fb74bd70fa7cb938cec1ca2b27f020ed47f53e84799f707e2"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "vazio",
+   "largura": "1440x900",
+   "sha256": "0f2b5824bd33d7c1484a83ac7fe77e685c89b97caa1984ed1d66bf44f4129ae1"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "vazio",
+   "largura": "1920x1080",
+   "sha256": "b231b01070a5e816a903bd41a1a941080811a5752505b32c23463f689eb92925"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "vazio",
+   "largura": "320x740",
+   "sha256": "eb673e3a006f5e7211df9ba0dad96d0ccbab99cdb9115117fb2647c166a46c2c"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "vazio",
+   "largura": "360x800",
+   "sha256": "82ee7e9f909b2858904dcf93e1282989e0c092f95a86835cb9c4fc8f1a8c485a"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "vazio",
+   "largura": "390x844",
+   "sha256": "43e6f36383fbc62f48c8fa92f13fa697f7f7b838e56397cc70bc7d0cab0badf5"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "vazio",
+   "largura": "768x900",
+   "sha256": "e6b934574576808686b8ba34609da00f9703b77dd4de7d2de324e3d58b67e561"
+  },
+  {
+   "tela": "conversa-com-barra-lateral",
+   "estado": "vazio",
+   "largura": "900x900",
+   "sha256": "020f56ab7da23b8a3459dbdba2d703caac8fe02b37eaa2ae14a3c22a9b559964"
+  }
+ ],
+ "telas": [
+  "conversa-com-barra-lateral"
+ ],
+ "estouros": 0
+}
