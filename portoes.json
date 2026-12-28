@@ -152,6 +152,7 @@
         "src/main.ts",
         "src/transcript-rows.ts",
         "src/transcript-view.ts",
+        "src/brand-mark.ts",
         "src/sidebar-tree.css"
       ],
       "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
