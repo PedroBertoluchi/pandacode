@@ -114,7 +114,7 @@ export default function RootLayout() {
                 {/* The title is what a back button over the tabs reads out; the tabs draw their own headers. */}
                 <Stack.Screen name="(tabs)" options={{ title: 'Inbox', animation: 'fade' }} />
                 <Stack.Screen name="task/[device]/[session]" />
-                <Stack.Screen name="new-task" options={{ ...sheet, sheetAllowedDetents: [0.75, 1], title: 'New task' }} />
+                <Stack.Screen name="new-task" options={{ ...guardedSheet, sheetAllowedDetents: [0.75, 1], title: 'New task' }} />
                 <Stack.Screen name="task-settings" options={{ ...sheet, sheetAllowedDetents: 'fitToContents', title: 'Model & permissions' }} />
                 <Stack.Screen name="task-info" options={{ ...sheet, sheetAllowedDetents: 'fitToContents', title: 'Task info', ...androidModal }} />
                 {PUSHED_SCREENS.map(([name, title]) => <Stack.Screen key={name} name={name} options={{ ...pushed, title }} />)}

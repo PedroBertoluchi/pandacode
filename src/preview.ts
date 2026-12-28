@@ -3019,7 +3019,8 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
     }
     case 'get_messages': {
       const synced = mirrorSynced.get(args.sessionId);
-      const history = (messages[args.sessionId] ?? []).filter(message => synced == null || message.id <= synced);
+      const history = args.liveOnly === true && args.beforeId == null ? []
+        : (messages[args.sessionId] ?? []).filter(message => synced == null || message.id <= synced);
       const current = session(args.sessionId).provider;
       const eligible = history.filter(m => args.beforeId == null || m.id < args.beforeId);
       // Keep full fixture bodies so cache-eviction specs can exercise the 1 MiB HTML and 2 MiB Find budgets.
@@ -3150,7 +3151,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
     case 'worktree_status': {
       const s = session(args.sessionId); if (!s.worktreePath) throw new Error('This task uses the main checkout.');
       const checkout = worktreeGit.get(s.worktreePath);
-      result = checkout ? { exists: true, branch: checkout.branch, changes: checkout.files.length, clean: !checkout.files.length, hasUpstream: pushedBranches.has(checkout.branch), ahead: pushedBranches.has(checkout.branch) ? 0 : 1, merged: mergedBranches.has(checkout.branch) } : { exists: false, branch: s.worktreeBranch ?? '', changes: 0, clean: true, hasUpstream: false, ahead: 0, merged: false };
+      result = checkout ? { exists: true, removable: true, branch: checkout.branch, changes: checkout.files.length, clean: !checkout.files.length, hasUpstream: pushedBranches.has(checkout.branch), ahead: pushedBranches.has(checkout.branch) ? 0 : 1, merged: mergedBranches.has(checkout.branch) } : { exists: false, removable: false, branch: s.worktreeBranch ?? '', changes: 0, clean: true, hasUpstream: false, ahead: 0, merged: false };
       break;
     }
     case 'merge_worktree': {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { TaskSummary } from '../src/connect/types.ts';
-import { activeSnoozes, approvalSummary, isSettledTask, offersSettle, offersUnarchive, restoreTask, botOf, botRows, elapsedLabel, filterBots, filterRows, glanceOf, inboxItems, inboxSections, pendingApproval, reopenTask, settleTask, SETTLED_MS, stalledFor, STALL_MS, tomorrowMorning, type InboxInput } from '../src/store/inbox.ts';
+import { activeSnoozes, approvalSummary, isSettledTask, offersSettle, offersUnarchive, restoreTask, botOf, botRows, elapsedLabel, filterBots, filterRows, glanceOf, inboxItems, inboxSections, pendingApproval, reopenTask, sameInboxTask, settleTask, SETTLED_MS, stalledFor, STALL_MS, tomorrowMorning, type InboxInput } from '../src/store/inbox.ts';
 import { idleLive } from '../src/store/reduce.ts';
 
 test('Android inbox rows keep all actions available without a horizontal gesture', () => {
@@ -22,6 +22,20 @@ const input = (tasks: TaskSummary[], extra: Partial<InboxInput> = {}): InboxInpu
   hosts: [{ id: 'mac', name: 'Studio' }], tasks: { mac: { tasks, projects: [] } }, live: {}, snoozed: {}, pins: {}, outbox: [], now: NOW, ...extra,
 });
 const ids = (rows: { task: TaskSummary }[]) => rows.map(r => r.task.sessionId);
+
+test('inbox memo keeps an unchanged host refresh but never hides new data or a pending request', () => {
+  const before = task('a', { pending: [] });
+  const refresh = task('a', { pending: [] });
+  assert.ok(sameInboxTask(before, refresh));
+  for (const change of [{ title: 'renamed' }, { stage: 'completed' }, { pinned: true }, { seenAt: NOW }, { sessionId: 'b' }]) {
+    assert.ok(!sameInboxTask(before, { ...refresh, ...change }));
+  }
+  const request = { kind: 'approval', requestId: 'r', text: 'ok?' };
+  const waiting = task('a', { pending: [request] });
+  assert.ok(!sameInboxTask(before, waiting));
+  assert.ok(!sameInboxTask(waiting, task('a', { pending: [{ ...request, requestId: 'next' }] })));
+  assert.ok(!sameInboxTask(task('a', { branch: 'main' }), task('a', { seenAt: NOW })));
+});
 
 test('tasks land in running, needs, recent and settled', () => {
   const inbox = inboxSections(input([

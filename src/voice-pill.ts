@@ -1,6 +1,7 @@
 import { captureView, paintCopy, paintTime, recoveryPhase, voiceAnnouncement, type CaptureView } from './voice-pill-copy.ts';
 import { createVoicePillPlacement } from './voice-pill-placement.ts';
-import { isMac } from './platform.ts';
+import { SHORTCUT } from './voice-button.ts';
+export { voiceButtonHtml } from './voice-button.ts';
 
 export type Phase = 'starting' | 'recording' | 'transcribing' | 'error' | 'review';
 export interface VoicePillCapture {
@@ -30,14 +31,9 @@ const ACTION_LABELS: Record<VoiceAction, [text: string, aria: string]> = {
   settings: ['Settings', 'Open voice input settings'], insert: ['Insert at cursor', 'Insert transcript at cursor'], cancel: ['Cancel', 'Cancel dictation'],
 };
 
-const MIC = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8"/></svg>';
 const STOP = '<svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>';
 const BUSY_UPDATE_MS = 1000;
 const LIMIT_WARNING_SECONDS = 10;
-/** The dictation shortcut as this platform writes it (both chords work; the tooltip names the native one). */
-const SHORTCUT = isMac ? '⌘⇧D' : 'Ctrl⇧D';
-export const voiceButtonHtml = `<button type="button" class="icon-button voice-mic" data-voice="toggle" aria-label="Start dictation" aria-keyshortcuts="Meta+Shift+D Control+Shift+D" data-tip="Start dictation · ${SHORTCUT}">${MIC}</button>`;
-
 
 function createPillElements() {
   const pill = document.createElement('div');

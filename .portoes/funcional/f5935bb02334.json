@@ -1,0 +1,34 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-27T11:15:39.291Z",
+ "arquivos": {
+  "src/btw-panel.ts": "git:77e95b24b471ba33eb002e9ae0a6208e87c41326",
+  "src/main.ts": "git:de60cd9af6d028ca6fda816085cf77ee7d16a857",
+  "src/platform.ts": "git:4585dc6af1fcb296ff8abecf088d56f874998541",
+  "src/preview.ts": "git:90584166395bb641db7584584c34dabc61a32b5b",
+  "src/redesign/conversation.css": "git:7115152fadefd6d78cb606537672f9f102164e6a",
+  "src/sidebar-tree.css": "git:1e9366e6dbdba30941d0c89021efb95d6e6ee865",
+  "src/streaming-markdown.ts": "git:dfcc738b2b70cb6c0803c660b1d0541d0b717c1b",
+  "src/turn-card.css": "git:799a2c126248fa5486c68ab6ffa7477dbc9da1d5",
+  "src/voice-button.ts": "git:5f6fd08de9260192183854699be730fe61a4a892",
+  "src/voice-pill-placement.ts": "git:3be4ab974319c0c7f6de7cb28b157f1ef6b11810",
+  "src/voice-pill.ts": "git:fabf6cb135aae99da5822675e241429e6694432a"
+ },
+ "commit": "f5935bb02334e942c681a46c3ceb1af2e70ed1c1",
+ "jornadas": [
+  {
+   "nome": "recuperar-resposta-e-rascunho",
+   "comando": "npx playwright test --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "4c32f031ffcc1cedf83e6810d09b7e67cfc79489a31b455860735d5b47166f4a",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "read-more-fica-aberto",
+   "comando": "npx playwright test tests/turn-card/reply-stays-open.spec.ts",
+   "saida": 0,
+   "sha256": "907cd17548ab3974961e601b63c50a57d5b074dc9dbe76b2b849c9e0b2e4d477",
+   "reprovaSemMudanca": false
+  }
+ ]
+}

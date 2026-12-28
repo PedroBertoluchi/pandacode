@@ -1,0 +1,117 @@
+{
+ "tipo": "visual",
+ "quando": "2026-12-27T12:36:22.455Z",
+ "arquivos": {
+  "mobile/src/app/(tabs)/inbox/index.tsx": "git:18e84d7b2de05ec98a12cfd8659440c649ad0a2c",
+  "mobile/src/app/_layout.tsx": "git:5e4dca058438a8270d74408e56382e00e49b0cf4",
+  "mobile/src/app/new-task.tsx": "git:1d281364be3a42c5805d3b8f622edea495101c62",
+  "mobile/src/app/task/[device]/[session].tsx": "git:8a5707a2335a2c7b28ac251944dab00f650f443d",
+  "mobile/src/ui/Composer.tsx": "git:4da856025b73d7831a278e5b4892b703ff4b8cd9",
+  "mobile/src/ui/InboxRow.tsx": "git:f27479f9546c4aafe364dc8562939f38212a38e3",
+  "mobile/src/ui/NewThread.tsx": "git:375d4315d845d77c19e1bf2c861d726e151fbefc",
+  "mobile/src/ui/RouteRecovery.tsx": "git:62c32ad4c126a00f08d3432ce3df93b5c9adc07a",
+  "mobile/src/ui/transcript.tsx": "git:e6c26cb92c889059b6e2780c6c019d469dcb1ae5"
+ },
+ "commit": "629dea9b70e168dd46854b8d34e180e3f6696774",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "revisao-visual.md",
+  "sha256": "f0c7997df43a0d2a20a19dd05de08da147362d23f533eddb68a3da137b590fbe"
+ },
+ "referencia": {
+  "arquivo": "referencia.png",
+  "sha256": "420ede6b57e305bfcc837937e00e5c7cc11789e49600d2d021dfa6f663c192dc"
+ },
+ "abertos": {
+  "P0": 0,
+  "P1": 0
+ },
+ "itens": {
+  "hierarquia": "ok",
+  "espacamento": "ok",
+  "alinhamento": "ok",
+  "tipografia": "ok",
+  "cor-e-contraste": "ok",
+  "carregamento": "ok",
+  "textos": "ok",
+  "igual-a-referencia": "ok"
+ },
+ "fotos": [
+  {
+   "tela": "mobile-nova-tarefa-e-conversa",
+   "estado": "carregando",
+   "largura": "1280x800",
+   "sha256": "bf00903066bfaaba83f1112370478e2b39495e1f96fa312e7a2da41ca8d4809c"
+  },
+  {
+   "tela": "mobile-nova-tarefa-e-conversa",
+   "estado": "carregando",
+   "largura": "1440x900",
+   "sha256": "a43174253cda3541964cd3cc902ac1621c1caf681b087c3ccfe6ce97d55369d9"
+  },
+  {
+   "tela": "mobile-nova-tarefa-e-conversa",
+   "estado": "carregando",
+   "largura": "1920x1080",
+   "sha256": "ce7379800a77063ff9f802910bd0458bbe1ad487747de724db0b8d9bc9decf34"
+  },
+  {
+   "tela": "mobile-nova-tarefa-e-conversa",
+   "estado": "erro",
+   "largura": "1280x800",
+   "sha256": "93d0066b1ddc1e2ce949e365c1d3616b2756475d6e55386313139baabde755c1"
+  },
+  {
+   "tela": "mobile-nova-tarefa-e-conversa",
+   "estado": "erro",
+   "largura": "1440x900",
+   "sha256": "e2844f0a572a950199a780dac2a187ec316bc0e9dca51be783d740461908e122"
+  },
+  {
+   "tela": "mobile-nova-tarefa-e-conversa",
+   "estado": "erro",
+   "largura": "1920x1080",
+   "sha256": "53b2fb6e918f65e7968683fabc474cbf1f7c4fc4ba86c0779adcfd1ea231469d"
+  },
+  {
+   "tela": "mobile-nova-tarefa-e-conversa",
+   "estado": "sucesso",
+   "largura": "1280x800",
+   "sha256": "08b7c269e4b74584a4ecbcbe7484ca1a9105334d36888133f0607401bb25ade5"
+  },
+  {
+   "tela": "mobile-nova-tarefa-e-conversa",
+   "estado": "sucesso",
+   "largura": "1440x900",
+   "sha256": "d164e76001e1a00ecb1279adc7e5d16fb98a3bfbaa90f7f4862cbe73588be515"
+  },
+  {
+   "tela": "mobile-nova-tarefa-e-conversa",
+   "estado": "sucesso",
+   "largura": "1920x1080",
+   "sha256": "59ffdebde5b59a057bf68c270ac5b1cceb253d33d88fa836552ec0cf51a816b9"
+  },
+  {
+   "tela": "mobile-nova-tarefa-e-conversa",
+   "estado": "vazio",
+   "largura": "1280x800",
+   "sha256": "d926680c481711d0c4362ea102ab5455b06e9e5389d302f923f227cbe70b4f58"
+  },
+  {
+   "tela": "mobile-nova-tarefa-e-conversa",
+   "estado": "vazio",
+   "largura": "1440x900",
+   "sha256": "dd7d110aeac6e54768fa1a0e2e119a58362eb54d58a7de3b962dea605160ea92"
+  },
+  {
+   "tela": "mobile-nova-tarefa-e-conversa",
+   "estado": "vazio",
+   "largura": "1920x1080",
+   "sha256": "50b7c69962bd880d6a376f919e53389837ae04cab0c41def1c7ff5d31bb17511"
+  }
+ ],
+ "telas": [
+  "mobile-nova-tarefa-e-conversa"
+ ],
+ "estouros": 0
+}

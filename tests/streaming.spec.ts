@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { shortcuts } from './helpers/shortcuts';
 
 type View = 'conversation' | 'board';
 const prompt = (page: Page) => page.getByRole('textbox', { name: 'Message your coding agent', exact: true });
@@ -99,7 +100,7 @@ async function startTurn(page: Page, view: View, expandActivity = true): Promise
     await page.locator('#dialog').getByRole('button', { name: 'Add to pending', exact: true }).click();
     await page.getByRole('region', { name: 'Task details', exact: true }).getByRole('button', { name: 'Start task', exact: true }).click();
   } else {
-    await page.getByRole('button', { name: 'New task ⌘ N', exact: true }).click();
+    await page.getByRole('button', { name: (await shortcuts(page)).newTaskLabel, exact: true }).click();
     await expect(page.getByRole('heading', { name: /^What should we build in/ })).toBeVisible();
     await expect(prompt(page)).toBeEnabled();
     await prompt(page).fill('Controlled streaming response');
@@ -130,6 +131,17 @@ test.describe('streamed responses', () => {
     await installControlledStreaming(page);
     await page.goto('/');
     await expect(page.locator('.task-item.selected .task-title')).toHaveText('Make search feel instant');
+  });
+
+  test('the running prompt fits its hint in a narrow window', async ({ page }) => {
+    await startTurn(page, 'conversation', false);
+    const field = prompt(page);
+    await expect(field).toHaveAttribute('placeholder', /Queue a follow-up/);
+    for (const width of [320, 360, 390, 768]) {
+      await page.setViewportSize({ width, height: 780 });
+      await expect.poll(() => field.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+      await expect(page.getByRole('button', { name: 'Stop task', exact: true })).toBeInViewport();
+    }
   });
 
   test('live tool activity stays open regardless of Settings and preserves manual disclosure choices during updates', async ({ page }) => {
@@ -540,11 +552,19 @@ test.describe('streamed responses', () => {
       await expect(retained).toBeVisible();
       await expect(retained).toHaveText('The completed response must remain readable.');
       await expect(page.getByRole('button', { name: 'Stop task', exact: true })).toBeHidden();
-      await expect(prompt(page)).toBeDisabled();
+      const send = page.getByRole('button', { name: 'Send message', exact: true });
+      await expect(prompt(page)).toBeEditable();
+      await prompt(page).fill('Draft during recovery');
+      await expect(send).toBeDisabled();
+      await expect(send).toHaveAccessibleDescription(/Retry loading response/);
+      await prompt(page).press('Enter');
+      await expect(prompt(page)).toHaveValue('Draft during recovery');
       await page.evaluate(() => { (window as any).__streamFailMessages = null; });
       await retry.click();
       await expect(retry).toBeHidden();
       await expect(prompt(page)).toBeEnabled();
+      await expect(prompt(page)).toHaveValue('Draft during recovery');
+      await expect(send).toBeEnabled();
       await expect(transcript(page).locator('.agent-message')).toHaveCount(1);
       await expect(transcript(page).locator('.agent-message .message-content')).toHaveText('The completed response must remain readable.');
     });
@@ -624,6 +644,23 @@ test.describe('streamed responses', () => {
     await expect(transcript(page).locator('.agent-message .message-content').getByRole('link', { name: 'Safe link', exact: true })).toBeVisible();
     expect(await page.evaluate(() => (window as any).__unsafeStream)).toBeUndefined();
   });
+});
+
+test('a second live snapshot is visible while the first Markdown paint is pending', async ({ page }) => {
+  await page.goto('/');
+  const preview = await page.evaluate(async () => {
+    const { streamMarkdown } = await import('/src/streaming-markdown.ts');
+    const { markdownNodes } = await import('/src/dom.ts');
+    await markdownNodes('Before ');
+    const target = document.createElement('div');
+    target.id = 'pending-reply';
+    document.body.append(target);
+    streamMarkdown(target, 'Before ');
+    streamMarkdown(target, 'Before **recovery**');
+    return target.textContent;
+  });
+  expect(preview).toBe('Before **recovery**');
+  await expect(page.locator('#pending-reply strong')).toHaveText('recovery');
 });
 
 test('response file links resolve in batches, preserve web links and remain steady while streaming', async ({ page }) => {

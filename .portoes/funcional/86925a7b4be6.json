@@ -1,0 +1,34 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-27T16:36:15.373Z",
+ "arquivos": {
+  "src/main.ts": "git:fd14a64ffd2e5d72e36c06c204ebbd02255142f9",
+  "src/preview.ts": "git:6fa601358b16c7db0f0cd284b47f93d6f057f29f",
+  "src/types.ts": "git:fb095fd70a7fef6e0bdd03d395a76f4b08f18f9a",
+  "src/worktrees.ts": "git:f81f24fdd683ab1a84a9e44b9d831af0a410244b"
+ },
+ "commit": "86925a7b4be6f4db222b3e59f9044c7a412de3cb",
+ "jornadas": [
+  {
+   "nome": "recuperar-resposta-e-rascunho",
+   "comando": "npx playwright test --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "1c78a02fc65fe724f6701d77a33bb587c70de17fef635c621fd2dd35745a7a56",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "read-more-fica-aberto",
+   "comando": "npx playwright test tests/turn-card/reply-stays-open.spec.ts",
+   "saida": 0,
+   "sha256": "b416a80d59e8dc79eaa0bdf952146153c979cd37b045af587e5d09b00620084f",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "encerrar-tarefa-com-worktree",
+   "comando": "npx playwright test tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "0869fa0bed3546e4b40409b86bc09bc54d262350a99f50069e3ef702927bfe9a",
+   "reprovaSemMudanca": true
+  }
+ ]
+}

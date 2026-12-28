@@ -56,6 +56,19 @@ export function turnRows(messages: readonly Message[]): TurnRow[] {
   return rows;
 }
 
+export function updateTurnRows(previous: readonly Message[] | null, rows: readonly TurnRow[], messages: readonly Message[]): TurnRow[] {
+  const added = messages.length - (previous?.length ?? 0);
+  if (previous && added > 0 && previous.every((message, i) => messages[added + i] === message)) {
+    const firstPrompt = previous.findIndex(message => message.role === 'user');
+    if (firstPrompt >= 0) {
+      const firstRow = rows.findIndex(row => row.kind === 'user');
+      const prefix = reuseRows(rows.slice(0, firstRow), turnRows(messages.slice(0, added + firstPrompt)));
+      return prefix.concat(rows.slice(firstRow));
+    }
+  }
+  return reuseRows(rows, turnRows(messages));
+}
+
 const sameMessage = (a: Message, b: Message) => a === b || (a.id === b.id && a.role === b.role && a.content === b.content && a.createdAt === b.createdAt
   && a.turnDurationMs === b.turnDurationMs && a.cut === b.cut && JSON.stringify(a.turnChanges) === JSON.stringify(b.turnChanges) && JSON.stringify(a.attachments) === JSON.stringify(b.attachments));
 

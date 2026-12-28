@@ -26,6 +26,7 @@ sessions.push(
     await route.fulfill({ response, body });
   });
   await page.goto('/');
+  await page.locator('#navigation .task-item').first().waitFor();
   await expect(page.locator('#navigation [data-limited-all]')).toBeVisible();
 }
 

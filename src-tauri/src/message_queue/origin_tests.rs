@@ -82,7 +82,7 @@ fn a_follow_up_takes_its_runs_origin_and_fails_closed() {
     // Recorded once the launch is admitted, and queue_add takes the follow-up's origin.
     let lib = include_str!("../lib.rs");
     let launch = &lib[lib.find("async fn launch_operation_admitted(").unwrap()..];
-    assert!(launch[..launch.find("\n}\n").unwrap()].contains("start_prepared_run(app, state, prepared, io, goal_reply, attachment_ids, attachment_text, origin).await"));
+    assert!(launch[..launch.find("\n}\n").unwrap()].contains("start_prepared_run(app, state, prepared, io, goal_reply, attachment_ids, attachment_text, origin, is_reserve).await"));
     let start = &lib[lib.find("async fn start_prepared_run(").unwrap()..];
     assert!(start[..start.find("\n}\n").unwrap()].contains("turn_origin::record_run(&session_id, origin);"));
     let source = include_str!("../message_queue.rs").split_whitespace().collect::<String>();
@@ -156,7 +156,11 @@ fn the_webviews_automatic_follow_ups_say_so_and_its_own_failed_steer_does_not() 
     let limit = &main[main.find("async function continueAfterLimit(").unwrap()..];
     assert!(limit[..limit.find("\n}\n").unwrap()].contains("createdAt: at, updatedAt: at }, origin);"));
     // Only the timer's resume is automatic; a click on the banner is attended.
-    assert!(main.contains("run(continueAfterLimit(task, undefined, { followUp: true }));") && main.contains("if (action === 'limit-continue') return continueAfterLimit(s, undefined, { attended: true });"));
+    assert!(main.contains("run(continueAfterLimit(task, undefined, { followUp: true }));"));
+    let click = main.split_once("if (action === 'limit-continue')").unwrap().1.split_once("if (action === 'limit-switch')").unwrap().0.trim();
+    assert!(click.starts_with("return continueAfterLimit(s, s.provider === 'claude'"));
+    assert_eq!(click.matches("continueAfterLimit(").count(), 1);
+    assert!(click.ends_with(": undefined, { attended: true });"));
     assert!(ops.contains("...(entry.id ? { queueEntryId: entry.id } : {}), ...origin });"));
     assert!(include_str!("../../../src/turn-checks.ts").contains("'queue_add', { sessionId, text: repairPrompt(report), attachments: [], followUp: true }"));
     // A queued entry's steer names it, so native code knows its origin.

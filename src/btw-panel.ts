@@ -5,6 +5,7 @@ import './btw.css';
 import { escape, icon, isImeKey } from './dom';
 import { TITLE_PREFIX, parseBtw } from './btw';
 import { errorText } from './error-text';
+import { commandEnter, spokenCommandEnter } from './platform';
 import { applyRestoredDraft, type RestoredDraft } from './composer-restore';
 import type { DraftRestoreLedger } from './response-handoff';
 import { mountFileMentions, type MentionEntry } from './file-mentions';
@@ -490,10 +491,10 @@ export class BtwPanel {
     }
     const input = root.querySelector<HTMLTextAreaElement>('.btw-input')!;
     const running = side ? this.host.running(side.id) : false;
-    const placeholder = running ? 'Queue a follow-up · ⌘↩ steers now' : 'Ask on the side…';
+    const placeholder = running ? `Queue a follow-up · ${commandEnter} steers now` : 'Ask on the side…';
     if (input.placeholder !== placeholder) {
       input.placeholder = placeholder;
-      input.setAttribute('aria-description', running ? 'Enter to queue for when the side agent finishes. Command Enter to steer its running turn.' : 'Enter to send. Shift Enter for a new line. Type / for commands or @ to mention a project file.');
+      input.setAttribute('aria-description', running ? `Enter to queue for when the side agent finishes. ${spokenCommandEnter} to steer its running turn.` : 'Enter to send. Shift Enter for a new line. Type / for commands or @ to mention a project file.');
     }
   }
 }

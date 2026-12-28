@@ -405,9 +405,14 @@ test('main Send queues during response history loading and disables with a Retry
     w.__failHistory = w.__sideId; w.__holdHistory = undefined; w.__releaseHistory();
   });
   await expect(retry(page)).toBeVisible();
-  await expect(prompt(page)).toBeDisabled();
+  await expect(prompt(page)).toBeEditable();
+  await prompt(page).fill('Keep this draft while retrying');
   await expect(mainSend).toBeDisabled();
   await expect(mainSend).toHaveAccessibleDescription(/Retry loading response/);
+  await prompt(page).press('Enter');
+  await expect(prompt(page)).toHaveValue('Keep this draft while retrying');
+  expect(await page.evaluate(() => (window as any).__handoffQueues.map((entry: { text: string }) => entry.text)))
+    .toEqual(['queued by clicking Send']);
   await page.evaluate(() => { (window as any).__failHistory = undefined; });
   await retry(page).click();
   await expect(retry(page)).toBeHidden();

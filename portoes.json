@@ -34,6 +34,40 @@
   },
   "telas": [
     {
+      "nome": "mobile-nova-tarefa-e-conversa",
+      "arquivos": [
+        "mobile/src/app/(tabs)/inbox/index.tsx",
+        "mobile/src/app/_layout.tsx",
+        "mobile/src/app/new-task.tsx",
+        "mobile/src/app/task/[device]/[session].tsx",
+        "mobile/src/ui/Composer.tsx",
+        "mobile/src/ui/InboxRow.tsx",
+        "mobile/src/ui/NewThread.tsx",
+        "mobile/src/ui/RouteRecovery.tsx",
+        "mobile/src/ui/transcript.tsx"
+      ],
+      "estados": {
+        "carregando": true,
+        "vazio": true,
+        "erro": true,
+        "sucesso": true
+      }
+    },
+    {
+      "nome": "conversa-com-barra-lateral",
+      "arquivos": [
+        "src/redesign/conversation.css",
+        "src/sidebar-tree.css",
+        "src/turn-card.css"
+      ],
+      "estados": {
+        "carregando": true,
+        "vazio": true,
+        "erro": true,
+        "sucesso": true
+      }
+    },
+    {
       "nome": "sidebar",
       "arquivos": [
         "src/redesign/sidebar.css"
@@ -54,6 +88,56 @@
   ],
   "jornadas": [
     {
+      "nome": "atualizar-so-com-o-pedro-longe",
+      "arquivos": [
+        "src/about-settings.ts",
+        "src/app-updates-policy.ts",
+        "src/app-updates.ts",
+        "src/settings-recommendations.ts"
+      ],
+      "comando": "node --test tests/app-updates.test.mjs",
+      "teste": "tests/app-updates.test.mjs::an update held by agents waits for the user to leave the computer, not just this window"
+    },
+    {
+      "nome": "mobile-nova-tarefa-e-conversa",
+      "arquivos": [
+        "mobile/src/app/(tabs)/inbox/index.tsx",
+        "mobile/src/app/_layout.tsx",
+        "mobile/src/app/new-task.tsx",
+        "mobile/src/app/task/[device]/[session].tsx",
+        "mobile/src/connect/client.ts",
+        "mobile/src/connect/resume-send.ts",
+        "mobile/src/store/inbox.ts",
+        "mobile/src/store/render-recovery.ts",
+        "mobile/src/store/turns.ts",
+        "mobile/src/ui/Composer.tsx",
+        "mobile/src/ui/InboxRow.tsx",
+        "mobile/src/ui/NewThread.tsx",
+        "mobile/src/ui/RouteRecovery.tsx",
+        "mobile/src/ui/transcript.tsx"
+      ],
+      "comando": "node --test mobile/tests/routes.test.ts mobile/tests/resume-send.test.ts mobile/tests/render-recovery.test.ts mobile/tests/inbox.test.ts mobile/tests/turns.test.ts mobile/tests/demo-host.test.ts",
+      "teste": "mobile/tests/routes.test.ts::New task navigation stays bound to the current Android activity"
+    },
+    {
+      "nome": "recuperar-resposta-e-rascunho",
+      "arquivos": [
+        "src/btw-panel.ts",
+        "src/main.ts",
+        "src/platform.ts",
+        "src/preview.ts",
+        "src/redesign/conversation.css",
+        "src/sidebar-tree.css",
+        "src/streaming-markdown.ts",
+        "src/turn-card.css",
+        "src/voice-button.ts",
+        "src/voice-pill-placement.ts",
+        "src/voice-pill.ts"
+      ],
+      "comando": "npx playwright test --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+      "teste": "tests/live-rehydrate.spec.ts::a gap in the live stream reads only the snapshot and applies the missing suffix once"
+    },
+    {
       "nome": "read-more-fica-aberto",
       "arquivos": [
         "src/turn-card.ts",
@@ -61,7 +145,18 @@
       ],
       "comando": "npx playwright test tests/turn-card/reply-stays-open.spec.ts",
       "teste": "tests/turn-card/reply-stays-open.spec.ts::an opened reply stays open after its turn key changes"
+    },
+    {
+      "nome": "encerrar-tarefa-com-worktree",
+      "arquivos": [
+        "src/main.ts",
+        "src/preview.ts",
+        "src/types.ts",
+        "src/worktrees.ts"
+      ],
+      "comando": "npx playwright test tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
+      "teste": "tests/worktrees.spec.ts::a worktree that cannot be removed never stops the task from settling, and Retry removes it"
     }
   ],
-  "preparo": "npm ci --no-audit --no-fund"
+  "preparo": "npm ci --no-audit --no-fund && npm --prefix mobile ci --no-audit --no-fund"
 }

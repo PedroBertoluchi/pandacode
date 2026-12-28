@@ -719,6 +719,31 @@ fn task_write_tools_exclude_other_tasks_and_external_writes_in_the_same_checkout
     assert!(mine.summary.concurrent && theirs.summary.concurrent);
 }
 #[test]
+fn tracking_slots_follow_delayed_paths_and_ignore_late_events_after_failure() {
+    let f = Fixture::new(false);
+    let mut tracker = Tracker::start(f.root.clone(), f.cache.clone());
+    write_tool(&mut tracker, "edit", "running", &[]);
+    assert!(tracker.pending.is_empty());
+    write_tool(&mut tracker, "edit", "running", &["edit.txt"]);
+    f.write("edit.txt", "real change\n");
+    write_tool(&mut tracker, "edit", "completed", &["edit.txt"]);
+    write_tool(&mut tracker, "failed", "running", &["failed.txt"]);
+    write_tool(&mut tracker, "failed", "failed", &[]);
+    let last_write = tracker.last_write();
+    for id in ["edit", "failed"] {
+        write_tool(&mut tracker, id, "running", &["late.txt"]);
+        write_tool(&mut tracker, id, "completed", &["late.txt"]);
+    }
+    assert_eq!(tracker.last_write(), last_write);
+    assert_eq!(tracker.finished.len(), 2);
+    assert!(tracker.pending.is_empty());
+    assert!(!tracker.observed_paths.contains("late.txt"));
+    let got = tracker.finish().unwrap();
+    assert!(got.summary.truncated);
+    assert_eq!(got.summary.files.len(), 1);
+    assert!(got.details[0].patch.contains("+real change"));
+}
+#[test]
 fn failed_read_and_unreported_command_changes_never_claim_checkout_files() {
     let f = Fixture::new(false);
     f.write("existing.txt", "before\n");
