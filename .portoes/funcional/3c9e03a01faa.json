@@ -1,0 +1,24 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-27T23:59:45.186Z",
+ "arquivos": {
+  "mobile/src/app/_layout.tsx": "git:8aaf92a65b3b234a8989857e4a169572bc04bcdb",
+  "mobile/src/app/new-task.tsx": "git:2fb029d593fa9c1e8a524ad243e1f620c272606f",
+  "mobile/src/connect/start-retry.ts": "git:cb9545f9aa50efcf036ee61ce570d70212c54582",
+  "mobile/src/store/draft.ts": "git:49c81684fda39fff54ee1b5714398919834df732",
+  "mobile/src/store/local.ts": "git:2ab3db11892df604456234f6c5b38cb5bd811fa0",
+  "mobile/src/ui/Composer.tsx": "git:efe3e0f94d3ba68181443a136cf7ba195927ef41",
+  "mobile/src/ui/NewThread.tsx": "git:901e089188b8fd3507a97af00ac1643eedb255a7",
+  "mobile/src/ui/useNewTask.ts": "git:72020acebe921567a1858c2b14b81ab194d6cb66"
+ },
+ "commit": "3c9e03a01faad2756f552ac0aed1eb872d8776bc",
+ "jornadas": [
+  {
+   "nome": "mobile-nova-tarefa-e-conversa",
+   "comando": "node --test mobile/tests/routes.test.ts mobile/tests/resume-send.test.ts mobile/tests/render-recovery.test.ts mobile/tests/inbox.test.ts mobile/tests/turns.test.ts mobile/tests/demo-host.test.ts mobile/tests/start-retry.test.ts mobile/tests/steer-label.test.ts",
+   "saida": 0,
+   "sha256": "7dbb8216b1bb5fd0959d51d7d086125cf7206194c7ae67c873df6d3e043b6dd2",
+   "reprovaSemMudanca": true
+  }
+ ]
+}
