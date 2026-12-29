@@ -7346,7 +7346,7 @@ async fn retry_last_turn(
         let (prompt, resume) = retry_turn(task.resume_id.as_deref(), &failed.text);
         RetryTurn {
             message_id: failed.message_id, error_id: failed.error_id, expected_provider: task.provider,
-            text: failed.text, prompt, resume, reserve: None,
+            text: failed.text, prompt, resume, reserve: None, recovery: None,
         }
     };
     // A failed command turn resolves its command again, exactly as a normal send would.
@@ -7444,6 +7444,7 @@ pub(crate) struct RetryTurn {
     /// opening an empty fresh session that never saw the failed turn.
     pub(crate) resume: bool,
     reserve: Option<claude_reserve::Attempt>,
+    recovery: Option<auto_resume::Ticket>,
 }
 
 /// What a retry of a failed turn sends to the harness: with a saved harness session it resumes
@@ -7624,6 +7625,16 @@ fn prepare_task_run_in_project(
         architect::validate_admission(&store, &session_id, admission.team.as_ref())?;
     }
     let session = store.session(&session_id)?;
+    if let Some(ticket) = admission.retry.as_ref().and_then(|retry| retry.recovery.clone()) {
+        let prepared = store.in_transaction_immediate(|| {
+            auto_resume::claim(&store, &session_id, &ticket)?;
+            prepare_task_run_locked(&store, &mut agents, session, cwd, text, images, tx, stopped, admission)
+        });
+        if prepared.is_err() {
+            agents.remove(&session_id);
+        }
+        return prepared;
+    }
     if let Some(attempt) = admission.retry.as_ref().and_then(|retry| retry.reserve.clone()) {
         let prepared = store.in_transaction_immediate(|| {
             let session = attempt.configure(&store, &session, images.is_empty())?;
@@ -7673,9 +7684,9 @@ fn prepare_task_run_locked(
         && admission.command.as_ref().is_some_and(PreparedCommand::runs_bare_on_team);
     let session = reconcile_inactive_task(store, agents, session);
     if let Some(retry) = admission.retry.as_ref() {
-        if session.status != "error" || session.provider != retry.expected_provider
+        if retry.recovery.is_none() && (session.status != "error" || session.provider != retry.expected_provider
             || store.last_failed_turn(&session_id)?.is_none_or(|failed| failed.error_id != retry.error_id)
-            || store.has_message_after(&session_id, retry.error_id, "user")?
+            || store.has_message_after(&session_id, retry.error_id, "user")?)
         {
             return Err("This failure is no longer the current turn.".into());
         }
@@ -7878,7 +7889,7 @@ fn prepare_task_run_locked(
         no_fresh_resume_fallback: admission.retry.as_ref().is_some_and(|retry| retry.resume),
         // A team's turns retry on their own (`retry_lead`, worker replacement); a plain turn
         // retries itself transiently (`providers::retry_transient`).
-        auto_retry: admission.team.is_none() && admission.retry.as_ref().is_none_or(|retry| retry.reserve.is_none()),
+        auto_retry: admission.team.is_none() && admission.retry.as_ref().is_none_or(|retry| retry.reserve.is_none() && retry.recovery.is_none()),
         install_lock,
         ..task_run_config(session, cwd, team_worker)
     };
@@ -7909,6 +7920,11 @@ fn prepare_task_run_locked(
     let live_cursor = agent.live_cursor.clone();
     let last_event = agent.last_event.clone();
     let output = agent.output.clone();
+    let recovering = admission.retry.as_ref().is_some_and(|retry| retry.recovery.is_some());
+    account_pool::keep_account(&session_id, recovering);
+    if !recovering {
+        auto_resume::begin(store, &config, turn_message_id, !cloud && !maintenance && admission.kind.is_none() && admission.team.is_none());
+    }
     // Marked under the agents lock, before the run is visible to a steer.
     let computer_run = turn_origin::computer_run(&session_id, admission.computer_tools);
     agents.insert(session_id.clone(), agent);
@@ -8576,6 +8592,8 @@ async fn start_prepared_run(
         let limited_sink = newly_limited.clone();
         let reserve_progress = Arc::new(AtomicBool::new(false));
         let progress_sink = reserve_progress.clone();
+        let effects = Arc::new(auto_resume::Activity::new(turn_message_id));
+        let recovery_sink = effects.clone();
         // A saved session the harness refused (`stale_resume`): the IDs this run started from
         // or reported, cleared at its end, and the raw error replaced with a clear one.
         let resumed = (config.provider.clone(), config.resume_id.clone());
@@ -8605,6 +8623,7 @@ async fn start_prepared_run(
             if e.kind == "limited" {
                 limited_sink.store(true, Ordering::SeqCst);
             }
+            recovery_sink.observe(&store_sink, &e);
             if claude_reserve::progress(&e) {
                 progress_sink.store(true, Ordering::SeqCst);
             }
@@ -8842,10 +8861,14 @@ async fn start_prepared_run(
             }
         });
         let mut host = turn_tool_host(base_host, tracker.clone(), title_run.as_ref(), stopped.clone());
-        if config.provider == "claude" {
+        if matches!(config.provider.as_str(), "claude" | "codex") {
             let handler = host.handler;
             let progress = reserve_progress.clone();
+            let host_store = store.clone();
+            let host_sid = session_id.clone();
+            let host_effects = effects.clone();
             host.handler = Arc::new(move |name, args| {
+                host_effects.observe(&host_store, &event(&host_sid, "tool", ""));
                 progress.store(true, Ordering::SeqCst);
                 handler(name, args)
             });
@@ -9018,6 +9041,7 @@ async fn start_prepared_run(
         let mut is_bot = false;
         let mut reserve = None;
         let mut schedule_retry: Option<schedules::fallback::FallbackRetry> = None;
+        let mut recovery = None;
         if let Ok(db) = store.lock() {
             is_bot = bots::owner_of(&db, &session_id).ok().flatten().is_some();
             let child_status = if was_stopped || successful {
@@ -9137,6 +9161,11 @@ async fn start_prepared_run(
                     reserve_has_attachments || reserve_progress.load(Ordering::SeqCst),
                 );
             }
+            if let Some(error) = &provider_error {
+                recovery = auto_resume::failed(&app, &db, &session_id, &effects, error,
+                    schedule_retry.is_none() && reserve.is_none() && !is_bot && !newly_limited.load(Ordering::SeqCst)
+                    && persistence_error.lock().is_ok_and(|e| e.is_none()) && registry.is_some());
+            }
             if let Some(title) = &title_run {
                 if title.finish(&db, successful).unwrap_or(false) {
                     let _ = app.emit("sessions-changed", ());
@@ -9188,6 +9217,8 @@ async fn start_prepared_run(
         let mut end = event(&session_id, "done", done);
         end.data = Some(if schedule_retry.is_some() {
             serde_json::json!({ "outcome": outcome, "retrying": true })
+        } else if let Some(ticket) = &recovery {
+            serde_json::json!({ "outcome": outcome, "recovering": ticket.delay() })
         } else {
             serde_json::json!({ "outcome": outcome })
         });
@@ -9249,16 +9280,18 @@ async fn start_prepared_run(
         drop(mode_gate);
         drop(registry);
         architect::refresh_design_after_completion(&app, team.as_ref());
-        Some((idle, agents, store, reserve, schedule_retry, app, session_id))
+        Some((idle, agents, store, reserve, schedule_retry, recovery, app, session_id))
     });
     tauri::async_runtime::spawn(async move {
         // Await teardown so finish-side buffers are dropped before starting the trim.
         let finished = run.await;
-        if let Some((idle, agents, store, reserve, schedule_retry, app, session_id)) = finished {
+        if let Some((idle, agents, store, reserve, schedule_retry, recovery, app, session_id)) = finished {
             if let Some(retry) = schedule_retry {
                 schedules::fallback::launch(app, session_id, retry).await;
             } else if let Some(retry) = reserve {
                 claude_reserve::launch(app, session_id, retry).await;
+            } else if let Some(ticket) = recovery {
+                auto_resume::launch(app, session_id, ticket);
             }
             if idle {
                 memory::release_soon(agents, store);
@@ -14515,6 +14548,11 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         if let Some(web) = app.try_state::<web_server::WebServer>() { web.shutdown(); }
         jev::shutdown();
         app.state::<file_preview::FilePreviews>().shutdown();
+        if let Ok(store) = state.store.lock() {
+            if auto_resume::hold_waiting(&store.db).is_err() {
+                eprintln!("Could not hold waiting tasks.");
+            }
+        }
         if let Ok(agents) = lock_agents(&state.agents) {
             if code == Some(tauri::RESTART_EXIT_CODE) || app_restart::restart_requested() {
                 let running: Vec<String> = agents.keys().filter(|id| !cloud.contains(*id)).cloned().collect();

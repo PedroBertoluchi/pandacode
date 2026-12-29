@@ -1,0 +1,27 @@
+{
+ "tipo": "seguranca",
+ "quando": "2026-12-28T10:29:59.718Z",
+ "arquivos": {
+  "src/main.ts": "git:f03fefe16683a59e9559361ddf6082289224e844"
+ },
+ "commit": "0497e384fbe4303e756a1514751d2c8a323cdf03",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "seguranca-46-portao.md",
+  "sha256": "3c941930946d0bde30f74e2e20fd42947322b40a0b14d490c2382cb895d230ac"
+ },
+ "abertos": {
+  "critico": 0,
+  "alto": 0
+ },
+ "controles": {
+  "autenticacao": "conferido",
+  "autorizacao-por-dono": "nao-se-aplica",
+  "regra-no-servidor": "conferido",
+  "limite": "conferido",
+  "entrada": "conferido",
+  "segredos": "conferido",
+  "exposicao": "conferido",
+  "backup": "conferido"
+ }
+}

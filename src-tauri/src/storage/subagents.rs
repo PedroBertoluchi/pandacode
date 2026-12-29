@@ -294,7 +294,7 @@ impl Store {
     }
 
     /// Saves the user's Stop before the run is signalled (see `Store::open`). Only a
-    /// running local task or Claude task between a limit and reserve launch takes it.
+    /// running local task or a task between failure and recovery takes it.
     /// The next turn start clears it. A task whose saved
     /// remote device cannot be read and that has no remote run (`remote_session IS NULL`)
     /// takes it too: no host can be asked to end it, so Stop ends it here
@@ -302,7 +302,7 @@ impl Store {
     pub fn request_stop(&self, sid: &str) -> Result<()> {
         self.db.execute(
             "UPDATE sessions SET stop_requested=1 WHERE id=?1 AND
-             (status IN ('running','waiting') OR (status='error' AND provider='claude' AND limited_at IS NOT NULL))
+             status IN ('running','waiting','error','interrupted')
              AND (remote_device IS NULL OR (remote_session IS NULL AND NOT pandacode_valid_utf8(remote_device,0)))",
             [sid],
         ).map_err(|e| e.to_string())?;

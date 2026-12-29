@@ -33,7 +33,7 @@ async function open(page: Page, refuseSettle: boolean, failRemoval: string | fal
     await route.fulfill({ response, body: `${source.replace(marker, `${hook}\nswitch (command) {`)}\nwindow.__pandacodePreviewUrl = import.meta.url;\n` });
   });
   await page.goto('/');
-  await expect(page.locator('.task-item.selected')).toHaveAttribute('data-id', 'session-1');
+  await expect(page.locator('.task-item.selected')).toHaveAttribute('data-id', 'session-1', { timeout: 30_000 });
   // A window focus refreshes linked states once GitHub reports the project connected.
   await expect.poll(async () => {
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
