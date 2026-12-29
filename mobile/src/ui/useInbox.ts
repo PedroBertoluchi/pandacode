@@ -9,8 +9,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { connect, NOT_SIGNED_IN } from '../connect/client.ts';
 import { LOST, NOT_CONNECTED } from '../connect/rpc.ts';
 import { markStartup } from '../connect/perf.ts';
-import { botRows, inboxLoading, inboxSections, listProblems, liveSignature, stillUpdating, type ListError, type RunGlance } from '../store/inbox.ts';
-import { useConnect, useHosts } from '../store/index.ts';
+import { botRows, inboxHosts, inboxLoading, inboxSections, listProblems, liveSignature, stillUpdating, type ListError, type RunGlance } from '../store/inbox.ts';
+import { useConnect, useDevices } from '../store/index.ts';
 import { useLocal } from '../store/local.ts';
 import type { Live } from '../store/reduce.ts';
 
@@ -44,8 +44,9 @@ function useMinute() {
 }
 
 export function useInbox() {
-  const hosts = useHosts();
+  const devices = useDevices();
   const tasks = useConnect(s => s.tasks);
+  const hosts = useMemo(() => inboxHosts(devices, tasks), [devices, tasks]);
   const allBots = useConnect(s => s.bots);
   // Older hosts' rows carry no `team`: a loaded team's working workers keep its task under Running.
   const teams = useConnect(s => s.teams);

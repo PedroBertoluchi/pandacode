@@ -4137,9 +4137,6 @@ fn prune_subscribers(inner: &mut super::Inner, now: Instant) -> bool {
     !inner.subscribers.is_empty()
 }
 
-/// Numbers an event, keeps it for viewers that come back, and queues it for every device
-/// mirroring its task. Called on the agent-event hot path: nothing is cloned unless
-/// someone follows (or followed) this task.
 fn run_timing_rows(remote: Option<&super::Remote>, ids: Option<&[String]>) -> HashMap<String, super::run_timing::Snapshot> {
     let Some(remote) = remote else { return HashMap::new() };
     let inner = remote.lock();
@@ -4173,6 +4170,9 @@ pub(super) fn run_started(app: &tauri::AppHandle, session_id: &str, run_id: &str
     }
 }
 
+/// Numbers an event, keeps it for viewers that come back, and queues it for every device
+/// mirroring its task. Called on the agent-event hot path: nothing is cloned unless
+/// someone follows (or followed) this task.
 pub(crate) fn agent_event(app: &tauri::AppHandle, event: &AgentEvent) {
     let Some(state) = app.try_state::<super::Remote>() else { return };
     let delay = {

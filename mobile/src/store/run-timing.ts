@@ -13,6 +13,8 @@ export interface Times {
 
 export interface Timing extends Omit<Times, 'otherMs'> {
   startedAt: number;
+  runtimeId?: string;
+  runNumber?: number;
   receivedAt: number;
   phase: Phase;
   toolName?: string;
@@ -20,20 +22,33 @@ export interface Timing extends Omit<Times, 'otherMs'> {
 
 const milliseconds = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 
+export function compareTimingRuns(candidate: Timing, current: Timing): number {
+  if (candidate.runNumber !== undefined) {
+    if (current.runNumber === undefined || candidate.runtimeId !== current.runtimeId) return 1;
+    return candidate.runNumber - current.runNumber;
+  }
+  return candidate.startedAt - current.startedAt;
+}
+
 export function olderTiming(candidate: Timing, current: Timing): boolean {
-  return candidate.startedAt < current.startedAt || (candidate.startedAt === current.startedAt &&
+  const order = compareTimingRuns(candidate, current);
+  return order < 0 || (order === 0 &&
     (candidate.totalMs < current.totalMs || (current.phase === 'finished' && candidate.phase !== 'finished')));
 }
 
 export function acceptTiming(previous: Timing | undefined, raw: unknown, receivedAt: number): Timing | undefined {
   if (!raw || typeof raw !== 'object') return previous;
-  const { startedAt, totalMs, toolMs, modelMs, decisionMs, phase, toolName } = raw as Partial<Timing>;
+  const { startedAt, totalMs, toolMs, modelMs, decisionMs, phase, toolName, runtimeId, runNumber } = raw as Partial<Timing>;
   if (!milliseconds(startedAt) || !milliseconds(totalMs) || !milliseconds(toolMs) || !milliseconds(modelMs) ||
     !milliseconds(decisionMs) || toolMs + modelMs + decisionMs > totalMs || !phase || !PHASES.includes(phase)) return previous;
   const name = phase === 'tool' && typeof toolName === 'string' ? toolName.slice(0, 80) || undefined : undefined;
-  const timing = { startedAt, totalMs, toolMs, modelMs, decisionMs, phase, toolName: name, receivedAt };
-  if (previous && (olderTiming(timing, previous) || (startedAt === previous.startedAt &&
-    totalMs === previous.totalMs && phase === previous.phase && name === previous.toolName))) return previous;
+  const order = typeof runtimeId === 'string' && runtimeId.length > 0 && runtimeId.length <= 36 &&
+    milliseconds(runNumber) && runNumber > 0 ? { runtimeId, runNumber } : {};
+  const timing = { startedAt, totalMs, toolMs, modelMs, decisionMs, phase, toolName: name, receivedAt, ...order };
+  if (previous && (olderTiming(timing, previous) || (compareTimingRuns(timing, previous) === 0 && startedAt === previous.startedAt &&
+    timing.runtimeId === previous.runtimeId && timing.runNumber === previous.runNumber &&
+    totalMs === previous.totalMs && toolMs === previous.toolMs && modelMs === previous.modelMs && decisionMs === previous.decisionMs &&
+    phase === previous.phase && name === previous.toolName))) return previous;
   return timing;
 }
 

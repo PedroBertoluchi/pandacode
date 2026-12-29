@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inboxSections, needsYouCount, removeTaskDecision, type InboxInput } from '../src/store/inbox.ts';
+import { inboxHosts, inboxSections, needsYouCount, removeTaskDecision, type InboxInput } from '../src/store/inbox.ts';
 import { acceptTiming, projectActivity, timesAt } from '../src/store/run-timing.ts';
-import { applyEvent, ended, fromList, fromSubscribe, idleLive } from '../src/store/reduce.ts';
+import { applyEvent, ended, fromList, fromSubscribe, idleLive, staleSubscription, withFinishedTiming } from '../src/store/reduce.ts';
 import type { TaskSummary } from '../src/connect/types.ts';
 
 const startedAt = 1_000_000;
@@ -42,7 +42,20 @@ function inbox(tasks: TaskSummary[], live: InboxInput['live'] = {}, online = tru
     live, snoozed: {}, pins: {}, outbox: [], now: startedAt + 1 });
 }
 
-test('only confirmed requests count as Needs you on an online computer', () => {
+test('offline presence retains only known computers with cached tasks', () => {
+  const device = { id: 'pc', name: 'PC', platform: 'windows', current: false, online: false, host: false, publicKey: '', lastSeen: startedAt };
+  const approval = { requestId: 'a', text: 'Continue?', kind: 'approval' };
+  const tasks = { pc: { tasks: [task('a', 'waiting', [approval])], projects: [] } };
+  const hosts = inboxHosts([device, { ...device, id: 'unlisted' }], tasks);
+  const view = inboxSections({ hosts, tasks, live: {}, snoozed: {}, pins: {}, outbox: [], now: startedAt + 1 });
+  assert.equal(needsYouCount(view), 1);
+  assert.equal(view.needs[0].online, false);
+  assert.deepEqual(inboxHosts([{ ...device, current: true }], tasks), []);
+  assert.deepEqual(inboxHosts([{ ...device, online: true }], tasks), []);
+  assert.deepEqual(inboxHosts([], tasks), []);
+});
+
+test('only confirmed requests count as Needs you, even when the host disconnects', () => {
   const approval = { requestId: 'a', text: 'Continue?', kind: 'approval' };
   const question = { requestId: 'q', text: 'Which branch?', kind: 'input_request' };
   const tasks = [task('tool', 'running'), task('ask', 'waiting', [question]), task('confirm', 'waiting', [approval]),
@@ -51,8 +64,48 @@ test('only confirmed requests count as Needs you on an online computer', () => {
   assert.equal(needsYouCount(view), 2);
   assert.deepEqual(view.needs.map(row => row.task.sessionId), ['ask', 'confirm']);
   assert.deepEqual(view.attention.map(row => row.task.sessionId), ['missing', 'failed']);
-  assert.equal(needsYouCount(inbox(tasks, {}, false)), 0);
+  const disconnected = inbox(tasks, {}, false);
+  assert.equal(needsYouCount(disconnected), 2);
+  assert.deepEqual(disconnected.needs.map(row => [row.task.sessionId, row.online]), [['ask', false], ['confirm', false]]);
+  assert.deepEqual(disconnected.attention.map(row => row.task.sessionId), ['tool', 'missing', 'failed']);
   assert.equal(needsYouCount(inbox(tasks, { 'pc/confirm': fromSubscribe(idleLive(), 'running', []) })), 1);
+});
+
+test('host clock corrections cannot pin a newer turn to an older snapshot', () => {
+  const first = { ...sample, runtimeId: 'host', runNumber: 1, startedAt: startedAt + 3_600_000, phase: 'finished' };
+  const next = { ...sample, runtimeId: 'host', runNumber: 2 };
+  const question = { requestId: 'q', text: 'Which branch?', kind: 'input_request' };
+  const previous = fromSubscribe(idleLive(), 'idle', [], { runTiming: first });
+  const waiting = fromList(previous, 'waiting', [question], { runTiming: next })!;
+  assert.deepEqual(waiting.inputs, [question]);
+  assert.equal(waiting.timing?.startedAt, next.startedAt);
+  assert.equal(fromSubscribe(waiting, 'idle', [], { runTiming: first }), waiting);
+  const ended = fromSubscribe(waiting, 'idle', [], { runTiming: { ...next, phase: 'finished', totalMs: next.totalMs + 1 } });
+  assert.equal(ended.status, 'idle');
+  assert.equal(ended.timing?.phase, 'finished');
+  const restarted = fromSubscribe(ended, 'waiting', [question], { runTiming: { ...next, runtimeId: 'restarted', runNumber: 1 } });
+  assert.deepEqual(restarted.inputs, [question]);
+  assert.equal(restarted.timing?.runtimeId, 'restarted');
+  assert.equal(withFinishedTiming(restarted, { runTiming: { ...next, phase: 'finished' } }), undefined);
+  assert.equal(withFinishedTiming(restarted, { runTiming: { ...sample, startedAt: first.startedAt, phase: 'finished' } }), undefined);
+  assert.equal(staleSubscription(ended, restarted, { runTiming: next }), true);
+  assert.equal(staleSubscription(ended, restarted, {}), true);
+  assert.equal(staleSubscription(ended, restarted, { runTiming: restarted.timing }), false);
+  const replayed = applyEvent(restarted, { sessionId: 't', kind: 'run_timing', text: '', data: next });
+  assert.equal(replayed, restarted);
+  const legacy = fromSubscribe(idleLive(), 'idle', [], { runTiming: { ...sample, startedAt: first.startedAt, phase: 'finished' } });
+  const upgraded = fromList(legacy, 'waiting', [question], { runTiming: next })!;
+  assert.deepEqual(upgraded.inputs, [question]);
+});
+
+test('a decision snapshot for the current turn can be newer than its clock sample', () => {
+  const clock = { ...sample, runtimeId: 'host', runNumber: 1 };
+  const approval = { requestId: 'a', text: 'Continue?', kind: 'approval' };
+  const waiting = fromSubscribe(idleLive(), 'waiting', [approval], { runTiming: { ...clock, totalMs: 13_000 } });
+  const answered = fromList(waiting, 'running', [], { runTiming: clock })!;
+  assert.equal(answered.status, 'running');
+  assert.deepEqual(answered.approvals, []);
+  assert.equal(answered.timing?.totalMs, 13_000);
 });
 
 test('new list snapshots reconcile decisions before the task is subscribed', () => {

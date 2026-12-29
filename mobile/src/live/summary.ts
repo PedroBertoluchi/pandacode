@@ -26,9 +26,9 @@ export interface LiveSummary {
 export const MAX_ROWS = 4;
 
 const statusOf = (row: InboxRow): LiveStatus =>
-  row.badge === 'approval' ? 'approval' : row.badge === 'question' ? 'input' : row.badge === 'working' ? 'working' : row.badge === 'failed' ? 'failed' : 'done';
+  row.badge === 'approval' ? 'approval' : row.badge === 'question' ? 'input' : (row.badge === 'working' || row.badge === 'offline') ? 'working' : row.badge === 'failed' ? 'failed' : 'done';
 
-const toRow = (row: InboxRow): LiveRow => ({ key: row.key, title: row.task.title || 'New task', project: row.task.chat ? 'Chat' : row.task.projectName, status: statusOf(row) });
+const toRow = (row: InboxRow): LiveRow => ({ key: row.key, title: row.task.title || 'New task', project: (row.task.chat ? 'Chat' : row.task.projectName) + (!row.online ? ' · Offline' : ''), status: statusOf(row) });
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -50,15 +50,18 @@ export interface Summarized {
  */
 export function summarize(inbox: Inbox, tracked: ReadonlySet<string>, updated: string, mark: string): Summarized {
   const waiting = inbox.needs;
-  const active = [...waiting, ...inbox.running];
+  const active = [...waiting, ...inbox.running, ...inbox.attention.filter(row => row.badge === 'offline')];
   const ended = inbox.attention.filter(row => row.badge === 'failed' || row.badge === 'limited');
   const finished = [...inbox.recent, ...ended, ...inbox.settled].filter(row => tracked.has(row.key));
+  const stale = active.some(row => !row.online);
+  const needsAttention = waiting.length ? `${waiting.length} need${waiting.length === 1 ? 's' : ''} attention` : '';
+  const title = stale ? (needsAttention ? `Offline · ${needsAttention}` : 'Waiting for connection') : headline(active.length, waiting.length);
   const rows = [...active, ...finished].map(toRow);
   const next = new Set([...tracked, ...active.map(r => r.key)]);
   const single = active.length === 1 ? active[0] : rows.length === 1 ? [...active, ...finished][0] : null;
   const url = single ? `pandacode://task/${encodeURIComponent(single.deviceId)}/${encodeURIComponent(single.task.sessionId)}` : 'pandacode://inbox';
   return {
-    summary: { headline: headline(active.length, waiting.length), active: active.length, attention: waiting.length, rows: rows.slice(0, MAX_ROWS), updated, mark, url },
+    summary: { headline: title, active: active.length, attention: waiting.length, rows: rows.slice(0, MAX_ROWS), updated, mark, url },
     tracked: next,
   };
 }

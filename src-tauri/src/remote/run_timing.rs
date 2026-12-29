@@ -1,11 +1,15 @@
 use crate::providers::AgentEvent;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 const RECENT_RUNS: usize = 500;
 const ACTIVE_ITEMS: usize = 128;
 const ITEM_ID_BYTES: usize = 256;
+static RUNTIME_ID: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+static NEXT_RUN_NUMBER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +25,8 @@ enum Phase {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Snapshot {
+    runtime_id: &'static str,
+    run_number: u64,
     started_at: i64,
     total_ms: u64,
     tool_ms: u64,
@@ -38,6 +44,7 @@ pub(super) struct RunTimings {
 
 struct RunTiming {
     run_id: String,
+    run_number: u64,
     started: Instant,
     started_at: i64,
     since: Instant,
@@ -95,6 +102,8 @@ impl RunTiming {
         };
         let [tool_ms, model_ms, decision_ms] = self.durations_at(now).map(millis);
         Snapshot {
+            runtime_id: RUNTIME_ID.as_str(),
+            run_number: self.run_number,
             started_at: self.started_at,
             total_ms: millis(now.saturating_duration_since(self.started)),
             tool_ms,
@@ -198,6 +207,7 @@ impl RunTimings {
         }
         let run = RunTiming {
             run_id: run_id.into(),
+            run_number: NEXT_RUN_NUMBER.fetch_add(1, Ordering::Relaxed),
             started,
             started_at,
             since: started,
@@ -244,6 +254,17 @@ impl RunTimings {
 mod tests {
     use super::*;
     use crate::providers::ToolActivity;
+
+    #[test]
+    fn run_numbers_are_independent_of_the_host_wall_clock() {
+        let mut runs = RunTimings::default();
+        let start = Instant::now();
+        let first = runs.start("s", "a", start, 3600).unwrap();
+        let second = runs.start("s", "b", start, 1).unwrap();
+        assert!(second.started_at < first.started_at);
+        assert_eq!(first.runtime_id, second.runtime_id);
+        assert!(second.run_number > first.run_number);
+    }
 
     #[test]
     fn oversized_identifiers_leave_unclassified_time_without_storing_the_identifier() {

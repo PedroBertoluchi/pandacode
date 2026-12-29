@@ -43,6 +43,7 @@
         "mobile/src/app/task/[device]/[session].tsx",
         "mobile/src/ui/Composer.tsx",
         "mobile/src/ui/InboxRow.tsx",
+        "mobile/src/ui/requests.tsx",
         "mobile/src/ui/InboxCard.tsx",
         "mobile/src/ui/RunTiming.tsx",
         "mobile/src/ui/Sidebar.tsx",
@@ -148,6 +149,7 @@
         "mobile/src/store/local.ts",
         "mobile/src/ui/Composer.tsx",
         "mobile/src/ui/InboxRow.tsx",
+        "mobile/src/ui/requests.tsx",
         "mobile/src/ui/NewThread.tsx",
         "mobile/src/ui/RouteRecovery.tsx",
         "mobile/src/ui/transcript.tsx",
@@ -175,7 +177,7 @@
         "mobile/src/ui/useInbox.ts"
       ],
       "comando": "node --test mobile/tests/run-timing.test.ts mobile/tests/inbox-filter.test.ts mobile/tests/reduce.test.ts mobile/src/live/summary.test.ts",
-      "teste": "mobile/tests/run-timing.test.ts::only confirmed requests count as Needs you on an online computer"
+      "teste": "mobile/tests/run-timing.test.ts::only confirmed requests count as Needs you, even when the host disconnects"
     },
     {
       "nome": "recuperar-resposta-e-rascunho",

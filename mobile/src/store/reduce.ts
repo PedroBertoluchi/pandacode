@@ -1,6 +1,6 @@
 // Pure state transitions for messages and live runs; no React Native imports (tested in node).
 import type { AgentEvent, HostActivity, Message, PendingRequest, TaskStatus, ToolActivity } from '../connect/types.ts';
-import { acceptTiming, olderTiming, type Timing } from './run-timing.ts';
+import { acceptTiming, compareTimingRuns, olderTiming, type Timing } from './run-timing.ts';
 import { decodeTeamRun, teamBusy, waitingOn, type TeamRun } from './team.ts';
 import { decodeSubagent, describeTool, parseFields, subagentActive, todosOf, toolKind, traceText, type Subagent, type Todo } from './trace.ts';
 
@@ -90,20 +90,42 @@ const remove = (list: PendingRequest[], id?: string) => list.filter(p => p.reque
  * Every event, ignored or not, sets lastEventAt (`now`), which the inbox uses to spot a stalled run.
  */
 export function applyEvent(live: Live, event: AgentEvent, now = Date.now()): Live {
-  if (event.kind === 'run_timing') return withTiming(live, acceptTiming(live.timing, event.data, now));
+  if (event.kind === 'run_timing') {
+    const timing = acceptTiming(live.timing, event.data, now);
+    if (live.timing?.runtimeId && timing?.runtimeId !== live.timing.runtimeId) return live;
+    return withTiming(live, timing);
+  }
   return { ...reduce(live, event, now), lastEventAt: now };
 }
 
 function withTiming(live: Live, timing: Timing | undefined): Live {
   if (!timing || timing === live.timing) return live;
   const starts = timing.phase !== 'finished' &&
-    (live.timing ? timing.startedAt > live.timing.startedAt : !active(live.status));
+    (live.timing ? compareTimingRuns(timing, live.timing) > 0 : !active(live.status));
   return starts ? { ...idleLive(), status: 'running', startedAt: timing.startedAt, timing } : { ...live, timing };
 }
 
 export function staleRunSnapshot(live: Live | undefined, host: HostActivity | undefined): boolean {
   const incoming = acceptTiming(undefined, host?.runTiming, 0);
-  return !!incoming && !!live?.timing && olderTiming(incoming, live.timing);
+  const current = live?.timing;
+  if (!incoming || !current) return false;
+  if (incoming.runNumber === undefined || current.runNumber === undefined) return olderTiming(incoming, current);
+  const order = compareTimingRuns(incoming, current);
+  return order < 0 || (order === 0 && current.phase === 'finished' && incoming.phase !== 'finished');
+}
+
+export function staleSubscription(before: Live | undefined, current: Live | undefined, reply: HostActivity): boolean {
+  const runtimeId = current?.timing?.runtimeId;
+  return !!runtimeId && before?.timing?.runtimeId !== runtimeId && acceptTiming(undefined, reply.runTiming, 0)?.runtimeId !== runtimeId;
+}
+
+export function withFinishedTiming(live: Live, host: HostActivity): Live | undefined {
+  const incoming = acceptTiming(undefined, host.runTiming, 0);
+  if (incoming?.phase !== 'finished') return live;
+  const current = live.timing;
+  if (current && ((current.runtimeId && current.runtimeId !== incoming.runtimeId) ||
+    olderTiming(incoming, current))) return undefined;
+  return withHostActivity(live, host);
 }
 
 function reduce(live: Live, event: AgentEvent, now: number): Live {

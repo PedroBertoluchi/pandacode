@@ -97,7 +97,7 @@ function actions(row: Row, snoozed: boolean, caps: Caps, leave?: () => void): It
       { label: 'Delete message', ios: 'trash', android: 'delete', destructive: true, onPress: () => removeOutbox(id) },
     ];
   }
-  const answers: Item[] = row.badge === 'approval' && !seenActive(row)
+  const answers: Item[] = row.online && row.badge === 'approval'
     ? [
       ...gated(row, caps, 'approval.respond', { label: 'Approve', ios: 'checkmark.circle', android: 'check_circle', onPress: () => answerApproval(row, true) }),
       ...gated(row, caps, 'approval.respond', { label: 'Deny', ios: 'xmark.circle', android: 'cancel', destructive: true, onPress: () => answerApproval(row, false) }),
@@ -110,7 +110,7 @@ function actions(row: Row, snoozed: boolean, caps: Caps, leave?: () => void): It
       { label: 'Snooze until tomorrow', ios: 'sunrise', android: 'wb_twilight', onPress: tap(() => snooze(row.key, tomorrowMorning(Date.now()))) },
     ];
   items.push({ label: row.pinned ? 'Unpin' : 'Pin', ios: row.pinned ? 'pin.slash' : 'pin', android: 'push_pin', onPress: tap(() => pin(row)) });
-  if (row.badge === 'working' || row.badge === 'approval' || row.badge === 'question') {
+  if (row.online && (row.badge === 'working' || row.badge === 'approval' || row.badge === 'question')) {
     items.push(...gated(row, caps, 'task.stop', { label: 'Stop', ios: 'stop.circle', android: 'stop_circle', destructive: true, onPress: () => stop(row) }));
   }
   return [...answers, ...items, ...manage(row, caps, leave)];
@@ -123,6 +123,11 @@ function answerApproval(row: Row, approve: boolean) {
   const request = pendingApproval(useConnect.getState().live[row.key], row.task);
   if (!request) return void openTask(row);
   const send = () => {
+    const { connected, devices } = useConnect.getState();
+    if (!connected || !devices.some(device => device.id === row.deviceId && device.host && device.online)) {
+      Alert.alert('Could not send', 'Computer offline.');
+      return;
+    }
     connect.respondApproval(row.deviceId, row.task.sessionId, request.requestId, approve).then(
       () => haptic(approve ? 'success' : 'warning'),
       error => { haptic('error'); Alert.alert('Could not send', (error as Error).message); },
@@ -157,7 +162,8 @@ const BADGES: Partial<Record<NonNullable<Row['badge']>, { ios: MenuItem['ios']; 
   unsent: { ios: 'clock.arrow.circlepath', android: 'schedule_send', tone: 'warning', text: 'Sends on reconnect' },
 };
 
-const badgeText = (row: Row) => (row.badge === 'limited' && row.run.limitedUntil ? `Limited until ${clockTime(row.run.limitedUntil)}` : BADGES[row.badge!]?.text ?? '');
+const badgeText = (row: Row) => (row.badge === 'limited' && row.run.limitedUntil ? `Limited until ${clockTime(row.run.limitedUntil)}` : BADGES[row.badge!]?.text ?? '') +
+  (!row.online && (row.badge === 'approval' || row.badge === 'question') ? ' · Offline' : '');
 
 function clockOf(row: Row, now: number) {
   const live = useConnect.getState().live[row.key];
@@ -179,7 +185,10 @@ function Status({ row, colors, timingNow }: { row: Row; colors: Colors; timingNo
   if (seenActive(row)) return <Label ios="clock" android="schedule" color={colors.muted} text={lastSeen(row.task.seenAt!)} />;
   if (row.badge === 'working') return <RunClock row={row} colors={colors} timingNow={timingNow} />;
   const badge = row.badge && BADGES[row.badge];
-  if (badge) return <Label ios={badge.ios} android={badge.android} color={badge.tone ? colors[badge.tone] : colors.muted} text={badgeText(row)} />;
+  if (badge) {
+    const disconnected = !row.online && (row.badge === 'approval' || row.badge === 'question');
+    return <Label ios={disconnected ? 'wifi.slash' : badge.ios} android={disconnected ? 'wifi_off' : badge.android} color={badge.tone ? colors[badge.tone] : colors.muted} text={badgeText(row)} />;
+  }
   return <CrossFadeText text={ago(row.at)} numberOfLines={1} style={[type.footnote, styles.time, { color: colors.muted }]} />;
 }
 
@@ -253,7 +262,8 @@ function Meta({ row, project, agents, showComputer, large, sidebar, colors }: { 
 const sameRun = (a: Row['run'], b: Row['run']) => a === b || (a.activity === b.activity && a.activityTool === b.activityTool && a.waitingOnTeam === b.waitingOnTeam &&
   a.agents === b.agents && a.startedAt === b.startedAt && a.limitedUntil === b.limitedUntil &&
   (a.timing === b.timing || (!!a.timing && !!b.timing && a.timing.startedAt === b.timing.startedAt &&
-    a.timing.receivedAt === b.timing.receivedAt && a.timing.totalMs === b.timing.totalMs && a.timing.phase === b.timing.phase)));
+    a.timing.receivedAt === b.timing.receivedAt && a.timing.totalMs === b.timing.totalMs && a.timing.phase === b.timing.phase &&
+    a.timing.toolMs === b.timing.toolMs && a.timing.modelMs === b.timing.modelMs && a.timing.decisionMs === b.timing.decisionMs)));
 
 /** Swipe actions stay right of the row's edge until all are out, so they never show under a row
  * mid-swipe; the row's release spring carries them. */

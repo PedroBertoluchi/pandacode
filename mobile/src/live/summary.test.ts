@@ -10,8 +10,8 @@ const task = (sessionId: string, extra: Partial<TaskSummary> = {}): TaskSummary 
   sessionId, title: sessionId, status: 'idle', projectId: 'p', projectName: 'web', provider: 'claude', model: 'default',
   effort: null, mode: 'ask', pinned: false, updatedAt: NOW - 60_000, lastPromptAt: null, ...extra,
 });
-const inbox = (tasks: TaskSummary[]) =>
-  inboxSections({ hosts: [{ id: 'mac', name: 'Studio' }], tasks: { mac: { tasks, projects: [] } }, live: {}, snoozed: {}, pins: {}, outbox: [], now: NOW });
+const inbox = (tasks: TaskSummary[], online = true) =>
+  inboxSections({ hosts: [{ id: 'mac', name: 'Studio', online }], tasks: { mac: { tasks, projects: [] } }, live: {}, snoozed: {}, pins: {}, outbox: [], now: NOW });
 
 test('headline counts agents and attention', () => {
   assert.equal(headline(3, 2), '3 active agents · 2 need attention');
@@ -35,6 +35,23 @@ test('rows: needs, then working; finished tracked tasks stay as Done', () => {
   assert.deepEqual(later.summary.rows.map(r => [r.key, r.status]), [['mac/w', 'working'], ['mac/a', 'done'], ['mac/q', 'failed']]);
   assert.equal(later.summary.active, 1);
   assert.equal(later.summary.url, 'pandacode://task/mac/w');
+});
+
+test('disconnecting preserves the last known activity and its pending decisions', () => {
+  const tasks = [
+    task('a', { status: 'waiting', pending: [{ kind: 'approval', requestId: 'r', text: 'ok?' }] }),
+    task('w', { status: 'running' }),
+  ];
+  const active = summarize(inbox(tasks), new Set(), '9:41', '');
+  const disconnected = summarize(inbox(tasks, false), active.tracked, '9:42', '');
+  assert.equal(disconnected.summary.active, 2);
+  assert.equal(disconnected.summary.attention, 1);
+  assert.equal(disconnected.summary.headline, 'Offline · 1 needs attention');
+  assert.deepEqual(disconnected.summary.rows.map(row => [row.status, row.project]), [
+    ['approval', 'web · Offline'], ['working', 'web · Offline'],
+  ]);
+  const reconnected = summarize(inbox([task('a'), task('w')]), disconnected.tracked, '9:43', '');
+  assert.equal(reconnected.summary.headline, 'All done');
 });
 
 test('a single task links to it, and rows are capped', () => {

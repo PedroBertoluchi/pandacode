@@ -1,6 +1,7 @@
 // The inbox: every computer's tasks in one list, grouped by what they need from you.
 // Pure (tested in node): screens pass store slices in and render the result.
 import type { Bot, PendingRequest, TaskSummary, TasksList } from '../connect/types.ts';
+import type { DeviceRow } from './index.ts';
 import type { Live } from './reduce.ts';
 import { acceptTiming, type Timing } from './run-timing.ts';
 import { decodeTeamRun, teamBusy, teamRun, waitingOn, type Team, type TeamRun } from './team.ts';
@@ -68,7 +69,7 @@ export function sameInboxTask(a: TaskSummary, b: TaskSummary): boolean {
   if (a === b) return true;
   const keys = Object.keys(a) as (keyof TaskSummary)[];
   return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) &&
-    (a[key] === b[key] || (key === 'pending' && a.pending?.length === 0 && b.pending?.length === 0)));
+    (key === 'runTiming' || a[key] === b[key] || (key === 'pending' && a.pending?.length === 0 && b.pending?.length === 0)));
 }
 
 const CURRENT_TOOL_MAX = 80;
@@ -143,9 +144,9 @@ function badgeOf(task: TaskSummary, live: Live | undefined, now: number, online:
   const approvals = live?.approvals.length ?? listed.filter(p => p.kind === 'approval').length;
   const inputs = live?.inputs.length ?? listed.filter(p => p.kind === 'input_request').length;
   const status = live && live.status !== 'idle' ? live.status : task.status;
-  if (!online && (approvals || inputs || status === 'waiting' || status === 'running' || teamBusy(team) || agents > 0)) return 'offline';
   if (approvals) return 'approval';
   if (inputs) return 'question';
+  if (!online && (status === 'waiting' || status === 'running' || teamBusy(team) || agents > 0)) return 'offline';
   if (status === 'waiting') return 'waiting';
   if (status === 'running' || teamBusy(team) || agents > 0) return 'working';
   if (live?.limited && (live.limited.resetsAt == null || live.limited.resetsAt > now)) return 'limited';
@@ -214,6 +215,10 @@ export function restoreTask(tasks: TaskLists, deviceId: string, before: TaskSumm
   }
   const at = Math.max(0, Math.min(index, list.tasks.length));
   return { ...tasks, [deviceId]: { ...list, tasks: [...list.tasks.slice(0, at), before, ...list.tasks.slice(at)] } };
+}
+
+export function inboxHosts(devices: readonly DeviceRow[], tasks: InboxInput['tasks']): DeviceRow[] {
+  return devices.filter(device => !device.current && (device.host || (!device.online && !!tasks[device.id])));
 }
 
 export function inboxSections({ hosts, tasks, live, snoozed, pins, outbox, now, glances, teams }: InboxInput): Inbox {

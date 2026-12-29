@@ -27,6 +27,7 @@ test('inbox memo keeps an unchanged host refresh but never hides new data or a p
   const before = task('a', { pending: [] });
   const refresh = task('a', { pending: [] });
   assert.ok(sameInboxTask(before, refresh));
+  assert.ok(sameInboxTask({ ...before, runTiming: { totalMs: 9 } }, { ...refresh, runTiming: { totalMs: 9 } }));
   for (const change of [{ title: 'renamed' }, { stage: 'completed' }, { pinned: true }, { seenAt: NOW }, { sessionId: 'b' }]) {
     assert.ok(!sameInboxTask(before, { ...refresh, ...change }));
   }
