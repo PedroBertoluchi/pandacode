@@ -1,0 +1,23 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-29T04:20:27.730Z",
+ "arquivos": {
+  "mobile/src/ui/InboxRow.tsx": "git:93640377b5bf640c76ac2572fe081b992e641828"
+ },
+ "commit": "7e566fa57ab53b9b869554d6a430f56a62edcb77",
+ "jornadas": [
+  {
+   "nome": "mobile-nova-tarefa-e-conversa",
+   "comando": "node --test mobile/tests/routes.test.ts mobile/tests/resume-send.test.ts mobile/tests/render-recovery.test.ts mobile/tests/inbox.test.ts mobile/tests/turns.test.ts mobile/tests/demo-host.test.ts mobile/tests/start-retry.test.ts mobile/tests/steer-label.test.ts",
+   "saida": 0,
+   "sha256": "37ac98c843aa28518a4f6ab6dd71e863e612bea5fd4d3de63c3a2d363f252c29"
+  },
+  {
+   "nome": "mobile-tempos-e-decisoes",
+   "comando": "node --test mobile/tests/run-timing.test.ts mobile/tests/inbox-filter.test.ts mobile/tests/reduce.test.ts mobile/src/live/summary.test.ts",
+   "saida": 0,
+   "sha256": "1406942a84e33252cafbb1c4142830f2573edf1efb68b7aa7911e559547bb924"
+  }
+ ],
+ "semComportamento": "Ajuste visual da Inbox em telas estreitas. A mesma atividade ganha uma linha, sem mudar estado, comandos, permissões, dados ou cálculo dos tempos. A largura e a legibilidade são conferidas no portão visual."
+}
