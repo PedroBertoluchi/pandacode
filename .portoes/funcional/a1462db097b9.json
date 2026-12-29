@@ -1,0 +1,47 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-29T02:24:49.093Z",
+ "arquivos": {
+  "mobile/src/app/(tabs)/_layout.tsx": "git:f3939e81f267d3f7f04faaa84b63b481768f0201",
+  "mobile/src/app/(tabs)/inbox/index.tsx": "git:5bd8b881ae8a6dc971ae46fd255511ed0d341b43",
+  "mobile/src/app/task/[device]/[session].tsx": "git:592765c344997584aeae37c2b56b0c4939265192",
+  "mobile/src/connect/client.ts": "git:8fc4ad9cd501e1d139cee948b04f1cd1f9b0441d",
+  "mobile/src/connect/types.ts": "git:7096ff23ac436defc705ec69219f7ba1d345427a",
+  "mobile/src/live/summary.ts": "git:1b665d94516fdc7a149f49c9f63851f58d4f7251",
+  "mobile/src/store/inbox.ts": "git:c70ad3f0d17a29061a3b9f54203fdff766cb0aec",
+  "mobile/src/store/reduce.ts": "git:369d4b211bb702db741c368782fed24735977f8b",
+  "mobile/src/store/run-timing.ts": "git:5eeb0ed027eacdb405a101f27b98ba37fbb0fc97",
+  "mobile/src/ui/InboxCard.tsx": "git:b7d8851c0cf4bd702ed32c6da8df41152d839005",
+  "mobile/src/ui/InboxRow.tsx": "git:ebe8aeede76580bd827850af4916893a096913bf",
+  "mobile/src/ui/RunTiming.tsx": "git:83869fdabc89f4c8b4d9cd2d36630b31ad55361a",
+  "mobile/src/ui/Sidebar.tsx": "git:aeb47e497487c85620850ff26d468501b91c29c6",
+  "mobile/src/ui/Trace.tsx": "git:3a83acbfbada5d124dce43df0265023ba18b7272",
+  "mobile/src/ui/requests.tsx": "git:ee9d96fe633941bcbb91ea641c523f04c0656057",
+  "mobile/src/ui/useInbox.ts": "git:136a99c8d4ada2af4e9c6262d69bc915ab32f0c2",
+  "src-tauri/src/lib.rs": "git:45f61da45b0e3cfbee18a3d2dddb4861079826ee"
+ },
+ "commit": "a1462db097b94c46d3a9d1c02848081e5cebd30c",
+ "jornadas": [
+  {
+   "nome": "retomada-segura-apos-queda",
+   "comando": "sh scripts/testes-ligados",
+   "saida": 0,
+   "sha256": "78fbdfed20f277c23226e6703fff136f772ffdabf8a93c791be2e15eed984aff",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "mobile-nova-tarefa-e-conversa",
+   "comando": "node --test mobile/tests/routes.test.ts mobile/tests/resume-send.test.ts mobile/tests/render-recovery.test.ts mobile/tests/inbox.test.ts mobile/tests/turns.test.ts mobile/tests/demo-host.test.ts mobile/tests/start-retry.test.ts mobile/tests/steer-label.test.ts",
+   "saida": 0,
+   "sha256": "64e35aa3fa296e8255289d5bb06c4facdfd1274451cf899fe6a1debd84012f21",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "mobile-tempos-e-decisoes",
+   "comando": "node --test mobile/tests/run-timing.test.ts mobile/tests/inbox-filter.test.ts mobile/tests/reduce.test.ts mobile/src/live/summary.test.ts",
+   "saida": 0,
+   "sha256": "0d5eeca5f5521e6503bdd0f5ad3a559df8dceb653f056f79ef504702b961612f",
+   "reprovaSemMudanca": true
+  }
+ ]
+}

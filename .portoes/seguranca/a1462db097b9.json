@@ -1,0 +1,33 @@
+{
+ "tipo": "seguranca",
+ "quando": "2026-12-29T02:34:12.012Z",
+ "arquivos": {
+  "mobile/src/connect/client.ts": "git:8fc4ad9cd501e1d139cee948b04f1cd1f9b0441d",
+  "mobile/src/connect/types.ts": "git:7096ff23ac436defc705ec69219f7ba1d345427a",
+  "mobile/src/live/summary.ts": "git:1b665d94516fdc7a149f49c9f63851f58d4f7251",
+  "mobile/src/store/inbox.ts": "git:c70ad3f0d17a29061a3b9f54203fdff766cb0aec",
+  "mobile/src/store/reduce.ts": "git:369d4b211bb702db741c368782fed24735977f8b",
+  "mobile/src/store/run-timing.ts": "git:5eeb0ed027eacdb405a101f27b98ba37fbb0fc97",
+  "mobile/src/ui/useInbox.ts": "git:136a99c8d4ada2af4e9c6262d69bc915ab32f0c2"
+ },
+ "commit": "a1462db097b94c46d3a9d1c02848081e5cebd30c",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "revisao-seguranca-a1462db.md",
+  "sha256": "bff3bd039d9c195c8381ac11019c78bc90399302c4d127bbfabfc08e182eedf2"
+ },
+ "abertos": {
+  "critico": 0,
+  "alto": 0
+ },
+ "controles": {
+  "autenticacao": "conferido",
+  "autorizacao-por-dono": "conferido",
+  "regra-no-servidor": "conferido",
+  "limite": "conferido",
+  "entrada": "conferido",
+  "segredos": "conferido",
+  "exposicao": "conferido",
+  "backup": "nao-se-aplica"
+ }
+}

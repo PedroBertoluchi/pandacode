@@ -236,14 +236,19 @@ function Meta({ row, project, agents, showComputer, large, sidebar, colors }: { 
   const activity = row.run.activity;
   const grow = large ? undefined : styles.grow;
   if (row.badge === 'working' && (activity || agents)) {
+    const compact = !large && (sidebar || width < 520);
+    const label = activity ? (
+      <Text style={[type.footnote, compact ? styles.activityLine : grow, { color: colors.muted }]} numberOfLines={large ? 3 : compact ? 2 : 1}>{activity}</Text>
+    ) : null;
     return (
       <>
-        <Text style={[type.footnote, grow, { color: colors.muted }]} numberOfLines={large ? 3 : 1}>{activity}</Text>
+        {!compact && label}
         {agents > 0 && (
           <PressScale onPress={() => showAgents(row)} hitSlop={CHIP_HIT_SLOP} accessibilityLabel={`${agents} agent${agents === 1 ? '' : 's'} working. Show agents`}>
             <Chip label={`+${agents} agent${agents === 1 ? '' : 's'}`} style={styles.compactChip} />
           </PressScale>
         )}
+        {compact && label}
       </>
     );
   }
@@ -402,7 +407,7 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sid
           {row.pinned && <Icon ios="pin.fill" android="push_pin" size={11} color={colors.faint} />}
           <HarnessLogo id={task.provider} size={glyph} />
         </View>
-        <View style={large ? styles.stack : styles.line}>
+        <View style={large ? styles.stack : [styles.line, row.badge === 'working' && styles.wrap]}>
           <Status row={row} colors={colors} timingNow={sample?.phase !== 'finished' && sample ? now : undefined} />
           <Meta row={row} project={project} agents={agents} showComputer={showComputer} large={large} sidebar={sidebar} colors={colors} />
         </View>
@@ -473,6 +478,8 @@ const styles = StyleSheet.create({
   selected: { borderRadius: 12, borderCurve: 'continuous' },
   text: { flex: 1, minWidth: 0, gap: 3 },
   line: { flexDirection: 'row', alignItems: 'center', gap: 7, minWidth: 0 },
+  wrap: { flexWrap: 'wrap', rowGap: 3 },
+  activityLine: { flexBasis: '100%' },
   stack: { alignItems: 'flex-start', gap: 3 },
   grow: { flex: 1, minWidth: 0 },
   status: { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 },
