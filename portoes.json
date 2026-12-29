@@ -37,6 +37,7 @@
       "nome": "mobile-nova-tarefa-e-conversa",
       "arquivos": [
         "mobile/src/app/(tabs)/inbox/index.tsx",
+        "mobile/src/app/(tabs)/_layout.tsx",
         "mobile/src/app/_layout.tsx",
         "mobile/src/app/new-task.tsx",
         "mobile/src/app/task/[device]/[session].tsx",
@@ -106,6 +107,7 @@
       "nome": "mobile-nova-tarefa-e-conversa",
       "arquivos": [
         "mobile/src/app/(tabs)/inbox/index.tsx",
+        "mobile/src/app/(tabs)/_layout.tsx",
         "mobile/src/app/_layout.tsx",
         "mobile/src/app/new-task.tsx",
         "mobile/src/app/task/[device]/[session].tsx",
