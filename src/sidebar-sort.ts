@@ -120,8 +120,14 @@ export function projectSections({ projects, tasks, listed, running, stage }: Pro
     if (stage(task) === 'completed') count.finished++; else count.active++;
     counts.set(task.projectId, count);
   }
+  const listedByProject = new Map<string, Session[]>();
+  for (const task of listed) {
+    const rows = listedByProject.get(task.projectId);
+    if (rows) rows.push(task);
+    else listedByProject.set(task.projectId, [task]);
+  }
   return projects
-    .map(project => ({ project, running: 0, active: 0, finished: 0, ...counts.get(project.id), tasks: listed.filter(task => task.projectId === project.id) }))
+    .map(project => ({ project, running: 0, active: 0, finished: 0, ...counts.get(project.id), tasks: listedByProject.get(project.id) ?? [] }))
     .filter(section => section.tasks.length)
     .sort((a, b) => compareProjectName(a.project, b.project));
 }

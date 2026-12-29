@@ -859,8 +859,6 @@ test.describe('group by project', () => {
 });
 
 test('shows the live phase and breaks down the same turn in the inspector', async ({ page }) => {
-  const at = Date.now();
-  await page.clock.setFixedTime(new Date(at));
   await open(page);
   const task = row(page, 'sections-running');
   await task.click();
@@ -883,12 +881,13 @@ test('shows the live phase and breaks down the same turn in the inspector', asyn
   const add = page.locator('#inspector [data-action="inspector-add-tab"]');
   if (!await add.isVisible()) await page.locator('#inspector-toggle').click();
   await add.click();
-  await page.getByRole('menu', { name: 'Open view' }).getByRole('menuitem', { name: 'Time', exact: true }).click();
+  const timeView = page.getByRole('menu', { name: 'Open view' }).getByRole('menuitem', { name: 'Time', exact: true });
+  await timeView.press('Enter');
   const timing = page.locator('#inspector .run-timing-panel');
   await expect(timing.getByText('Agent (est.)', { exact: true })).toBeVisible();
   await page.evaluate(() => (window as any).__previewSetStatus('sections-running', 'idle'));
   await expect(clock).toHaveCount(0);
-  await page.clock.setFixedTime(new Date(at + 5_000));
+  await page.clock.setFixedTime(new Date(Date.now() + 5_000));
   await page.locator('#inspector-toggle').click();
   await page.locator('#inspector-toggle').click();
   await expect(timing.locator('[data-time-value="totalMs"]')).toHaveText('2m 40s');

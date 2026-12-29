@@ -2505,7 +2505,10 @@ function awaitRecovery(id: string, ms: number): void {
   setTimeout(() => { if (recovering.delete(id)) renderComposer(); }, ms + 2000);
   renderComposer();
 }
-function isRunning(id = state.sessionId): boolean { return teamActive(teams.get(id)) || state.streams.has(id) || ['running', 'starting', 'waiting', 'waiting_approval'].includes(taskOf(id)?.status ?? ''); }
+function isRunning(id = state.sessionId, status?: Session['status']): boolean {
+  return teamActive(teams.get(id)) || state.streams.has(id)
+    || ['running', 'starting', 'waiting', 'waiting_approval'].includes(status ?? taskOf(id)?.status ?? '');
+}
 /** A team waiting out its lead's usage limit with nothing at work. It stays active (Stop works, prompts
  *  queue, it retries by itself), so `isRunning` holds; the sidebar and composer say limited, not working. */
 function teamHeld(id = state.sessionId): boolean {
@@ -3226,7 +3229,7 @@ async function adaptPickerToComputer(task: Session, deviceId: string, name: stri
 function taskSignal(s: Session, now: number): { status: string; statusLabel: string; word: string } {
   const live = state.streams.get(s.id), answer = Boolean(live?.inputs.size);
   const approval = Boolean(live?.approvals.size) || s.status === 'waiting_approval';
-  const status = answer || approval || remoteTaskAwaitingDecision(s) ? 'attention' : isRunning(s.id) && !teamHeld(s.id) ? 'running' : limitActive(s, now) ? 'limited' : FAILED_STATUS.has(s.status) ? 'failed' : '';
+  const status = answer || approval || remoteTaskAwaitingDecision(s) ? 'attention' : isRunning(s.id, s.status) && !teamHeld(s.id) ? 'running' : limitActive(s, now) ? 'limited' : FAILED_STATUS.has(s.status) ? 'failed' : '';
   const statusLabel = status === 'attention' ? answer ? 'Needs your answer' : approval ? 'Needs approval' : 'Needs you' : status === 'limited' ? `Usage limit · ${resetLabel(s.limitedUntil, now)}` : status === 'failed' ? s.status === 'interrupted' ? 'Interrupted' : 'Failed' : 'Running';
   // States that need you say so in a word; running shows its clock, the rest their age.
   const reset = status === 'limited' ? limitReset(s.limitedUntil, now) : '';
@@ -3281,7 +3284,7 @@ function renderNavigation(): void {
   const sections = sidebarSections({
     tasks: [...matching].sort(order), stage: taskStage,
     // Work that needs you: running or waiting, stopped by a usage limit, or failed while you were away.
-    active: s => isRunning(s.id) || limitActive(s, now) || failed(s) && seen.has(s.id),
+    active: s => isRunning(s.id, s.status) || limitActive(s, now) || failed(s) && seen.has(s.id),
     selectedId: state.sessionId, hold: sectionHold?.id === state.sessionId ? sectionHold.section : undefined,
   });
   renderBots();
@@ -3329,7 +3332,7 @@ function renderNavigation(): void {
     const tip = `${heading} · ${detail}${clock ? ` · ${escape(clock.label)}` : ''}`;
     // A leader's tip lists its team; its accessible name keeps the row's state and project.
     const leadTip = tree ? escape([leadTipFor(s.title, tree, { model: fallbackModel(s.provider, s.model).name, effort: s.reasoningEffort, context: s.contextUsage }), savedFields].filter(Boolean).join('\n')) : '';
-    const title = escape(s.title), id = escape(s.id), busy = isRunning(s.id) || configuringSession(s.id);
+    const title = escape(s.title), id = escape(s.id), busy = isRunning(s.id, s.status) || configuringSession(s.id);
     // An explicit button name replaces its descendants. Keep the scheduled wake-up as its description.
     const wake = wakeGlyph(s.id).replace('<span ', () => `<span id="task-wake-${id}" `);
     const description = wake ? `aria-describedby="task-wake-${id}"` : 'aria-description="Shift+F10 opens task actions"';
@@ -3348,7 +3351,7 @@ function renderNavigation(): void {
   const filtering = Boolean(state.query.trim());
   if (!filtering) searchFolds.clear();
   const nextLimitedScopes = new Map<string, string[]>();
-  const isClearableLimited = (s: Session) => !webMode && clearableLimit(s, isRunning(s.id), limitActive(s, now));
+  const isClearableLimited = (s: Session) => !webMode && clearableLimit(s, isRunning(s.id, s.status), limitActive(s, now));
   const limitedBlock = (key: string, name: string, limited: Session[]): { html: string; folded: boolean } => {
     if (!limited.length || webMode) return { html: '', folded: false };
     nextLimitedScopes.set(key, limited.map(s => s.id));
@@ -3407,7 +3410,8 @@ function renderNavigation(): void {
     else if (single && filtered) empty = `<section class="task-group folder-group single-project" data-thread-group="project:${escape(filtered.id)}" data-project="${escape(filtered.id)}" aria-label="${escape(filterName)} tasks"><div class="task-list"><div class="no-tasks">No tasks yet</div></div></section>`;
   }
   const grouped = grouping ? [...sections.active, ...sections.review] : [];
-  const projectless = (s: Session) => chatTask(s) || !state.projects.some(p => p.id === s.projectId);
+  const projectIds = grouping ? new Set(state.projects.filter(p => !isChatProject(p)).map(p => p.id)) : undefined;
+  const projectless = (s: Session) => !projectIds?.has(s.projectId);
   const group = (key: string, more: string, label: string, name: string, tasks: Session[]) => {
     const count = tasks.length;
     if (!count) return '';
@@ -3428,7 +3432,7 @@ function renderNavigation(): void {
   };
   const projectGroups = grouping ? projectSections({
     projects: state.projects, tasks: matching.filter(s => !projectless(s)), listed: grouped.filter(s => !projectless(s)),
-    running: s => isRunning(s.id), stage: taskStage,
+    running: s => isRunning(s.id, s.status), stage: taskStage,
   }).map(g => group(`project:${g.project.id}`, g.project.id, `<span class="project-name">${escape(projectTitle(g.project))}</span><span class="project-stats">${g.running} running · ${g.active} active · ${g.finished} finished</span>`, escape(projectTitle(g.project)), g.tasks)).join('')
     + group('chats', 'chats', 'Chats', 'Chats', grouped.filter(projectless)) : '';
   const bodyGroups = grouping ? projectGroups : section('active', 'Active') + section('review', 'Finished');

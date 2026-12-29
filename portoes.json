@@ -90,6 +90,20 @@
           "naoSeAplica": "A regra so vale para o indicador de tarefa rodando durante a resposta; nao ha estado de erro."
         }
       }
+    },
+    {
+      "nome": "tempos-no-pc",
+      "arquivos": ["src/inspector-bar.css"],
+      "estados": {
+        "sucesso": true,
+        "vazio": true,
+        "carregando": {
+          "naoSeAplica": "A aba usa os tempos já recebidos pelo aplicativo e abre sem carregar dados próprios."
+        },
+        "erro": {
+          "naoSeAplica": "A aba não consulta a rede. A perda de conexão preserva a última amostra e mostra o estado offline."
+        }
+      }
     }
   ],
   "jornadas": [
@@ -140,6 +154,12 @@
       ],
       "comando": "npx playwright test tests/turn-card/recovery-wait.spec.ts",
       "teste": "tests/turn-card/recovery-wait.spec.ts::a failed turn waiting to resume keeps Stop and Esc, which cancel it"
+    },
+    {
+      "nome": "tempos-na-barra-lateral",
+      "arquivos": ["src/main.ts", "src/inspector-bar.css", "src/inspector-tabs.ts", "src/redesign/sidebar.css", "src/run-timing-view.ts", "src/sidebar-sort.ts"],
+      "comando": "node --test tests/sidebar-sort.test.mjs tests/inspector-tabs.test.mjs && npx playwright test tests/sidebar-sections.spec.ts --grep \"group by project|shows the live phase\" --workers=1 --retries=0",
+      "teste": "tests/sidebar-sections.spec.ts::shows the live phase and breaks down the same turn in the inspector"
     },
     {
       "nome": "atualizar-so-com-o-pedro-longe",
