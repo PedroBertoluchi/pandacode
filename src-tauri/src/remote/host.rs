@@ -3538,6 +3538,7 @@ fn tasks_list(state: &AppState, limit: usize, remote: Option<&super::Remote>) ->
                 "effort": task.reasoning_effort,
                 "mode": task.mode,
                 "pinned": task.pinned,
+                "createdAt": task.created_at,
                 "updatedAt": task.updated_at,
                 "lastPromptAt": task.last_prompt_at,
                 "pending": pending_by_session.get(&task.id).cloned().unwrap_or_default(),
@@ -4155,45 +4156,54 @@ fn add_run_timings(tasks: &mut [Value], timings: &HashMap<String, super::run_tim
     }
 }
 
+pub(super) fn timing_event(session_id: &str, timing: &Value) -> Value {
+    json!({"sessionId": session_id, "kind": "run_timing", "text": "", "data": timing})
+}
+
 pub(super) fn run_started(app: &tauri::AppHandle, session_id: &str, run_id: &str, started: Instant) {
     let Some(state) = app.try_state::<super::Remote>() else { return };
-    let timing = {
+    let (timing, hosting) = {
         let mut inner = state.lock();
-        if !inner.settings.host_enabled {
-            return;
-        }
         let started_at = crate::storage::now().saturating_sub(started.elapsed().as_millis() as i64);
-        inner.run_timings.start(session_id, run_id, started, started_at)
+        let timing = inner.run_timings.start(session_id, run_id, started, started_at);
+        (timing, inner.settings.host_enabled)
     };
     if let Some(timing) = timing {
-        journaled(app, session_id, json!({"sessionId": session_id, "kind": "run_timing", "text": "", "data": timing}), Queue::Event);
+        let event = timing_event(session_id, &json!(timing));
+        let _ = app.emit("agent-event", &event);
+        if hosting {
+            journaled(app, session_id, event, Queue::Event);
+        }
     }
 }
 
 /// Numbers an event, keeps it for viewers that come back, and queues it for every device
-/// mirroring its task. Called on the agent-event hot path: nothing is cloned unless
-/// someone follows (or followed) this task.
+/// mirroring its task. The raw event is only serialized if a viewer follows its task.
 pub(crate) fn agent_event(app: &tauri::AppHandle, event: &AgentEvent) {
     let Some(state) = app.try_state::<super::Remote>() else { return };
-    let delay = {
+    let (timing, delay, following) = {
         let mut inner = state.lock();
-        let timing = inner.run_timings.apply(event, Instant::now());
+        let timing = inner.run_timings.apply(event, Instant::now())
+            .map(|sample| timing_event(&event.session_id, &json!(sample)));
         if followed(&inner, &event.session_id).is_none() {
             inner.journal.unseen(&event.session_id);
-            return;
+            (timing, None, false)
+        } else if let Ok(value) = serde_json::to_value(event) {
+            let delay = journal_and_enqueue(&mut inner, &event.session_id, value, Queue::Event);
+            let timing_delay = timing.as_ref().cloned()
+                .and_then(|sample| journal_and_enqueue(&mut inner, &event.session_id, sample, Queue::Event));
+            (timing, delay.or(timing_delay), true)
+        } else {
+            (timing, None, false)
         }
-        let Ok(value) = serde_json::to_value(event) else { return };
-        let delay = journal_and_enqueue(&mut inner, &event.session_id, value, Queue::Event);
-        let timing_delay = timing.and_then(|timing| {
-            let value = json!({"sessionId": event.session_id, "kind": "run_timing", "text": "", "data": timing});
-            journal_and_enqueue(&mut inner, &event.session_id, value, Queue::Event)
-        });
-        delay.or(timing_delay)
     };
+    if let Some(timing) = timing {
+        let _ = app.emit("agent-event", timing);
+    }
     if let Some(delay) = delay {
         tauri::async_runtime::spawn(flush(app.clone(), delay));
     }
-    if matches!(event.kind.as_str(), "approval" | "input_request") && wants_notify(app) {
+    if following && matches!(event.kind.as_str(), "approval" | "input_request") && wants_notify(app) {
         let _ = super::socket::relay(app, notify_frame("waiting", 1));
     }
 }
@@ -4202,7 +4212,9 @@ pub(crate) fn agent_event(app: &tauri::AppHandle, event: &AgentEvent) {
 pub(crate) fn run_finished(app: &tauri::AppHandle, session_id: &str, run_id: &str, successful: bool, stopped: bool, text: &str) {
     let mut value = json!({"sessionId": session_id, "successful": successful, "stopped": stopped, "text": text});
     if let Some(timing) = app.try_state::<super::Remote>().and_then(|state| state.lock().run_timings.finish(session_id, run_id, Instant::now())) {
-        value["runTiming"] = json!(timing);
+        let timing = json!(timing);
+        let _ = app.emit("agent-event", timing_event(session_id, &timing));
+        value["runTiming"] = timing;
     }
     journaled(app, session_id, value, Queue::Finished);
     if wants_notify(app) {

@@ -857,3 +857,45 @@ test.describe('group by project', () => {
     expect(await ids(page, 'active')).toEqual(['sections-running', 'sections-limited']);
   });
 });
+
+test('shows the live phase and breaks down the same turn in the inspector', async ({ page }) => {
+  const at = Date.now();
+  await page.clock.setFixedTime(new Date(at));
+  await open(page);
+  const task = row(page, 'sections-running');
+  await task.click();
+  const clock = task.locator('.task-runtime');
+  const startedAt = Date.now() - 180_000;
+  const sample = (phase: 'model' | 'tool' | 'decision' | 'finished', totalMs: number) => page.evaluate(data => {
+    (window as any).__previewEmit('agent-event', { sessionId: 'sections-running', kind: 'run_timing', text: '', data });
+  }, { phase, startedAt, totalMs, toolMs: 45_000, modelMs: 60_000, decisionMs: 15_000, toolName: 'cargo test' });
+
+  await sample('model', 145_000);
+  await expect(clock).toHaveAttribute('data-timing-phase', 'model');
+  await expect(task).toHaveAccessibleName(/Agent/);
+  await sample('tool', 150_000);
+  await expect(clock).toHaveAttribute('data-timing-phase', 'tool');
+  await expect(task).toHaveAccessibleName(/Tool.*cargo test/);
+  await sample('decision', 160_000);
+  await expect(clock).toHaveAttribute('data-timing-phase', 'decision');
+  await expect(task).toHaveAccessibleName(/Your decision/);
+
+  const add = page.locator('#inspector [data-action="inspector-add-tab"]');
+  if (!await add.isVisible()) await page.locator('#inspector-toggle').click();
+  await add.click();
+  await page.getByRole('menu', { name: 'Open view' }).getByRole('menuitem', { name: 'Time', exact: true }).click();
+  const timing = page.locator('#inspector .run-timing-panel');
+  await expect(timing.getByText('Agent (est.)', { exact: true })).toBeVisible();
+  await page.evaluate(() => (window as any).__previewSetStatus('sections-running', 'idle'));
+  await expect(clock).toHaveCount(0);
+  await page.clock.setFixedTime(new Date(at + 5_000));
+  await page.locator('#inspector-toggle').click();
+  await page.locator('#inspector-toggle').click();
+  await expect(timing.locator('[data-time-value="totalMs"]')).toHaveText('2m 40s');
+  await sample('finished', 180_000);
+  await expect(timing.locator('[data-time-value="toolMs"]')).toHaveText('45s');
+  await expect(timing.locator('[data-time-value="modelMs"]')).toHaveText('1m 0s');
+  await expect(timing.locator('[data-time-value="decisionMs"]')).toHaveText('15s');
+  await expect(timing.locator('[data-time-value="otherMs"]')).toHaveText('1m 0s');
+  await expect(timing.locator('[data-time-value="totalMs"]')).toHaveText('3m 0s');
+});

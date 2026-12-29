@@ -316,35 +316,79 @@ export function filterInbox(inbox: Inbox, bots: readonly BotRow[], { query = '',
 }
 
 export type SectionId = Section | 'bots';
-const ORDER: readonly SectionId[] = ['needs', 'running', 'attention', 'recent', 'unsent', 'bots', 'snoozed', 'settled', 'archived'];
-const FOLDED: ReadonlySet<SectionId> = new Set(['snoozed', 'settled', 'archived']);
+export type InboxGroupId = SectionId | 'chats' | `project/${string}`;
+export type InboxHeadSection = SectionId | 'project' | 'chats';
+const PROJECT_SECTIONS = ['needs', 'running', 'attention', 'recent', 'settled'] as const;
+const projectNames = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 
-/** A list item is one slice of a section's card (`first`/`last` in its inner card), so the list stays
- * virtualised. Keys don't name the section, so a row changing sections travels as the same cell.
- * `open`: undefined when the section doesn't fold. `computer`: the one computer all its rows are on, said once on the head. */
+export const groupOpenByDefault = (group: InboxGroupId) => group === 'chats' || group.startsWith('project/');
+
 export type InboxItem =
-  | { type: 'head'; key: string; section: SectionId; count: number; open?: boolean; computer?: string; timed?: readonly InboxRow[] }
-  | { type: 'row'; key: string; section: Section; row: InboxRow; first: boolean; last: boolean; position: number; showComputer: boolean }
+  | { type: 'head'; key: string; group: InboxGroupId; section: InboxHeadSection; count: number; open?: boolean; title?: string; computer?: string; timed?: readonly InboxRow[] }
+  | { type: 'row'; key: string; group: InboxGroupId; section: Section; row: InboxRow; first: boolean; last: boolean; position: number; showComputer: boolean }
   | { type: 'bot'; key: string; row: BotRow; first: boolean; last: boolean; position: number; showComputer: boolean };
 
-/** The flat list for the inbox and the sidebar. `open`: which folded sections show their rows, or 'all' (nothing folds). */
-export function inboxItems(inbox: Inbox, bots: readonly BotRow[], open: Partial<Record<SectionId, boolean>> | 'all'): InboxItem[] {
-  const listed = new Set([...bots, ...Object.values(inbox).flat()].map(r => r.deviceId));
-  return ORDER.flatMap((section): InboxItem[] => {
-    const rows = section === 'bots' ? bots : inbox[section];
-    if (!rows.length) return [];
-    const folds = open !== 'all' && FOLDED.has(section);
-    const shown = !folds || !!open[section];
-    const oneHere = new Set(rows.map(r => r.deviceId)).size === 1;
-    const computer = listed.size > 1 && oneHere ? rows[0].computer : undefined;
-    const timed = section === 'running' || section === 'needs' ? inbox[section] : undefined;
-    const head: InboxItem = { type: 'head', key: `h/${section}`, section, count: rows.length, open: folds ? shown : undefined, computer, ...(timed ? { timed } : {}) };
-    if (!shown) return [head];
-    const shared = (i: number) => ({ position: i, first: i === 0, last: i === rows.length - 1, showComputer: listed.size > 1 && !oneHere });
-    return [head, ...(section === 'bots'
-      ? bots.map((row, i): InboxItem => ({ type: 'bot', key: row.key, row, ...shared(i) }))
-      : inbox[section].map((row, i): InboxItem => ({ type: 'row', key: row.key, section, row, ...shared(i) })))];
-  });
+type ProjectRow = { row: InboxRow; section: Section };
+const createdAt = (task: TaskSummary) => task.createdAt ?? task.updatedAt;
+function byStart({ row: a }: ProjectRow, { row: b }: ProjectRow): number {
+  return (b.task.lastPromptAt ?? createdAt(b.task)) - (a.task.lastPromptAt ?? createdAt(a.task))
+    || createdAt(b.task) - createdAt(a.task) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
+
+export function inboxItems(inbox: Inbox, bots: readonly BotRow[], open: Partial<Record<InboxGroupId, boolean>> | 'all'): InboxItem[] {
+  const devices = new Set(bots.map(row => row.deviceId));
+  for (const rows of Object.values(inbox)) for (const row of rows) devices.add(row.deviceId);
+  const multiple = devices.size > 1;
+  const projects = new Map<InboxGroupId, { title: string; rows: ProjectRow[] }>();
+  const chats: ProjectRow[] = [];
+  for (const section of PROJECT_SECTIONS) for (const row of inbox[section]) {
+    if (row.task.chat || !row.task.projectId) {
+      chats.push({ section, row });
+      continue;
+    }
+    const key: InboxGroupId = `project/${row.deviceId}/${row.task.projectId}`;
+    let project = projects.get(key);
+    if (!project) {
+      project = { title: row.task.projectName || 'Project', rows: [] };
+      projects.set(key, project);
+    }
+    project.rows.push({ section, row });
+  }
+
+  const items: InboxItem[] = [];
+  const append = (group: InboxGroupId, section: InboxHeadSection, rows: readonly ProjectRow[], foldable: boolean, title?: string) => {
+    if (!rows.length) return;
+    const shown = !foldable || open === 'all' || (open[group] ?? groupOpenByDefault(group));
+    const headDevice = rows[0].row.deviceId;
+    const oneComputer = !multiple || rows.every(({ row }) => row.deviceId === headDevice);
+    const ordered = shown && (section === 'project' || section === 'chats');
+    const active = ordered ? rows.filter(({ row }) => BUSY_BADGES.has(row.badge)).sort(byStart) : [];
+    const timed = active.map(({ row }) => row);
+    const listed = active.length ? [...active, ...rows.filter(({ row }) => !BUSY_BADGES.has(row.badge))] : rows;
+    items.push({ type: 'head', key: `h/${group}`, group, section, ...(title ? { title } : {}), count: rows.length,
+      open: foldable && open !== 'all' ? shown : undefined, computer: multiple && oneComputer ? rows[0].row.computer : undefined,
+      ...(timed?.length ? { timed } : {}) });
+    if (!shown) return;
+    for (const [position, entry] of listed.entries()) {
+      items.push({ type: 'row', key: entry.row.key, group, ...entry, position,
+        first: position === 0, last: position === rows.length - 1, showComputer: !oneComputer });
+    }
+  };
+
+  for (const [key, project] of [...projects].sort(([a, x], [b, y]) => projectNames.compare(x.title, y.title) || (a < b ? -1 : a > b ? 1 : 0))) {
+    append(key, 'project', project.rows, true, project.title);
+  }
+  append('chats', 'chats', chats, true);
+  append('unsent', 'unsent', inbox.unsent.map(row => ({ row, section: 'unsent' })), false);
+  if (bots.length) {
+    const oneComputer = !multiple || bots.every(row => row.deviceId === bots[0].deviceId);
+    items.push({ type: 'head', key: 'h/bots', group: 'bots', section: 'bots', count: bots.length, computer: multiple && oneComputer ? bots[0].computer : undefined });
+    for (const [position, row] of bots.entries()) items.push({ type: 'bot', key: row.key, row, position, first: position === 0, last: position === bots.length - 1, showComputer: !oneComputer });
+  }
+  for (const section of ['snoozed', 'archived'] as const) {
+    append(section, section, inbox[section].map(row => ({ row, section })), true);
+  }
+  return items;
 }
 
 /** What the tab and app icon badges count: everything under Needs you (snoozed rows have left it). */

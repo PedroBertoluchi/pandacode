@@ -9,7 +9,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Platform, RefreshControl, StyleSheet, View, type NativeSyntheticEvent, type TextInputChangeEvent } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { emptyCopy, filterInbox, inboxItems, type InboxItem, type SectionId } from '../../../store/inbox.ts';
+import { emptyCopy, filterInbox, inboxItems, type InboxItem } from '../../../store/inbox.ts';
 import { BotRow } from '../../../ui/BotRow.tsx';
 import { Brand } from '../../../ui/brand/Brand.tsx';
 import { contentShown, useIntro } from '../../../ui/splash/handoff.ts';
@@ -45,15 +45,14 @@ function Inbox() {
   useFocusEffect(useCallback(() => { void load(); }, [load]));
   const refresh = useCallback(async () => { setRefreshing(true); await load(); setRefreshing(false); }, [load]);
 
-  const foldsShown = JSON.stringify(folds.shown);
   const { items, projectRows } = useMemo(() => {
     const shown = filterInbox(inbox, bots, { query, computer });
     const { unsent: _unsent, ...listed } = shown.inbox;
     return {
-      items: inboxItems(shown.inbox, shown.bots, query.trim() ? 'all' : JSON.parse(foldsShown) as Record<SectionId, boolean>),
+      items: inboxItems(shown.inbox, shown.bots, query.trim() ? 'all' : folds.shown),
       projectRows: Object.values(listed).flat(),
     };
-  }, [inbox, bots, query, computer, foldsShown]);
+  }, [inbox, bots, query, computer, folds.shown]);
   // Conversation text from computers that search it, under the title matches (not repeating them).
   const titled = useMemo(() => new Set(items.flatMap(item => (item.type === 'row' ? [item.row.key] : []))), [items]);
   const conversations = useThreadSearch(query, computer, titled);
@@ -67,11 +66,11 @@ function Inbox() {
   const edge = useScrollEdge({ js: true });
 
   const render = ({ item, index }: { item: InboxItem; index: number }) => {
-    if (item.type === 'head') return <SectionHead section={item.section} count={item.count} timed={item.timed} open={item.open && !folds.closing(item.section)} computer={item.computer} entering={underIntro ? undefined : stagger(index)} onToggle={() => folds.toggle(item.section)} />;
+    if (item.type === 'head') return <SectionHead section={item.section} title={item.title} count={item.count} timed={item.timed} open={item.open && !folds.closing(item.group)} computer={item.computer} entering={underIntro ? undefined : stagger(index)} onToggle={() => folds.toggle(item.group)} />;
     // A row of a folded section only mounts when that section opens: they come in as a short cascade.
-    const entering = item.type === 'row' && folds.shown[item.section] ? enter(item.position) : underIntro ? undefined : stagger(index);
+    const entering = item.type === 'row' && folds.shown[item.group] ? enter(item.position) : underIntro ? undefined : stagger(index);
     return (
-      <CardSlice first={item.first} last={item.last} attention={item.type === 'row' && item.section === 'needs'} leaving={item.type === 'row' && folds.closing(item.section)} entering={entering}>
+      <CardSlice first={item.first} last={item.last} attention={item.type === 'row' && item.section === 'needs'} leaving={item.type === 'row' && folds.closing(item.group)} entering={entering}>
         {item.type === 'bot'
           ? <BotRow row={item.row} showComputer={item.showComputer} minute={minute} />
           : <InboxRow row={item.row} snoozed={item.section === 'snoozed'} showComputer={item.showComputer} minute={minute} />}

@@ -1,17 +1,17 @@
 // The pieces of a section's card for the virtualised inbox and sidebar lists: each list item draws
 // one slice (head, or a row inside the inner card), so a section is never one giant view. Also the
 // banners, the computer filter chip and the first-load skeleton they share.
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { StyleSheet, Text, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { FadeIn, useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withSpring, withTiming, ZoomIn } from 'react-native-reanimated';
-import type { InboxRow, SectionId } from '../store/inbox.ts';
+import { groupOpenByDefault, type InboxGroupId, type InboxHeadSection, type InboxRow } from '../store/inbox.ts';
 import { SectionTiming } from './RunTiming.tsx';
 import { useColors } from './theme.ts';
 import { AnimatedNumber, Banner, Chevron, Chip, crossFadeIn, crossFadeOut, EXIT_MS, geometry, PressScale, Skeleton, springs, type } from './ds/index.ts';
 
 /** A head's id: an inbox section, or the conversation search's hits under them (SearchResults.tsx). */
-export type HeadId = SectionId | 'conversations';
-const TITLES: Record<HeadId, string> = { conversations: 'In conversations', bots: 'Bots', running: 'Running', needs: 'Needs you', attention: 'Other status', recent: 'Recent', unsent: 'Unsent', snoozed: 'Snoozed', settled: 'Settled', archived: 'Archived' };
+export type HeadId = InboxHeadSection | 'conversations';
+const TITLES: Record<HeadId, string> = { conversations: 'In conversations', project: 'Project', chats: 'Chats', bots: 'Bots', running: 'Running', needs: 'Needs you', attention: 'Other status', recent: 'Recent', unsent: 'Unsent', snoozed: 'Snoozed', settled: 'Settled', archived: 'Archived' };
 const RETRY = 'Retry';
 /** Rows wait this long to light up, so starting a scroll doesn't flinch them. */
 export const ROW_PRESS_DELAY_MS = 90;
@@ -62,24 +62,26 @@ export function TravelCell({ onLayout, style, children }: { onLayout?: (event: L
  */
 export function useFolds() {
   const reduced = useReducedMotion();
-  const [folds, setFolds] = useState<Partial<Record<SectionId, 'open' | 'closing'>>>({});
-  const timer = useRef<Partial<Record<SectionId, ReturnType<typeof setTimeout>>>>({});
+  const [folds, setFolds] = useState<Partial<Record<InboxGroupId, 'open' | 'closing' | 'closed'>>>({});
+  const timer = useRef<Partial<Record<InboxGroupId, ReturnType<typeof setTimeout>>>>({});
   useEffect(() => {
     const timers = timer.current;
     return () => Object.values(timers).forEach(clearTimeout);
   }, []);
-  const set = (section: SectionId, value?: 'open' | 'closing') => setFolds(now => ({ ...now, [section]: value }));
-  const toggle = (section: SectionId) => {
-    clearTimeout(timer.current[section]);
-    if (folds[section] !== 'open') return set(section, 'open');
-    if (reduced) return set(section);
-    set(section, 'closing');
-    timer.current[section] = setTimeout(() => set(section), EXIT_MS);
+  const set = (group: InboxGroupId, value: 'open' | 'closing' | 'closed') => setFolds(now => ({ ...now, [group]: value }));
+  const toggle = (group: InboxGroupId) => {
+    clearTimeout(timer.current[group]);
+    const open = folds[group] === 'open' || (folds[group] === undefined && groupOpenByDefault(group));
+    if (!open) return set(group, 'open');
+    if (reduced) return set(group, 'closed');
+    set(group, 'closing');
+    timer.current[group] = setTimeout(() => set(group, 'closed'), EXIT_MS);
     return undefined;
   };
-  const shown = Object.fromEntries(Object.entries(folds).map(([section, value]) => [section, !!value]));
-  return { shown, toggle, closing: (section: SectionId) => folds[section] === 'closing' };
+  const shown = useMemo(() => Object.fromEntries(Object.entries(folds).map(([group, value]) => [group, value !== 'closed'])), [folds]);
+  return { shown, toggle, closing: (group: InboxGroupId) => folds[group] === 'closing' };
 }
+
 
 /**
  * The outer card's shadow for one slice. An outset shadow never paints inside its own box, and the
@@ -117,7 +119,7 @@ function Count({ value, color }: { value: number; color: string }) {
 }
 
 /** A section's head: the top of its outer card, or all of it while folded. `open` undefined: doesn't fold. */
-export function SectionHead({ section, count, open, computer, onToggle, entering, timed }: { section: HeadId; timed?: readonly InboxRow[]; count: number; open?: boolean; computer?: string; onToggle?: () => void; entering?: Entering }) {
+export function SectionHead({ section, title, count, open, computer, onToggle, entering, timed }: { section: HeadId; title?: string; timed?: readonly InboxRow[]; count: number; open?: boolean; computer?: string; onToggle?: () => void; entering?: Entering }) {
   const colors = useColors();
   const closed = open === false;
   const rounding = useSharedValue(closed ? 1 : 0);
@@ -126,15 +128,15 @@ export function SectionHead({ section, count, open, computer, onToggle, entering
   const body = (
     <>
       {/* The computer reads as where, joined to the title; the count keeps the right edge. */}
-      <Text numberOfLines={1} style={[type.subhead, styles.headTitle, { color: colors.muted }]}>
-        {TITLES[section]}
+      <Text numberOfLines={1} style={[title ? type.subheadMedium : type.subhead, styles.headTitle, { color: title ? colors.text : colors.muted }]}>
+        {title ?? TITLES[section]}
         {!!computer && <Text style={{ color: colors.faint }}>{` · ${computer}`}</Text>}
       </Text>
       <Count value={count} color={colors.faint} />
       {open !== undefined && <Chevron expanded={open} />}
     </>
   );
-  const label = [TITLES[section], count, computer].filter(v => v !== undefined).join(', ');
+  const label = [title ?? TITLES[section], count, computer].filter(v => v !== undefined).join(', ');
   return (
     <Animated.View entering={entering ?? crossFadeIn} style={[styles.head, closed && styles.headClosed, { backgroundColor: colors.card, borderColor: colors.border }, corners]}>
       <SliceShadow top bottom={closed} />

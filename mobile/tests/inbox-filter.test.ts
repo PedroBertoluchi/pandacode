@@ -28,14 +28,52 @@ test('the computer filter keeps an offline host\'s cached rows and its bots only
   assert.equal(filterInbox(inbox, bots, { query: '  ' }).inbox, inbox);
 });
 
-test('items slice sections into card pieces and fold Settled until opened', () => {
-  const inbox = sections({ mac: [task('a'), task('b'), task('old', { updatedAt: NOW - SETTLED_MS - 1 })] });
-  const closed = inboxItems(inbox, [], {});
-  assert.deepEqual(closed.map(i => (i.type === 'row' ? [i.first, i.last] : i.key)), ['h/recent', [true, false], [false, true], 'h/settled']);
-  assert.deepEqual(closed.at(-1), { type: 'head', key: 'h/settled', section: 'settled', count: 1, open: false, computer: undefined });
-  const opened = inboxItems(inbox, [], { settled: true });
-  assert.deepEqual(opened.slice(-2).map(i => i.key), ['h/settled', 'mac/old']);
+test('project folders include old stopped tasks and can be collapsed', () => {
+  const inbox = sections({ mac: [task('a'), task('b'), task('old', { status: 'stopped', updatedAt: NOW - SETTLED_MS - 1 })] });
+  const open = inboxItems(inbox, [], {});
+  const folder = open.find(i => i.type === 'head');
+  assert.equal(folder?.section, 'project');
+  assert.equal(folder?.count, 3);
+  assert.deepEqual(open.slice(1).map(i => i.type === 'row' && [i.key, i.first, i.last]), [
+    ['mac/a', true, false], ['mac/b', false, false], ['mac/old', false, true],
+  ]);
+  assert.deepEqual(inboxItems(inbox, [], { 'project/mac/p': false }).map(i => i.key), ['h/project/mac/p']);
   assert.equal(inboxItems(inbox, [], 'all').at(-1)?.key, 'mac/old');
+});
+
+test('project names stay in desktop order when activity changes', () => {
+  const first = task('first', { projectId: 'p10', projectName: 'Projeto 10', status: 'running' });
+  const stopped = task('stopped', { projectId: 'p2', projectName: 'Projeto 2', status: 'stopped', updatedAt: NOW - SETTLED_MS - 1 });
+  const chat = task('chat', { chat: true });
+  const keys = (rows: TaskSummary[]) => inboxItems(sections({ mac: rows }), [], {}).filter(i => i.type === 'head').map(i => i.key);
+  const expected = ['h/project/mac/p2', 'h/project/mac/p10', 'h/chats'];
+  assert.deepEqual(keys([first, stopped, chat]), expected);
+  assert.deepEqual(keys([{ ...first, status: 'stopped' }, { ...stopped, status: 'running', updatedAt: NOW }, chat]), expected);
+});
+
+test('active rows within a project follow the desktop start order', () => {
+  const inbox = sections({ mac: [
+    task('older', { status: 'waiting', lastPromptAt: NOW - 200_000, pending: [{ kind: 'approval', requestId: 'approval', text: 'Approve the task' }] }),
+    task('newer', { status: 'running', lastPromptAt: NOW - 10_000 }),
+  ] });
+  assert.deepEqual(inboxItems(inbox, [], {}).filter(i => i.type === 'row').map(i => i.key), ['mac/newer', 'mac/older']);
+});
+
+test('both project and chat summaries retain unmeasured active rows', () => {
+  const runTiming = { startedAt: NOW - 3000, phase: 'tool', totalMs: 3000, toolMs: 2000, modelMs: 1000, decisionMs: 0 };
+  const inbox = sections({ mac: [
+    task('project-timed', { status: 'running', runTiming }),
+    task('project-unmeasured', { status: 'running' }),
+    task('chat-timed', { chat: true, status: 'running', runTiming }),
+    task('chat-unmeasured', { chat: true, status: 'running' }),
+  ] });
+  const headings = inboxItems(inbox, [], {}).flatMap(i => i.type === 'head'
+    ? [[i.key, i.timed?.map(row => row.task.sessionId)]]
+    : []);
+  assert.deepEqual(headings, [
+    ['h/project/mac/p', ['project-timed', 'project-unmeasured']],
+    ['h/chats', ['chat-timed', 'chat-unmeasured']],
+  ]);
 });
 
 test('Updating only while a list can arrive', () => {
@@ -106,13 +144,15 @@ test('a branch chip shows only when the meta line has room for it', () => {
   assert.equal(branchFits(parts, 298, 3), false);
 });
 
-test('a section all on one computer says so on its head; mixed sections say it per row; one computer says nothing', () => {
+test('project ids on different computers are distinct and name their computer once', () => {
   const inbox = sections({ mac: [task('f', { status: 'failed' }), task('a')], air: [task('b')] });
   const items = inboxItems(inbox, [], {});
-  const headComputer = (id: string) => items.flatMap(i => (i.type === 'head' && i.section === id ? [i.computer] : []))[0];
-  assert.equal(headComputer('attention'), 'Studio');
-  assert.equal(headComputer('recent'), undefined);
-  assert.deepEqual(items.filter(i => i.type === 'row').map(i => i.type === 'row' && [i.key, i.showComputer]), [['mac/f', false], ['mac/a', true], ['air/b', true]]);
+  assert.deepEqual(items.flatMap(i => i.type === 'head' ? [[i.key, i.computer]] : []), [
+    ['h/project/air/p', 'Air'], ['h/project/mac/p', 'Studio'],
+  ]);
+  assert.deepEqual(items.flatMap(i => i.type === 'row' ? [[i.key, i.showComputer]] : []), [
+    ['air/b', false], ['mac/f', false], ['mac/a', false],
+  ]);
   const solo = inboxItems(sections({ mac: [task('f', { status: 'failed' }), task('a')] }), [], {});
   assert.ok(solo.every(i => (i.type === 'head' ? i.computer === undefined : !i.showComputer)));
 });

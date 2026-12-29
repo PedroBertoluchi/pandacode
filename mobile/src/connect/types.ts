@@ -12,7 +12,7 @@ export type TaskStatus = 'idle' | 'running' | 'waiting' | 'interrupted' | 'faile
 export interface TaskSummary extends HostActivity {
   sessionId: string; title: string; status: TaskStatus; projectId: string; projectName: string;
   provider: string; model: string; effort: string | null; mode: string; pinned: boolean;
-  updatedAt: number; lastPromptAt: number | null; branch?: string; chat?: boolean;
+  createdAt?: number; updatedAt: number; lastPromptAt: number | null; branch?: string; chat?: boolean;
   /** The desktop's task stage (`completed` once settled) and its legacy archive flag, from newer hosts. */
   stage?: string; archived?: boolean;
   /** A bot's conversation: listed under Bots, not its project. */

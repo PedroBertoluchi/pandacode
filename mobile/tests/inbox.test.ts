@@ -213,7 +213,7 @@ test('Archived folds last, newest first, and a snooze or phone pin does not pull
   assert.deepEqual(ids(inbox.recent), ['phonePinned', 'live']);
   assert.deepEqual(inbox.snoozed, []);
   const folded = inboxItems(inbox, [], {});
-  assert.deepEqual(folded.slice(-1), [{ type: 'head', key: 'h/archived', section: 'archived', count: 3, open: false, computer: undefined }]);
+  assert.deepEqual(folded.slice(-1), [{ type: 'head', key: 'h/archived', section: 'archived', group: 'archived', count: 3, open: false, computer: undefined }]);
   const opened = inboxItems(inbox, [], { archived: true });
   assert.deepEqual(opened.filter(i => i.type === 'row' && i.section === 'archived').map(i => i.key), ['mac/newer', 'mac/snoozedDone', 'mac/older']);
   // A search opens every section, Archived included.

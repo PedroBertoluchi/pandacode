@@ -1,5 +1,3 @@
-import type { InboxRow } from './inbox.ts';
-
 const PHASES = ['tool', 'model', 'decision', 'other', 'finished'] as const;
 type Phase = typeof PHASES[number];
 
@@ -52,16 +50,26 @@ export function acceptTiming(previous: Timing | undefined, raw: unknown, receive
   return timing;
 }
 
+export function elapsedAt(timing: Timing, now: number, online: boolean): number {
+  return timing.totalMs + (online && timing.phase !== 'finished' ? Math.max(0, now - timing.receivedAt) : 0);
+}
+
 export function timesAt(timing: Timing, now: number, online: boolean): Times {
-  const extra = online && timing.phase !== 'finished' ? Math.max(0, now - timing.receivedAt) : 0;
+  const totalMs = elapsedAt(timing, now, online);
+  const extra = totalMs - timing.totalMs;
   const toolMs = timing.toolMs + (timing.phase === 'tool' ? extra : 0);
   const modelMs = timing.modelMs + (timing.phase === 'model' ? extra : 0);
   const decisionMs = timing.decisionMs + (timing.phase === 'decision' ? extra : 0);
-  const totalMs = timing.totalMs + extra;
   return { toolMs, modelMs, decisionMs, totalMs, otherMs: totalMs - toolMs - modelMs - decisionMs };
 }
 
-export type TimedRow = Pick<InboxRow, 'task' | 'run' | 'deviceId' | 'computer' | 'online'>;
+export interface TimedRow {
+  task: { projectId: string; projectName: string; sessionId: string; chat?: boolean };
+  run: { timing?: Timing };
+  deviceId: string;
+  computer: string;
+  online: boolean;
+}
 const emptyTimes = (): Times => ({ toolMs: 0, modelMs: 0, decisionMs: 0, totalMs: 0, otherMs: 0 });
 export interface Totals { count: number; measured: number; times: Times }
 

@@ -227,6 +227,7 @@ import type { LocalMonitorPreferences } from './local-models-types';
 import type { ChangesView } from './changes-view';
 import { COMMIT_PROVIDERS, includeUnstaged, readChoice, supportsCommitMessages } from './commit-message';
 import { INSPECTOR_VIEWS, closeTab, closedViews, loadTabs, openTab, sameTabs, saveTabs, threadDefault, type InspectorView } from './inspector-tabs';
+import { paintRunTimingPanel, receiveRunTiming, runTiming, taskRunClock, updateTaskRunClock } from './run-timing-view';
 import { TailText } from './tail-text';
 import { noteChangedPaths, noteDiffThread, preloadDiffsAfterPaint, preloadDiffsWhenWanted } from './diff-prefetch';
 import { applyRestoredDraft } from './composer-restore';
@@ -258,10 +259,10 @@ const INSPECTOR_AVAILABLE = INSPECTOR_VIEWS.filter(view => view !== 'vm' || isMa
 let inspectorTabs = loadTabs(localStorage, INSPECTOR_AVAILABLE);
 /** Inspector tabs only. Open files live in the floating editor, not in this strip. */
 type PanelView = InspectorView;
-const INSPECTOR_TITLES: Record<InspectorView, string> = { files: 'Files', search: 'Search', changes: 'Changes', browser: 'Browser', pull: 'Pull request', simulator: 'Simulators', vm: 'Virtual machines', design: 'Design', btw: 'By the way' };
+const INSPECTOR_TITLES: Record<InspectorView, string> = { files: 'Files', search: 'Search', changes: 'Changes', browser: 'Browser', pull: 'Pull request', simulator: 'Simulators', vm: 'Virtual machines', design: 'Design', btw: 'By the way', time: 'Time' };
 const INSPECTOR_TIPS: Partial<Record<InspectorView, string>> = { simulator: 'iOS & Android simulators', btw: 'By the way: a side thread' };
-const INSPECTOR_ICONS: Record<InspectorView, string> = { files: 'file', search: 'search', changes: 'branch', browser: 'globe', pull: 'pull', simulator: 'phone', vm: 'monitor', design: 'sketch', btw: 'chat' };
-const INSPECTOR_ACTIONS: Record<InspectorView, string> = { files: 'tab-files', search: 'tab-search', changes: 'tab-changes', browser: 'browser', pull: 'tab-pull', simulator: 'tab-simulator', vm: 'tab-vm', design: 'tab-design', btw: 'tab-btw' };
+const INSPECTOR_ICONS: Record<InspectorView, string> = { files: 'file', search: 'search', changes: 'branch', browser: 'globe', pull: 'pull', simulator: 'phone', vm: 'monitor', design: 'sketch', btw: 'chat', time: 'clock' };
+const INSPECTOR_ACTIONS: Record<InspectorView, string> = { files: 'tab-files', search: 'tab-search', changes: 'tab-changes', browser: 'browser', pull: 'tab-pull', simulator: 'tab-simulator', vm: 'tab-vm', design: 'tab-design', btw: 'tab-btw', time: 'tab-time' };
 const state = {
   projects: [] as Project[], sessions: [] as Session[], providers: [] as Provider[],
   projectId: '', sessionId: '', messages: [] as Message[], messagesLoading: false, messagesError: '', streams: new Map<string, Stream>(),
@@ -3298,15 +3299,18 @@ function renderNavigation(): void {
     const indicator = status || (unread ? 'unread' : '');
     const label = status ? statusLabel : unread ? 'Unread' : '';
     const mark = indicator ? `<span class="task-indicator ${indicator}" role="img" aria-label="${escape(label)}"></span>` : '<span class="task-indicator" aria-hidden="true"></span>';
-    const startedAt = state.streams.get(s.id)?.startedAt ?? s.lastPromptAt;
-    const elapsed = status === 'running' && startedAt != null ? formatDuration(now - startedAt) : '';
+    const timing = runTiming(s.id);
+    const startedAt = timing && timing.phase !== 'finished' ? timing.startedAt : state.streams.get(s.id)?.startedAt ?? s.lastPromptAt;
+    const clock = startedAt != null && (status === 'running' || status === 'attention' && timing?.phase === 'decision')
+      ? taskRunClock(s.id, timing?.phase === 'finished' ? undefined : timing, startedAt, now, !remoteUnavailable(s), s.remoteDevice?.id) : undefined;
+    const elapsed = clock?.elapsed ?? '';
     const last = activityAt(s);
     const age = elapsed || responseAge(last, now);
     // Only the reset suffix can collapse. The indicator and the task's name retain the full state.
     const [decision, reset] = word ? word.split(' · ') : [];
     const signal = word
-      ? `<span class="task-status ${status}" aria-hidden="true">${escape(decision)}${reset ? `<span class="task-reset"> · ${escape(reset)}</span>` : ''}</span>`
-      : `<span class="task-age${elapsed ? ' task-runtime' : ''}"${elapsed ? ` data-started-at="${startedAt}" title="Working for ${elapsed}"` : ` title="${lastActivity(s) == null ? 'Created' : 'Last message'}: ${escape(new Date(last).toLocaleString())}"`}>${age}</span>`;
+      ? `<span class="task-status ${status}" aria-hidden="true">${escape(decision)}${reset ? `<span class="task-reset"> · ${escape(reset)}</span>` : ''}</span>${clock?.markup ?? ''}`
+      : clock?.markup ?? `<span class="task-age" title="${lastActivity(s) == null ? 'Created' : 'Last message'}: ${escape(new Date(last).toLocaleString())}">${age}</span>`;
     const link = s.pullRequest ?? s.issue;
     const linkLabel = link ? `${link.kind === 'pull' ? 'Pull request' : 'Issue'} #${link.number}: ${link.title}` : '';
     const linkMark = link ? `<span class="task-link ${link.kind === 'pull' ? 'pull' : 'issue'}" title="${escape(linkLabel)}">#${link.number}</span>` : '';
@@ -3322,7 +3326,7 @@ function renderNavigation(): void {
     const detail = escape([summary, s.worktreeBranch, s.worktreePath && `Worktree: ${s.worktreePath}`, location && `Runs on ${location}`, linkLabel, savedFields].filter(Boolean).join('\n'));
     // Keep the project on its own line in the native title and beside the agent in the shared tip.
     const heading = escape(`${s.title}\n${project}`);
-    const tip = `${heading} · ${detail}${elapsed ? ` · ${elapsed}` : ''}`;
+    const tip = `${heading} · ${detail}${clock ? ` · ${escape(clock.label)}` : ''}`;
     // A leader's tip lists its team; its accessible name keeps the row's state and project.
     const leadTip = tree ? escape([leadTipFor(s.title, tree, { model: fallbackModel(s.provider, s.model).name, effort: s.reasoningEffort, context: s.contextUsage }), savedFields].filter(Boolean).join('\n')) : '';
     const title = escape(s.title), id = escape(s.id), busy = isRunning(s.id) || configuringSession(s.id);
@@ -5463,15 +5467,21 @@ function refreshWorkTimers(): void {
     if (time.textContent !== elapsed) setText(time, elapsed);
   }
   for (const timer of document.querySelectorAll<HTMLElement>('.task-runtime')) {
-    const elapsed = formatDuration(now - Number(timer.dataset.startedAt));
-    const previous = timer.textContent;
-    if (previous === elapsed) continue;
-    setText(timer, elapsed);
-    timer.title = `Working for ${elapsed}`;
-    const row = timer.closest<HTMLElement>('.task-item');
-    // Only the elapsed suffix changes. Preserve the shared tip's compact project and agent line.
-    if (row?.dataset.tip && previous) row.ariaLabel = row.dataset.tip = row.dataset.tip.slice(0, -previous.length) + elapsed;
+    const device = timer.dataset.remoteDevice;
+    updateTaskRunClock(timer, now, !device || remoteTargetOnline(device));
   }
+  refreshTimeInspector(now);
+}
+function timeInspectorVisible(): boolean {
+  return state.inspectorTab === 'time' && state.inspector && inspectorDrawn && !inspectorSuppressed && !state.sharedChannelId && inspectorView === state.view;
+}
+function timeInspectorCounting(): boolean {
+  if (!timeInspectorVisible() || remoteUnavailable(session()) || !isRunning()) return false;
+  const timing = runTiming(state.sessionId);
+  return Boolean(timing && timing.phase !== 'finished');
+}
+function refreshTimeInspector(now = Date.now()): void {
+  if (timeInspectorVisible() && !document.hidden) paintRunTimingPanel($('#inspector-content'), state.sessionId, now, !remoteUnavailable(session()), isRunning());
 }
 function unparkWorkTimer(): void {
   if (!workTimerParked) return;
@@ -5501,11 +5511,12 @@ function wakeIdleShed({ unparkNav = false, immediate = true } = {}): void {
 }
 function updateWorkTimer(): void {
   const openStreaming = state.streams.has(state.sessionId);
-  if (workTimerParked && openStreaming) {
+  const openTiming = timeInspectorCounting();
+  if (workTimerParked && (openStreaming || openTiming)) {
     workTimerParked = false;
     if (!typingRecently()) refreshWorkTimers();
   }
-  if (document.hidden || (workTimerParked && !openStreaming) || ((!transcriptVisible() || !openStreaming) && !document.querySelector('.task-runtime'))) {
+  if (document.hidden || !openTiming && ((workTimerParked && !openStreaming) || ((!transcriptVisible() || !openStreaming) && !document.querySelector('.task-runtime')))) {
     cancelWorkTimer?.(); cancelWorkTimer = undefined; return;
   }
   if (cancelWorkTimer) return;
@@ -5513,7 +5524,7 @@ function updateWorkTimer(): void {
   const running = state.streams.get(state.sessionId);
   const wait = running ? 1000 - (Date.now() - workStart(running)) % 1000 + 4 : 1000;
   cancelWorkTimer = afterTypingQuiet(function tick() {
-    if (workTimerParked && !state.streams.has(state.sessionId)) { cancelWorkTimer = undefined; return; }
+    if (workTimerParked && !state.streams.has(state.sessionId) && !timeInspectorCounting()) { cancelWorkTimer = undefined; return; }
     if (typingRecently()) { cancelWorkTimer = afterTypingQuiet(tick, Math.max(typingQuietWait(), 500)); return; }
     cancelWorkTimer = undefined;
     refreshWorkTimers();
@@ -9048,6 +9059,20 @@ const bootSnapshot = createBootSnapshot({ set: thread => threadPageCache.setBoot
 function onAgent(event: AgentEvent): void {
   const { sessionId, kind } = event;
   if (deletedSessions.has(sessionId)) return;
+  if (kind === 'run_timing') {
+    const now = Date.now();
+    const timing = receiveRunTiming(sessionId, event.data, now);
+    if (!timing) return;
+    const row = document.getElementById(`task-row-${sessionId}`);
+    const timer = row?.querySelector<HTMLElement>('.task-runtime');
+    if (timer) {
+      const device = timer.dataset.remoteDevice;
+      updateTaskRunClock(timer, now, !device || remoteTargetOnline(device));
+    }
+    else if (row && timing.phase === 'decision') renderNavigation();
+    if (state.sessionId === sessionId) { refreshTimeInspector(now); updateWorkTimer(); }
+    return;
+  }
   remoteStartAttached(sessionId);
   // A thread on no surface (not open, not the side thread, no Bots page) only records its state below; its rows draw
   // when it is shown. The side thread and the Bots page are checked here rather than in a queued task per token; tiles
@@ -9875,6 +9900,11 @@ function drawInspector(): void {
   const target = $('#inspector-content');
   if (state.inspectorTab === 'pull' && pullTask && visible) { pullView.show(target, pullTask); return; }
   pullView.dispose();
+  if (state.inspectorTab === 'time') {
+    if (visible) paintRunTimingPanel(target, state.sessionId, Date.now(), !remoteUnavailable(session()), isRunning());
+    updateWorkTimer();
+    return;
+  }
   if (state.inspectorTab === 'btw' && visible) { btwPanel.show(target); return; }
   if (!project()) { target.innerHTML = '<div class="inspector-empty">Open a project to browse files and review changes.</div>'; return; }
   const remote = session()?.remoteDevice;
@@ -11855,6 +11885,8 @@ function renderRemoteTargets(): void {
   renderHeader();
   const s = session(); if (!s) return;
   if (remoteComposerKey(s) !== renderedRemoteKey) renderComposer(); else syncRemoteConnection();
+  refreshTimeInspector();
+  updateWorkTimer();
 }
 /** Devices asking this computer for access (src/remote-pairing-prompt.ts), while signed in to Connect. */
 function syncPairingPrompt(signedIn: boolean): void {
@@ -12764,6 +12796,7 @@ async function action(name: string, element: HTMLElement): Promise<void> {
     case 'toggle-files': design.cancelColdOpen('switch'); state.inspector = chooseInspector(inspectorSuppressed || !state.inspector || state.inspectorTab !== 'files'); inspectorSuppressed = false; state.inspectorTab = 'files'; state.selectedKind = ''; renderInspector(); break;
     case 'tab-vm': openInspectorTab('vm'); break;
     case 'tab-btw': openBtw(); btwPanel.focus(); break;
+    case 'tab-time': openInspectorTab('time'); break;
     case 'inspector-add-tab': await showInspectorViews(element); break;
     case 'close-inspector-tab': closeInspectorTab(element.dataset.view as PanelView); break;
     case 'toggle-file-editor': fileTabs.toggle(); break;

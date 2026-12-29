@@ -791,10 +791,17 @@ pub(crate) fn finished(app: &tauri::AppHandle, from: &str, data: &Value) {
 fn run_ended(app: &tauri::AppHandle, from: &str, data: &Value) {
     let Some(session) = data["sessionId"].as_str() else { return };
     let Some(local) = app.state::<AppState>().store.lock().ok().and_then(|store| local_id(&store, from, session)) else { return };
+    if let Some(event) = timing_from_host(&local, data) {
+        let _ = app.emit("agent-event", event);
+    }
     let (successful, stopped) = (data["successful"].as_bool().unwrap_or(false), data["stopped"].as_bool().unwrap_or(false));
     let text: String = data["text"].as_str().unwrap_or("Turn complete").chars().take(200).collect();
     let app = app.clone();
     tauri::async_runtime::spawn(async move { end_turn(&app, &local, successful, stopped, &text).await });
+}
+
+fn timing_from_host(local: &str, data: &Value) -> Option<Value> {
+    data.get("runTiming").filter(|timing| timing.is_object()).map(|timing| super::host::timing_event(local, timing))
 }
 
 /// Copies the run's messages, always (a turn that ended here first, by Stop or an offline
@@ -1474,6 +1481,10 @@ fn show_held(app: &tauri::AppHandle, device: &str) {
     }
 }
 
+fn reconcile_snapshot(local: &str, current: &str, status: &str, task: &Value) -> (Option<Value>, Reconcile) {
+    (timing_from_host(local, task), reconcile(current, status))
+}
+
 /// Applies a subscribe's snapshot: gone tasks end, statuses and cards follow the host.
 /// Returns the mirrors still to finish (`Some(successful, stopped)`) or copy messages for.
 fn catch_up(app: &tauri::AppHandle, device: &str, reply: &Value, requested: &[String], tasks: &[Value]) -> Vec<(String, Option<(bool, bool)>)> {
@@ -1495,7 +1506,11 @@ fn catch_up(app: &tauri::AppHandle, device: &str, reply: &Value, requested: &[St
             store.db.prepare_cached("SELECT status,remote_synced_id,remote_backfill_base IS NOT NULL OR EXISTS(SELECT 1 FROM messages WHERE session_id=sessions.id AND remote_cut IS NOT NULL) FROM sessions WHERE id=?1").and_then(|mut statement| statement.query_row([&local], |r| Ok((local.clone(), r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?)))).ok()
         });
         let Some((local, current, synced, unfinished)) = row else { continue };
-        match reconcile(&current, status) {
+        let (timing, change) = reconcile_snapshot(&local, &current, status, task);
+        if let Some(event) = timing {
+            let _ = app.emit("agent-event", event);
+        }
+        match change {
             Reconcile::Ended { successful, stopped } => {
                 pending.push((local, Some((successful, stopped))));
                 continue;
@@ -2252,13 +2267,29 @@ mod tests {
     /// Connect dispatch's unattended scope onto its thread, where `workspace::git_change` reads it.
     #[tokio::test]
     async fn a_start_reads_its_checkout_in_the_callers_unattended_scope() {
-        let source = include_str!("mirror.rs");
+        let source = include_str!("mirror.rs").replace("\r\n", "\n");
         let commit = &source[source.find("pub(crate) async fn commit(").unwrap()..];
         let commit = &commit[..commit.find("\n}\n").unwrap()];
         assert!(commit.contains("crate::blocking(move || Ok(start_target(&root)))"));
         assert!(!commit.contains("spawn_blocking"), "a raw spawn_blocking drops the scope");
         let carried = crate::disclaim::unattended(crate::blocking(|| Ok(crate::disclaim::scoped_unattended()))).await.unwrap();
         assert!(carried);
+    }
+
+    #[test]
+    fn subscribe_recovers_timing_for_running_and_ended_mirrors_without_events() {
+        for (status, phase, expected) in [
+            ("running", "tool", Reconcile::Set("running".into())),
+            ("idle", "finished", Reconcile::Ended { successful: true, stopped: false }),
+        ] {
+            let timing = json!({"phase": phase, "totalMs": 27, "toolMs": 20});
+            let task = json!({"sessionId": "host-task", "status": status, "events": [], "runTiming": timing});
+            let current = if status == "running" { "idle" } else { "running" };
+            let (event, change) = reconcile_snapshot("local-mirror", current, status, &task);
+            assert_eq!(event, Some(json!({"sessionId": "local-mirror", "kind": "run_timing", "text": "", "data": timing})));
+            assert_eq!(change, expected);
+        }
+        assert_eq!(reconcile_snapshot("local-mirror", "running", "running", &json!({})), (None, Reconcile::Same));
     }
 
     #[test]
