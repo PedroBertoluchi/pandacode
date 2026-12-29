@@ -1,7 +1,7 @@
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { StyleSheet, Text, View, type ColorValue, type StyleProp, type ViewStyle } from 'react-native';
 import { elapsedLabel } from '../store/inbox.ts';
-import { projectActivity, sumActivity, timesAt, type TimedRow, type Times, type Timing } from '../store/run-timing.ts';
+import { projectActivity, splitSeconds, sumActivity, timesAt, type TimedRow, type Times, type Timing } from '../store/run-timing.ts';
 import { toolKind } from '../store/trace.ts';
 import { Icon } from './Icon.tsx';
 import { traceIcon } from './Trace.tsx';
@@ -45,23 +45,31 @@ export function ActivityIcon({ tool, team, size = 14, color }: { tool?: string; 
 
 const duration = (ms: number) => ms < 60_000 ? Math.floor(ms / 1_000) + 's' : elapsedLabel(ms);
 
-function timingParts(times: Times) {
-  const parts: [string, number][] = [['Tools', times.toolMs], ['Model est.', times.modelMs], ['Your decision', times.decisionMs], ['Total', times.totalMs]];
-  if (times.otherMs >= 1000) parts.push(['Other', times.otherMs]);
+function formattedParts(times: Times): [string, string][] {
+  if (times.totalMs >= 60_000) {
+    const parts: [string, number][] = [['Tools', times.toolMs], ['Model est.', times.modelMs], ['Your decision', times.decisionMs]];
+    if (times.otherMs >= 1000) parts.push(['Other', times.otherMs]);
+    parts.push(['Total', times.totalMs]);
+    return parts.map(([name, ms]) => [name, duration(ms)]);
+  }
+  const s = splitSeconds(times);
+  const parts: [string, string][] = [['Tools', s.tool + 's'], ['Model est.', s.model + 's'], ['Your decision', s.decision + 's']];
+  if (s.other > 0) parts.push(['Other', s.other + 's']);
+  parts.push(['Total', s.total + 's']);
   return parts;
 }
 
-export const timingLabel = (times: Times) => timingParts(times).map(([name, ms]) => name.replace('Model est.', 'Model estimate') + ' ' + duration(ms)).join(', ');
+export const timingLabel = (times: Times) => formattedParts(times).map(([name, text]) => name.replace('Model est.', 'Model estimate') + ' ' + text).join(', ');
 
 export function TimingValues({ times, coverage, style }: { times: Times; coverage?: string; style?: StyleProp<ViewStyle> }) {
   const colors = useColors();
   const label = timingLabel(times);
   return (
     <View style={[styles.values, style]} accessible accessibilityLabel={coverage ? label + ', ' + coverage : label}>
-      {timingParts(times).map(([name, ms]) => (
+      {formattedParts(times).map(([name, text]) => (
         <View key={name} style={styles.stat}>
           <Text style={[type.footnote, { color: colors.muted }]}>{name}</Text>
-          <Text style={[type.footnote, styles.number, { color: colors.text }]}>{duration(ms)}</Text>
+          <Text style={[type.footnote, styles.number, { color: colors.text }]}>{text}</Text>
         </View>
       ))}
       {!!coverage && <Text style={[type.footnote, { color: colors.muted }]}>{coverage}</Text>}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inboxHosts, inboxSections, needsYouCount, removeTaskDecision, type InboxInput } from '../src/store/inbox.ts';
-import { acceptTiming, projectActivity, timesAt } from '../src/store/run-timing.ts';
+import { acceptTiming, projectActivity, splitSeconds, timesAt } from '../src/store/run-timing.ts';
 import { applyEvent, ended, fromList, fromSubscribe, idleLive, staleSubscription, withFinishedTiming } from '../src/store/reduce.ts';
 import type { TaskSummary } from '../src/connect/types.ts';
 
@@ -191,4 +191,16 @@ test('project counters include one run per task, with coverage and separate comp
   assert.deepEqual(groups.map(p => [p.computer, p.measured, p.count, p.times.totalMs]), [
     ['PC', 1, 2, 14_000], ['PC2', 1, 1, 12_000],
   ]);
+});
+
+test('sub-minute timing breakdown sums to the displayed total and attributes remainder to Other', () => {
+  assert.deepEqual(splitSeconds({ toolMs: 3_100, modelMs: 1_000, decisionMs: 32_000, otherMs: 900, totalMs: 37_000 }), {
+    tool: 3, model: 1, decision: 32, other: 1, total: 37,
+  });
+  assert.deepEqual(splitSeconds({ toolMs: 3_000, modelMs: 1_000, decisionMs: 32_000, otherMs: 200, totalMs: 36_200 }), {
+    tool: 3, model: 1, decision: 32, other: 0, total: 36,
+  });
+  assert.deepEqual(splitSeconds({ toolMs: 3_400, modelMs: 1_400, decisionMs: 32_200, otherMs: 0, totalMs: 37_000 }), {
+    tool: 4, model: 1, decision: 32, other: 0, total: 37,
+  });
 });

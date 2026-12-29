@@ -63,6 +63,22 @@ export function timesAt(timing: Timing, now: number, online: boolean): Times {
   return { toolMs, modelMs, decisionMs, totalMs, otherMs: totalMs - toolMs - modelMs - decisionMs };
 }
 
+export function splitSeconds(times: Times): { tool: number; model: number; decision: number; other: number; total: number } {
+  const total = Math.floor(Math.max(0, times.totalMs) / 1_000);
+  const keys = ['tool', 'model', 'decision', 'other'] as const;
+  const rows = keys.map((key, idx) => {
+    const exact = Math.max(0, times[(key + 'Ms') as keyof Times]) / 1_000;
+    const base = Math.floor(exact);
+    return { key, base, frac: exact - base, idx };
+  });
+  const deficit = total - rows.reduce((sum, row) => sum + row.base, 0);
+  if (deficit > 0) {
+    const ranked = [...rows].filter(row => row.frac > 0).sort((a, b) => b.frac - a.frac || a.idx - b.idx);
+    for (let i = 0; i < deficit && i < ranked.length; i++) ranked[i].base += 1;
+  }
+  return { tool: rows[0].base, model: rows[1].base, decision: rows[2].base, other: rows[3].base, total };
+}
+
 export interface TimedRow {
   task: { projectId: string; projectName: string; sessionId: string; chat?: boolean };
   run: { timing?: Timing };
