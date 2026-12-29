@@ -1,0 +1,67 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-29T10:35:52.400Z",
+ "arquivos": {
+  "src/agent-input.ts": "git:4a77b139868a9c15a06403310b496057e17abe7f",
+  "src/central-board.ts": "git:8701b5f8cb7e0928244576e98e58e5415e32578d",
+  "src/lazy-features.ts": "git:75ddcc05af11cd91dcf13db708cb41787bb05766",
+  "src/main.ts": "git:332ce25f95752e74038bab3b9fece750b0e0e6ae",
+  "src/preview-remote.ts": "git:ee86828174c422d5a0f5b545a139c497ef6b8ca3",
+  "src/preview.ts": "git:6789707f427aaa0917ea6be9d4be62ddab1444d7",
+  "src/remote-progress.ts": "git:53fa129b5d75956ace394caf80a2af0c19725ffd",
+  "src/remote-target.ts": "git:2e9e4846656c0575dd52cffbaa69ce99912a2117",
+  "src/sidebar-sections.ts": "git:f70b423ef76e5856bfd5d04da231eabb5fc3ac0d"
+ },
+ "commit": "1cf1e7cb6ca3c1fd907692e9d79a2ed0576c8dfb",
+ "jornadas": [
+  {
+   "nome": "pendencias-no-computador-offline",
+   "comando": "node --test tests/central-board.test.mjs",
+   "saida": 0,
+   "sha256": "41be72167d919c7ecf0fa1fa1fe60070f731c89e2af9a0ae5600e23762e2203f",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "cancelar-envio-remoto-antes-do-despacho",
+   "comando": "npx playwright test --config playwright.fork.config.ts tests/central.spec.ts --grep \"Stop restores the remote draft before dispatch\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "abdde4207523145efca4038d20f666a09b540143784c1ec08e5ab78dd43d0753",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "parar-a-espera-da-retomada",
+   "comando": "npx playwright test tests/turn-card/recovery-wait.spec.ts",
+   "saida": 0,
+   "sha256": "f8bbb4ed0fa7ef3302c4e1e9a9d9d37136a1d5f29c59439d441da9ca85d09ffd",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "recuperar-resposta-e-rascunho",
+   "comando": "npx playwright test --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "a225dffe4d7fd369c1c1c592ac2fa4a2cefe8ccee754d2f2c7f8f471d937bbc6",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "read-more-fica-aberto",
+   "comando": "npx playwright test tests/turn-card/reply-stays-open.spec.ts",
+   "saida": 0,
+   "sha256": "84f4c9a22cd0426e5a917c06b5113834774d42387fa2984328acce11feba5755",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "rolagem-e-barra-lateral",
+   "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
+   "saida": 0,
+   "sha256": "3e63cbc6c214a1b9587b7a01f302b08982caa8d4fa32b9c052775d47f970d2dc",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "encerrar-tarefa-com-worktree",
+   "comando": "npx playwright test tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "c4e9619f36641c46e9fa682717f4254acda83f7db8f037ca0e826f55ec77ca43",
+   "reprovaSemMudanca": false
+  }
+ ]
+}

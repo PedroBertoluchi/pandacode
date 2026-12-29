@@ -1,0 +1,35 @@
+{
+ "tipo": "seguranca",
+ "quando": "2026-12-29T10:34:48.420Z",
+ "arquivos": {
+  "src/agent-input.ts": "git:4a77b139868a9c15a06403310b496057e17abe7f",
+  "src/central-board.ts": "git:8701b5f8cb7e0928244576e98e58e5415e32578d",
+  "src/lazy-features.ts": "git:75ddcc05af11cd91dcf13db708cb41787bb05766",
+  "src/main.ts": "git:332ce25f95752e74038bab3b9fece750b0e0e6ae",
+  "src/preview-remote.ts": "git:ee86828174c422d5a0f5b545a139c497ef6b8ca3",
+  "src/preview.ts": "git:6789707f427aaa0917ea6be9d4be62ddab1444d7",
+  "src/remote-progress.ts": "git:53fa129b5d75956ace394caf80a2af0c19725ffd",
+  "src/remote-target.ts": "git:2e9e4846656c0575dd52cffbaa69ce99912a2117",
+  "src/sidebar-sections.ts": "git:f70b423ef76e5856bfd5d04da231eabb5fc3ac0d"
+ },
+ "commit": "1cf1e7cb6ca3c1fd907692e9d79a2ed0576c8dfb",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "pc-envio-stop-seguranca-1cf1e7cb6ca3.md",
+  "sha256": "5ba1365207054d55f12542dd67a9c9e3dbd7fc736058b18b0160126aae0cf963"
+ },
+ "abertos": {
+  "critico": 0,
+  "alto": 0
+ },
+ "controles": {
+  "autenticacao": "conferido",
+  "autorizacao-por-dono": "conferido",
+  "regra-no-servidor": "conferido",
+  "limite": "conferido",
+  "entrada": "conferido",
+  "segredos": "conferido",
+  "exposicao": "conferido",
+  "backup": "nao-se-aplica"
+ }
+}
