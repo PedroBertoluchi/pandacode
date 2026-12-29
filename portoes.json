@@ -94,6 +94,27 @@
   ],
   "jornadas": [
     {
+      "nome": "pendencias-no-computador-offline",
+      "arquivos": [
+        "src/main.ts",
+        "src/sidebar-sections.ts",
+        "src/central-board.ts",
+        "src/agent-input.ts",
+        "src/lazy-features.ts",
+        "src/preview.ts",
+        "src/preview-remote.ts",
+        "src/remote-target.ts"
+      ],
+      "comando": "node --test tests/central-board.test.mjs",
+      "teste": "tests/central-board.test.mjs::an offline mirror keeps its saved decision without counting a local team as pending"
+    },
+    {
+      "nome": "cancelar-envio-remoto-antes-do-despacho",
+      "arquivos": ["src/main.ts", "src/remote-progress.ts"],
+      "comando": "npx playwright test --config playwright.fork.config.ts tests/central.spec.ts --grep \"Stop restores the remote draft before dispatch\" --workers=1 --retries=0",
+      "teste": "tests/central.spec.ts::Stop restores the remote draft before dispatch"
+    },
+    {
       "nome": "retomada-segura-apos-queda",
       "arquivos": [
         "docs/crash-recovery.md",

@@ -125,13 +125,17 @@ if (typeof location !== 'undefined' && (new URLSearchParams(location.search).has
 }
 // Central showcase: ?central adds projects with tasks that run, wait for you, finish and fail, next to the leader seeded above.
 if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('central')) {
+  const offlineMirror = new URLSearchParams(location.search).has('offline-mirror');
   for (const [id, name] of [['central-tibia', 'Tibia'], ['central-bam', 'BAMemory'], ['central-marcalle', 'Marcalle']]) projects.push({ id, name, path: `/Users/you/Projects/${name.toLowerCase()}` });
   const task = (id: string, projectId: string, title: string, status: string, extra: Partial<Session> = {}): Session => ({ ...sessions[0], id, projectId, title, status, pinned: false, sidebarOrder: null, taskStage: 'in_progress', lastPromptAt: now - 900000, lastResponseAt: null, issue: undefined, pullRequest: undefined, updatedAt: now - 60000, ...extra } as Session);
   sessions.unshift(
     task('central-t1', 'central-tibia', 'Talentos', 'idle', { lastResponseAt: now - 300000, taskStage: 'review' }), task('central-t2', 'central-tibia', 'Outfit craft', 'running'),
-    task('central-b1', 'central-bam', 'Posicionamento', 'waiting_approval'), task('central-b2', 'central-bam', 'Convites de 7 dias', 'idle', { lastResponseAt: now - 2400000, taskStage: 'review' }), task('central-b3', 'central-bam', 'Sentry sweep', 'error', { lastResponseAt: now - 5400000 }),
+    task('central-b1', 'central-bam', 'Posicionamento', offlineMirror ? 'waiting' : 'waiting_approval', offlineMirror ? { remoteDevice: { id: 'dev-studio', name: 'Studio iMac' } } : {}), task('central-b2', 'central-bam', 'Convites de 7 dias', 'idle', { lastResponseAt: now - 2400000, taskStage: 'review' }), task('central-b3', 'central-bam', 'Sentry sweep', 'error', { lastResponseAt: now - 5400000 }),
     task('central-m1', 'central-marcalle', 'Checkout flow', 'running'), task('central-m2', 'central-marcalle', 'Landing page', 'idle', { lastResponseAt: now - 10800000, taskStage: 'review' }),
   );
+  if (offlineMirror) sessions.unshift(task('central-idle-mirror', 'central-bam', 'Idle mirror', 'idle', {
+    remoteDevice: { id: 'dev-studio', name: 'Studio iMac' }, updatedAt: now, lastResponseAt: now,
+  }));
 }
 // Sidebar sections showcase: opt in with ?sections so default session counts stay unchanged.
 if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('sections')) {
@@ -939,9 +943,30 @@ installPandaOsHooks();
 // `__previewSetStatus(id, status)` changes one and announces it, as the native app does.
 for (const id of (window as any).__previewInterrupted ?? []) sessions = sessions.map(task => task.id === id ? { ...task, status: 'interrupted' } : task);
 (window as any).__previewSetStatus = (id: string, status: Session['status']) => { sessions = sessions.map(task => task.id === id ? { ...task, status } : task); emit('sessions-changed', null); };
+if (new URLSearchParams(location.search).has('offline-mirror')) {
+  (window as any).__previewOfflineDecisions = () => {
+    agent({ sessionId: 'central-b1', kind: 'approval', requestId: 'mirror-review', text: 'Review the test output' });
+    agent({ sessionId: 'central-b1', kind: 'input_request', requestId: 'mirror-choice', text: '', data: {
+      kind: 'questions', questions: [
+        { id: 'option', header: 'Option', question: 'Which option should I use?', options: [{ label: 'First' }, { label: 'Second' }] },
+        { id: 'part', header: 'Part', question: 'Which part should I review?', options: [{ label: 'Output' }, { label: 'Summary' }] },
+      ],
+    } });
+  };
+}
 // Tests: how many listeners an event has now, e.g. to check a view stops listening when it should.
 (window as any).__previewListenerCount = (name: string) => listeners.get(name)?.size ?? 0;
-export function listen(name: string, callback: (event: any) => void): () => void { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name)!.add(callback); return () => listeners.get(name)?.delete(callback); }
+export async function listen(name: string, callback: (event: any) => void): Promise<() => void> {
+  const w = window as any;
+  if (name === 'remote://start-progress' && w.__remoteStartListenManual) {
+    await new Promise<void>(resolve => {
+      w.__remoteStartListenRelease = () => { w.__remoteStartListenManual = false; resolve(); };
+    });
+  }
+  if (!listeners.has(name)) listeners.set(name, new Set());
+  listeners.get(name)!.add(callback);
+  return () => listeners.get(name)?.delete(callback);
+}
 /** What the native picker "returns" in the browser preview, so attach flows can be exercised. */
 export function samplePick(kind: 'files' | 'folder'): string[] {
   return kind === 'folder' ? ['/Users/you/Projects/orbit-design'] : ['/Users/you/Pictures/dashboard-mockup.png', '/Users/you/Documents/Product brief.pdf'];

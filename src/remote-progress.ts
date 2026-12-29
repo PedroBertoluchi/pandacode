@@ -73,7 +73,7 @@ function watch(): void {
 /** A host's stage: matched by start id (the viewer's task id), else the computer. */
 export function onRemoteStartProgress(event: RemoteStartProgress): void {
   if (!event || !STAGES.includes(event.stage)) return;
-  const start = (event.startId && [...starts.values()].find(item => item.startId === event.startId)) || [...starts.values()].find(item => item.deviceId === event.deviceId && item.stage !== 'error');
+  const start = (event.startId && [...starts.values()].find(item => item.startId === event.startId)) || [...starts.values()].find(item => item.startId && item.deviceId === event.deviceId && item.stage !== 'error');
   if (!start || start.deviceId !== event.deviceId) return;
   // A frame that arrives late never moves a start backwards, except into an error.
   if (event.stage !== 'error' && STAGES.indexOf(event.stage) < STAGES.indexOf(start.stage)) return;
@@ -97,7 +97,6 @@ const message = (error: unknown): string => error instanceof Error ? error.messa
  * as the strip's error, whose Retry calls `retry` (default: send the composer again).
  * With `onStage`, each stage goes to it instead of the strip, which then shows only a failure. */
 export async function trackRemoteStart<T>(sessionId: string, target: { deviceId: string; name: string }, start: (startId: string) => Promise<T>, retry?: () => void, onStage?: (start: RemoteStart) => void): Promise<T> {
-  await listen();
   const entry: RemoteStart = { sessionId, deviceId: target.deviceId, device: target.name, repo: null, stage: 'connecting', percent: null, detail: null, retry, onStage };
   starts.set(sessionId, entry);
   syncRemoteStartStrip();
@@ -106,6 +105,8 @@ export async function trackRemoteStart<T>(sessionId: string, target: { deviceId:
   let ended: Promise<void> = new Promise((resolve, reject) => { entry.settle = error => error ? reject(error) : resolve(); });
   ended.catch(() => undefined);
   try {
+    await Promise.race([listen(), ended]);
+    if (entry.cancelling || starts.get(sessionId) !== entry) throw new Error('Start cancelled.');
     // A new id per deliberate attempt: the host remembers a failed or cancelled startId.
     const attempt = `${sessionId}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     entry.startId = attempt;

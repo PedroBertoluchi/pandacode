@@ -121,6 +121,7 @@ pub(crate) struct Inner {
     devices: Vec<Device>,
     /// Whether presence arrived on this socket; until then `remote_devices` asks the relay.
     presence: bool,
+    presence_epoch: u64,
     /// The relay `proofKey` this socket's relay proved it holds (`attest.rs`), asked through the
     /// host socket before the socket opened; none on any other connection. Grant offers count
     /// only while it is the key recorded at enrollment (`grants/offers.rs`). Cleared with the socket.
@@ -159,6 +160,32 @@ pub(crate) struct Inner {
 }
 
 impl Inner {
+    fn clear_socket(&mut self) {
+        self.connected = false;
+        self.outbox = None;
+        self.presence = false;
+        self.presence_epoch += 1;
+    }
+
+    fn devices_view(&self) -> Vec<Value> {
+        self.devices.iter().map(|device| device.view(&self.settings.device_id)).collect()
+    }
+
+    fn has_live_presence(&self) -> bool {
+        self.connected && self.presence
+    }
+
+    fn live_task_host(&self, device_id: &str) -> bool {
+        self.has_live_presence() && self.devices.iter().any(|device| device.id == device_id && device.host && device.online)
+    }
+
+    fn connected_devices(&self) -> Result<Vec<Value>> {
+        if !self.has_live_presence() {
+            return Err(client::LOST.into());
+        }
+        Ok(self.devices_view())
+    }
+
     /// Ends a GitHub device flow (and its poll); a PandaOS pairing is untouched.
     fn cancel_sign_in(&mut self) {
         self.flow = None;
@@ -206,14 +233,12 @@ impl Inner {
         // reset): no device on the old account may follow a sign-in of this computer's agents.
         methods::agents::stop_all(methods::agents::SIGNED_OUT);
         self.generation += 1;
-        self.outbox = None;
-        self.connected = false;
+        self.clear_socket();
         self.fail_pending(None, "Signed out of PandaCode Connect.");
         self.token = None;
         self.settings.account = None;
         self.settings.links.clear();
         self.devices.clear();
-        self.presence = false;
         self.attested_key = None;
         self.subscribers.clear();
         self.viewer = Default::default();
@@ -304,8 +329,7 @@ impl Remote {
     }
 
     fn devices_view(&self) -> Vec<Value> {
-        let inner = self.lock();
-        inner.devices.iter().map(|device| device.view(&inner.settings.device_id)).collect()
+        self.lock().devices_view()
     }
 }
 
@@ -536,7 +560,10 @@ pub async fn remote_set_notify_enabled(app: tauri::AppHandle, enabled: bool) -> 
 }
 
 #[tauri::command]
-pub async fn remote_devices(app: tauri::AppHandle) -> Result<Vec<Value>> {
+pub async fn remote_devices(app: tauri::AppHandle, live_presence: Option<bool>) -> Result<Vec<Value>> {
+    if live_presence == Some(true) {
+        return remote(&app).lock().connected_devices();
+    }
     // Presence carries the list; the relay is asked only before the first presence frame.
     if !remote(&app).lock().presence {
         socket::refresh_devices(&app).await?;

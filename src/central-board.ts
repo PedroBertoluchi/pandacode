@@ -3,10 +3,11 @@
 import type { Project, Session } from './types.ts';
 import { progressText, type LeadTree } from './lead-tree.ts';
 import { projectTitle } from './project-title.ts';
+import { remoteTaskAwaitingDecision } from './sidebar-sections.ts';
 export { isCentralProject } from './project-title.ts';
 
 export type CentralKind = 'needs' | 'limited' | 'failed' | 'running' | 'finished';
-export interface CentralEvent { taskId: string; projectId: string; projectName: string; title: string; kind: CentralKind; at: number }
+export interface CentralEvent { taskId: string; projectId: string; projectName: string; title: string; kind: CentralKind; at: number; offline?: boolean }
 export interface CentralLeader { taskId: string; title: string; done: number; total: number; progress: string }
 export interface CentralCard {
   projectId: string; name: string; leaders: CentralLeader[];
@@ -29,6 +30,7 @@ export interface CentralInput {
   projects: readonly Project[]; sessions: readonly Session[]; now: number;
   /** The window's own reading of a task: attention, running, limited, failed or empty (main.ts taskSignal). */
   signal(task: Session): string;
+  offline?(task: Session): boolean;
   tree(task: Session): LeadTree | null;
 }
 export const CENTRAL_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -39,7 +41,7 @@ const ATTENTION_SHOWN = 6;
 export function centralKind(task: Session, input: Pick<CentralInput, 'signal' | 'tree' | 'now'>): CentralEvent['kind'] | null {
   const signal = input.signal(task);
   if (signal === 'failed') return 'failed';
-  if (signal === 'attention' || (input.tree(task)?.waiting ?? 0) > 0) return 'needs';
+  if (signal === 'attention' || remoteTaskAwaitingDecision(task) || (input.tree(task)?.waiting ?? 0) > 0) return 'needs';
   if (signal === 'limited') return 'limited';
   if (signal === 'running') return 'running';
   const at = task.lastResponseAt ?? task.updatedAt;
@@ -73,7 +75,7 @@ export function buildCentral(input: CentralInput): CentralModel {
     if (!kind) continue;
     const at = eventTime(task, kind);
     if (kind === 'failed' && !counts(kind, at, input.now)) continue;
-    const event: CentralEvent = { taskId: task.id, projectId: project.id, projectName: projectTitle(project), title: task.title, kind, at };
+    const event: CentralEvent = { taskId: task.id, projectId: project.id, projectName: projectTitle(project), title: task.title, kind, at, offline: input.offline?.(task) };
     const card = cards.get(project.id) ?? { projectId: project.id, name: projectTitle(project), leaders: [], running: 0, needs: 0, finished: 0, failed: 0, events: [], latest: 0 };
     cards.set(project.id, card);
     if (kind === 'needs' || kind === 'limited') card.needs++; else card[kind]++;
@@ -102,10 +104,10 @@ export function agoText(at: number, now: number): string {
 export function eventText(event: CentralEvent, now: number): string {
   const when = agoText(event.at, now);
   switch (event.kind) {
-    case 'needs': return event.title + ' needs you';
+    case 'needs': return event.title + (event.offline ? ' needs you · Offline' : ' needs you');
     case 'limited': return event.title + ' hit its usage limit';
     case 'failed': return event.title + ' failed ' + when;
-    case 'running': return event.title + ' is running';
+    case 'running': return event.title + (event.offline ? ' was running · Offline' : ' is running');
     default: return event.title + ' finished ' + when;
   }
 }

@@ -21,6 +21,10 @@ pub(crate) async fn call(app: &tauri::AppHandle, device_id: &str, method: &str, 
 }
 
 pub(crate) async fn call_within(app: &tauri::AppHandle, device_id: &str, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+    call_with_presence(app, device_id, method, params, timeout, None).await
+}
+
+pub(super) async fn call_with_presence(app: &tauri::AppHandle, device_id: &str, method: &str, params: Value, timeout: Duration, presence_epoch: Option<u64>) -> Result<Value> {
     // Built-in or registry methods: a newer host serves both (an older one answers 'Unknown method.').
     if !super::host::is_method(method) {
         return Err("Unknown remote method.".into());
@@ -48,7 +52,7 @@ pub(crate) async fn call_within(app: &tauri::AppHandle, device_id: &str, method:
     };
     // Sealing adds `ts` and a fresh `nonce`, so the host can refuse replays.
     let request = json!({"type": "req", "id": id, "method": method, "params": params});
-    if let Err(error) = socket::send_to_device(app, device_id, &request) {
+    if let Err(error) = socket::send_to_device_with_presence(app, device_id, &request, presence_epoch) {
         forget();
         return Err(error);
     }

@@ -1894,7 +1894,7 @@ pub async fn remote_start_task(
     start_id: Option<String>,
     image_ids: Option<Vec<String>>,
 ) -> Result<Value> {
-    let request = Launch { device: device_id, project_id, prompt, provider, model, mode, effort, worktree: worktree.unwrap_or(false), branch, draft: session_id, start_id, image_ids: image_ids.unwrap_or_default(), ..Default::default() };
+    let request = Launch { device: device_id, project_id, prompt, provider, model, mode, effort, worktree: worktree.unwrap_or(false), branch, draft: session_id, start_id, image_ids: image_ids.unwrap_or_default(), live_presence: true, ..Default::default() };
     let (local, note) = commit(&app, request).await?.start.await.map_err(|e| e.to_string())??;
     let mut session = serde_json::to_value(lock(&state)?.session(&local)?).map_err(|e| e.to_string())?;
     session["sessionId"] = json!(local);
@@ -1924,6 +1924,16 @@ pub(crate) struct Launch {
     pub image_ids: Vec<String>,
     pub parent: Option<String>,
     pub title: Option<String>,
+    pub live_presence: bool,
+}
+
+impl Launch {
+    fn check_presence(&self, inner: &super::Inner) -> Result<()> {
+        if self.live_presence && !inner.live_task_host(&self.device) {
+            return Err(super::socket::OFFLINE.into());
+        }
+        Ok(())
+    }
 }
 
 /// A mirror row made and running locally, its start on the host already under way.
@@ -1947,6 +1957,7 @@ pub(crate) async fn commit(app: &tauri::AppHandle, mut request: Launch) -> Resul
         if !inner.devices.iter().any(|d| d.id == device_id && d.host) {
             return Err(format!("{} does not allow remote control.", super::device_label(&device_id)));
         }
+        request.check_presence(&inner)?;
     }
     // An agent never saw the model picker: a cold cache is filled first, so an unavailable
     // model is refused here, not there.
@@ -1968,26 +1979,28 @@ pub(crate) async fn commit(app: &tauri::AppHandle, mut request: Launch) -> Resul
     let image_ids = super::images::send(app, &device_id, &request.image_ids).await?;
     let cancel = Arc::new(Notify::new());
     // No await from here on: the row and its start are made together.
-    let (local, created, start_id) = {
+    let (local, created, start_id, presence_epoch) = {
         // A machine thread's link and its parent's mode are read again at the commit point,
         // under the remote lock: either may have changed during the awaits above.
         let _mode_gate = crate::task_mode_gate::write();
         let remote_state = remote(app);
         let mut inner = remote_state.lock();
         let store = lock(&state)?;
-        commit_row(&mut inner, &store, &mut request, &cancel)?
+        let (local, created, start_id) = commit_row(&mut inner, &store, &mut request, &cancel)?;
+        (local, created, start_id, request.live_presence.then_some(inner.presence_epoch))
     };
     crate::agents_dock::notify_activity();
     let _ = app.emit("sessions-changed", ());
     let mode = request.mode.clone();
     let body = start_body(request, &repo, branch.as_deref(), start_id.as_deref(), &image_ids);
     let (start_app, start_local) = (app.clone(), local.clone());
-    let start = tauri::async_runtime::spawn(async move { start(start_app, start_local, created, device_id, repo, start_id, cancel, body).await });
+    let start = tauri::async_runtime::spawn(async move { start(start_app, start_local, created, device_id, repo, start_id, cancel, presence_epoch, body).await });
     Ok(Committed { local, mode, start })
 }
 
 /// Makes a launch's mirror row and registers its start, under both locks.
 pub(super) fn commit_row(inner: &mut super::Inner, store: &Store, request: &mut Launch, cancel: &Arc<Notify>) -> Result<(String, bool, Option<String>)> {
+    request.check_presence(inner)?;
     if let Some(parent) = request.parent.as_deref() {
         request.mode = Some(super::orchestrate::commit_mode(inner, store, parent, &request.device)?.to_owned());
     }
@@ -2038,10 +2051,10 @@ pub(super) fn after_start(viewer: &mut Viewer, local: &str, tracked: bool, start
 
 /// Sends `task.start` for a committed mirror row and links it to the host task.
 #[allow(clippy::too_many_arguments)]
-async fn start(app: tauri::AppHandle, local: String, created: bool, device_id: String, repo: String, start_id: Option<String>, cancel: Arc<Notify>, request: Value) -> Result<(String, Option<String>)> {
+async fn start(app: tauri::AppHandle, local: String, created: bool, device_id: String, repo: String, start_id: Option<String>, cancel: Arc<Notify>, presence_epoch: Option<u64>, request: Value) -> Result<(String, Option<String>)> {
     let state = app.state::<AppState>();
     let started = tokio::select! {
-        reply = client::call_within(&app, &device_id, "task.start", request, START_TIMEOUT) => reply,
+        reply = client::call_with_presence(&app, &device_id, "task.start", request, START_TIMEOUT, presence_epoch) => reply,
         _ = cancel.notified() => Err(super::start::CANCELLED.into()),
     }
     .and_then(|reply| Ok((started_session(&reply)?, start_note(&reply))));
@@ -2528,6 +2541,29 @@ mod tests {
         let plain = store.create_session(&task.project_id, "claude", "sonnet", "full").unwrap();
         assert_eq!(prepare(&store, &plain.id, "task.send", json!({"text": "hi"})).unwrap(), None);
         assert_eq!(store.session(&plain.id).unwrap().status, "idle");
+    }
+
+    #[test]
+    fn desktop_launch_keeps_the_draft_when_presence_expires_before_commit() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let project = store.add_project(&std::env::temp_dir()).unwrap();
+        let draft = store.create_session(&project.id, "claude", "sonnet", "full").unwrap();
+        store.mark_draft(&draft.id).unwrap();
+        let mut inner = super::super::Inner { connected: true, presence: true, ..Default::default() };
+        inner.devices = super::super::socket::parse_devices(&[json!({"id": "host", "host": true, "online": true})]);
+        let mut request = Launch { device: "host".into(), project_id: project.id, provider: "claude".into(), model: "sonnet".into(), draft: Some(draft.id.clone()), live_presence: true, ..Default::default() };
+        let cancel = Arc::new(Notify::new());
+        assert!(request.check_presence(&inner).is_ok());
+
+        inner.clear_socket();
+        inner.connected = true;
+        assert_eq!(commit_row(&mut inner, &store, &mut request, &cancel).unwrap_err(), super::super::socket::OFFLINE);
+        assert!(store.session(&draft.id).unwrap().draft);
+        assert!(inner.viewer.starts.is_empty());
+
+        inner.presence = true;
+        let (local, _, _) = commit_row(&mut inner, &store, &mut request, &cancel).unwrap();
+        assert_eq!(local, draft.id);
     }
 
     #[test]

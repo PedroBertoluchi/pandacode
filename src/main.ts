@@ -4,7 +4,7 @@ import { ACCOUNT_SWITCH_PREFIX, accountSwitchDetail } from './account-switch-not
 import { revealSetting } from './settings-reveal';
 import { bindThreadReordering, syncRovingFocus, threadGroupRows } from './thread-order';
 import { readCollapsed, shownTasks } from './sidebar-tree';
-import { COLLAPSED_SECTIONS_KEY, COMPLETED_OPEN_KEY, UNREVIEWED_KEY, clearableLimit, partitionLimited, readOpen, sectionOf, sidebarSections, type ClearedLimitedTask, type HeldSection } from './sidebar-sections';
+import { COLLAPSED_SECTIONS_KEY, COMPLETED_OPEN_KEY, UNREVIEWED_KEY, clearableLimit, partitionLimited, readOpen, remoteTaskAwaitingDecision, sectionOf, sidebarSections, type ClearedLimitedTask, type HeldSection } from './sidebar-sections';
 import { PER_PROJECT, SORT_KEY, activityAt, compareManual, matchesFilter, projectSections, readSort, taskComparator, type SidebarSort } from './sidebar-sort';
 import './styles.css';
 import './feature-requests.css';
@@ -1419,7 +1419,7 @@ const { loadWorktrees, worktrees } = createLazyWorktrees(loadGithub, {
   git: () => state.git, gitError: () => state.gitError,
   draft: () => promptField()?.value ?? '',
   attachable: () => newTaskView(),
-  computer: (task, fresh) => computerControl(task, fresh, remoteTargets, remoteChoice, cloudTargets, remoteChoiceName) + botTaskControl(task, fresh),
+  computer: (task, fresh) => computerControl(task, fresh, remoteTargets, remoteChoice, cloudTargets, remoteChoiceName, remoteUnavailable(task)) + botTaskControl(task, fresh),
   running: () => isRunning(),
   afterAttach: async (saved, live) => {
     const index = state.sessions.findIndex(s => s.id === saved.id); if (index >= 0) state.sessions[index] = saved;
@@ -3224,11 +3224,12 @@ async function adaptPickerToComputer(task: Session, deviceId: string, name: stri
 /** Whether a task needs you, as its sidebar row and board card say it: a state, its full label, and the word shown. */
 function taskSignal(s: Session, now: number): { status: string; statusLabel: string; word: string } {
   const live = state.streams.get(s.id), answer = Boolean(live?.inputs.size);
-  const status = live && (live.approvals.size || live.inputs.size) || s.status === 'waiting_approval' ? 'attention' : isRunning(s.id) && !teamHeld(s.id) ? 'running' : limitActive(s, now) ? 'limited' : FAILED_STATUS.has(s.status) ? 'failed' : '';
-  const statusLabel = status === 'attention' ? answer ? 'Needs your answer' : 'Needs approval' : status === 'limited' ? `Usage limit · ${resetLabel(s.limitedUntil, now)}` : status === 'failed' ? s.status === 'interrupted' ? 'Interrupted' : 'Failed' : 'Running';
+  const approval = Boolean(live?.approvals.size) || s.status === 'waiting_approval';
+  const status = answer || approval || remoteTaskAwaitingDecision(s) ? 'attention' : isRunning(s.id) && !teamHeld(s.id) ? 'running' : limitActive(s, now) ? 'limited' : FAILED_STATUS.has(s.status) ? 'failed' : '';
+  const statusLabel = status === 'attention' ? answer ? 'Needs your answer' : approval ? 'Needs approval' : 'Needs you' : status === 'limited' ? `Usage limit · ${resetLabel(s.limitedUntil, now)}` : status === 'failed' ? s.status === 'interrupted' ? 'Interrupted' : 'Failed' : 'Running';
   // States that need you say so in a word; running shows its clock, the rest their age.
   const reset = status === 'limited' ? limitReset(s.limitedUntil, now) : '';
-  const word = status === 'attention' ? answer ? 'Answer' : 'Approval' : status === 'failed' ? statusLabel : status === 'limited' ? (reset ? `Limited · ${reset}` : 'Limited') : '';
+  const word = status === 'attention' ? answer ? 'Answer' : approval ? 'Approval' : 'Needs you' : status === 'failed' ? statusLabel : status === 'limited' ? (reset ? `Limited · ${reset}` : 'Limited') : '';
   return { status, statusLabel, word };
 }
 /** Each task's tree is built once per render: the same answer for its row, its fold, its tip and the Central. */
@@ -4256,6 +4257,7 @@ function drawTranscript(preservePosition: boolean): void {
   watchReplies(added);
   reusableMarkdown = previousMarkdown;
   try { renderStream(); } finally { reusableMarkdown = undefined; }
+  if (s.remoteDevice) syncRemoteConnection();
   refreshTeamProgress();
   restoreTurns(transcript, turnViews);
   if (unfolded && !shownCards) foldSavedTurn(transcript, unfolded);
@@ -5651,13 +5653,14 @@ function taskApprovalsHtml(sessionId: string): string {
   const seen = visibleApprovalRows.get(sessionId);
   if (!approvals.length) visibleApprovalRows.delete(sessionId);
   else if (seen) for (const id of seen.keys()) if (!pending?.has(id)) seen.delete(id);
+  const offline = remoteUnavailable(taskOf(sessionId));
   return approvalBarHtml(approvals, {
-    busy: id => pendingApprovals.has(sessionId + id), expanded: approvalGroupsOpen.has(sessionId), reviewed, individualReview: seen,
+    busy: id => offline || pendingApprovals.has(sessionId + id), expanded: approvalGroupsOpen.has(sessionId), reviewed, individualReview: seen,
   });
 }
 async function respondApproval(sessionId: string, id: string, approved: boolean): Promise<void> {
   const current = state.streams.get(sessionId), approvalKey = sessionId + id;
-  if (!current?.approvals.has(id) || pendingApprovals.has(approvalKey)) return;
+  if (!current?.approvals.has(id) || pendingApprovals.has(approvalKey) || remoteUnavailable(taskOf(sessionId))) return;
   pendingApprovals.add(approvalKey); renderApprovalBar(); btwPanel.event(sessionId, 'approval');
   try {
     await call('respond_approval', { sessionId, requestId: id, approved, attended: true });
@@ -6218,7 +6221,7 @@ function mountCentral(CENTRAL_SHELL: string): void {
 const centralEnabled = (): boolean => localStorage.getItem('pandacode.central') === 'true';
 const centralOn = (): boolean => centralOpen && centralEnabled();
 const centralTask = (task: Session): boolean => isCentralProject(state.projects.find(p => p.id === task.projectId));
-const centralInput = (now: number): CentralInput => ({ projects: userProjects(), sessions: listedSessions(), now, signal: task => taskSignal(task, now).status, tree: leadTreeOf });
+const centralInput = (now: number): CentralInput => ({ projects: userProjects(), sessions: listedSessions(), now, signal: task => taskSignal(task, now).status, offline: remoteUnavailable, tree: leadTreeOf });
 function renderCentral(): void {
   const row = document.querySelector<HTMLElement>('.sidebar-central')!;
   row.hidden = !centralEnabled();
@@ -9267,7 +9270,7 @@ function onAgent(event: AgentEvent): void {
   }
   if (kind === 'input_request' && event.requestId && current.status !== 'Stopping agent' && !current.inputs.has(event.requestId)) {
     const requestId = event.requestId;
-    current.inputs.set(requestId, createAgentInput(sessionId, requestId, event.data, () => {
+    const input = createAgentInput(sessionId, requestId, event.data, () => {
       current.inputs.get(requestId)?.dispose(); current.inputs.delete(requestId); current.revision++;
       // Answered here: the native cancellation event may never reach this window.
       cancelRequest('input', event.sessionId, requestId);
@@ -9275,7 +9278,9 @@ function onAgent(event: AgentEvent): void {
       if (sessionId === state.sessionId) renderStream();
       btwPanel.event(sessionId, 'input');
       scheduleStreamNavigation(true);
-    }, Boolean(s?.remoteDevice), s?.projectId));
+    }, Boolean(s?.remoteDevice), s?.projectId);
+    input.setOffline(remoteUnavailable(s));
+    current.inputs.set(requestId, input);
     current.revision++; updateStreamStatus(current, 'Waiting for your answer');
     // A question takes the keyboard only when the prompt is idle (empty; the open thread focuses it on its own).
     if (sessionId === state.sessionId && mountComposerInputs() && !promptField()?.value) current.inputs.get(requestId)?.focus();
@@ -11764,6 +11769,7 @@ async function openPandaOsConnect(trigger?: HTMLElement | null): Promise<void> {
 }
 type RemoteAccountDevice = Omit<RemoteTarget, 'deviceId'> & { id: string; current: boolean; host: boolean };
 let remoteTargets: RemoteTarget[] = [], remoteChoice = LOCAL, remoteSignedIn = false, remoteConnected = false, remotePresenceReady = false;
+let remoteTargetRead = 0;
 /** The chosen computer's last known name, for when it leaves the list (signed out or revoked). */
 let remoteChoiceName: string | undefined;
 /** What the composer was last drawn with, so presence updates redraw it only when this changes. */
@@ -11777,12 +11783,28 @@ function remoteTargetFor(s: Session): RemoteTarget | undefined {
   const id = remoteDeviceId(s); if (!id) return undefined;
   const target = remoteTargets.find(item => item.deviceId === id);
   if (target) return target;
-  return s.remoteDevice && remotePresenceReady ? { deviceId: id, name: s.remoteDevice.name, platform: '', online: false, lastSeen: null } : undefined;
+  return s.remoteDevice ? { deviceId: id, name: s.remoteDevice.name, platform: '', online: false, lastSeen: null } : undefined;
 }
+function remoteTargetOnline(id: string): boolean {
+  return remotePresenceReady && remoteConnected && remoteTargets.some(target => target.deviceId === id && target.online);
+}
+
 function remoteOffline(s: Session): boolean {
-  const id = remoteDeviceId(s); if (!id || !remotePresenceReady) return false;
-  const target = remoteTargetFor(s);
-  return !target || !target.online || (remoteSignedIn && !remoteConnected);
+  const id = remoteDeviceId(s);
+  return id !== undefined && !remoteTargetOnline(id);
+}
+function remoteUnavailable(task: Session | undefined): boolean {
+  return Boolean(task?.remoteDevice && remoteOffline(task));
+}
+function refreshRemoteDecisions(): void {
+  for (const [id, stream] of state.streams) {
+    const task = taskOf(id);
+    if (!task?.remoteDevice) continue;
+    const offline = remoteUnavailable(task);
+    for (const input of stream.inputs.values()) input.setOffline(offline);
+    if (stream.approvals.size) btwPanel.event(id, 'approval');
+  }
+  renderApprovalBar();
 }
 /** A New task's chosen computer that is no longer in the account's list, or undefined. */
 function remoteMissing(s: Session): string | undefined {
@@ -11800,8 +11822,9 @@ function remoteComposerKey(s: Session): string {
 /** The status line of a task whose computer is out of reach. Drawn silently; its text is announced from the composer's live region. */
 function syncRemoteConnection(): void {
   const region = document.querySelector<HTMLElement>('#stream-region'), s = session(), old = region?.querySelector<HTMLElement>(':scope > .remote-connection');
-  if (!region || !s?.remoteDevice || !remoteOffline(s)) { old?.remove(); return; }
-  const target = remoteTargetFor(s)!, retrying = remoteRetries.has(target.deviceId), failure = remoteRetryErrors.get(target.deviceId);
+  const target = s?.remoteDevice ? remoteTargetFor(s) : undefined;
+  if (!region || !s || !target || !remoteOffline(s)) { old?.remove(); return; }
+  const retrying = remoteRetries.has(target.deviceId), failure = remoteRetryErrors.get(target.deviceId);
   const text = retrying ? `Reconnecting to ${target.name}…` : failure ? `Couldn’t reconnect to ${target.name}: ${failure}` : remoteSignedIn && !remoteConnected ? `Reconnecting to ${target.name}…` : `${target.name} is offline · ${lastSeenText(target)}`;
   const markup = `<div class="remote-connection"><span>${escape(text)}</span><button type="button" class="secondary-button" data-action="remote-retry" aria-label="${retrying ? 'Reconnecting…' : 'Retry connection'}" ${retrying ? 'disabled' : ''}>${icon('refresh')}${retrying ? 'Reconnecting…' : 'Retry'}</button></div>`;
   if (old?.outerHTML === markup) return;
@@ -11809,16 +11832,24 @@ function syncRemoteConnection(): void {
   if (old) old.outerHTML = markup; else region.insertAdjacentHTML('beforeend', markup);
 }
 async function refreshRemoteTargets(signedIn: boolean): Promise<void> {
+  const read = ++remoteTargetRead;
   remoteSignedIn = signedIn;
-  if (signedIn) {
-    const devices = await call<RemoteAccountDevice[]>('remote_devices').catch(() => undefined);
-    if (devices) remoteTargets = devices.filter(device => !device.current && device.host).map(({ id: deviceId, name, platform, online, lastSeen }) => ({ deviceId, name, platform, online, lastSeen }));
-  } else remoteTargets = [];
-  remotePresenceReady = true;
+  const devices = signedIn ? await call<RemoteAccountDevice[]>('remote_devices', { livePresence: true }).catch(() => undefined) : [];
+  if (read !== remoteTargetRead) return;
+  remotePresenceReady = devices !== undefined;
+  if (signedIn && remotePresenceReady) remoteConnected = true;
+  if (devices) {
+    remoteTargets = devices.filter(device => !device.current && device.host).map(({ id: deviceId, name, platform, online, lastSeen }) => ({ deviceId, name, platform, online, lastSeen }));
+  }
   const chosen = remoteTargets.find(item => item.deviceId === remoteChoice);
   if (chosen) remoteChoiceName = chosen.name;
   for (const target of remoteTargets) if (target.online) remoteRetryErrors.delete(target.deviceId);
   syncPairingPrompt(signedIn);
+  renderRemoteTargets();
+}
+function renderRemoteTargets(): void {
+  refreshRemoteDecisions();
+  renderCentral();
   // The chip and status update in place; the prompt is redrawn only when what it offers changes,
   // so presence never closes an open @ menu, a picker or an IME composition.
   renderHeader();
@@ -11851,8 +11882,13 @@ async function retryRemoteConnection(): Promise<void> {
 }
 async function stopRemoteStart(s: Session, starting: NonNullable<ReturnType<typeof remoteStart>>): Promise<void> {
   if (remoteStartCancels.has(s.id)) return;
+  starting.cancelling = true; remoteStartCancels.add(s.id);
+  if (!starting.startId) {
+    cancelledRemoteStart(s.id);
+    return;
+  }
   const current = state.streams.get(s.id), previousStatus = current?.status, previousEnding = runEndings.get(s.id);
-  starting.cancelling = true; remoteStartCancels.add(s.id); runEndings.set(s.id, 'stopped');
+  runEndings.set(s.id, 'stopped');
   if (current) { current.status = 'Stopping…'; current.revision++; }
   renderStream(); renderComposer();
   try {
@@ -11967,10 +12003,18 @@ async function sendCloud(s: Session, target: CloudTarget, draft: string, text: s
     throw error;
   } finally { configuringSessions.delete(s.id); finishSubmit(); endOpen(request); }
 }
+async function updateRemoteStatus(status: RemoteStatus): Promise<void> {
+  const changed = status.signedIn !== remoteSignedIn || status.connected !== remoteConnected;
+  if (changed) remotePresenceReady = false;
+  remoteConnected = status.connected;
+  const refresh = refreshRemoteTargets(status.signedIn);
+  if (changed && status.signedIn) renderRemoteTargets();
+  await refresh;
+}
 async function initRemote(): Promise<void> {
-  let signedIn = false;
-  await subscribe('remote://status', (status: RemoteStatus) => { signedIn = status.signedIn; remoteConnected = status.connected; run(refreshRemoteTargets(signedIn)); });
-  await subscribe('remote://presence', () => run(refreshRemoteTargets(signedIn)));
+  let statusSeen = false;
+  await subscribe('remote://status', (status: RemoteStatus) => { statusSeen = true; run(updateRemoteStatus(status)); });
+  await subscribe('remote://presence', () => run(refreshRemoteTargets(remoteSignedIn)));
   // A start whose reply was lost links later (`resume_start`) and brings the host's worktree note.
   await (subscribe as unknown as (name: string, callback: (note: { sessionId: string; note: string }) => void) => Promise<unknown>)('remote://start-note', ({ sessionId, note }) => {
     const mirror = taskOf(sessionId);
@@ -11978,7 +12022,7 @@ async function initRemote(): Promise<void> {
   });
   // A build without the Connect commands, or a signed-out one, simply offers no other computers.
   const status = await call<RemoteStatus>('remote_status').catch(() => undefined);
-  if (status) { signedIn = status.signedIn; remoteConnected = status.connected; await refreshRemoteTargets(signedIn); }
+  if (status && !statusSeen) await updateRemoteStatus(status);
 }
 async function showComputerMenu(anchor: HTMLElement): Promise<void> {
   if (isPendingDraft(state.sessionId)) return;
@@ -12005,6 +12049,7 @@ function confirmBehind(name: string, check: RemoteRepoCheck): Promise<boolean> {
 }
 /** A New task sent with another computer chosen: check GitHub, then start it there with the same settings. */
 async function sendRemote(s: Session, target: RemoteTarget, draft: string, text: string, promptItems: PromptAttachment[], opening?: number): Promise<void> {
+  const canStart = () => remoteTargetOnline(target.deviceId) && (state.sessionId !== s.id || remoteChoice === target.deviceId);
   const filePaths = [...state.attachments], browserItems = state.browserAttachments.get(s.id) ?? [];
   if ((state.moodboardAttachments.get(s.id) ?? []).length) throw new Error(`Moodboards can’t be sent to ${target.name} yet. Remove them, or run on this computer.`);
   // Images and screenshots are copied to the other computer natively (remote/images.rs).
@@ -12021,6 +12066,7 @@ async function sendRemote(s: Session, target: RemoteTarget, draft: string, text:
     request = beginOpen(opening);
     const contexts = await Promise.all(filePaths.map(path => fileContext(s, path)));
     const content = text + contexts.join('') + browserContextText(browserItems) + attachments.contextFor(promptItems) + await github.contextFor(s.projectId, s.id, text) + await tokenSaver.contextFor(s.id);
+    if (!canStart()) return;
     remoteChecks.delete(s.id);
     // Shown at once, like send(): the prompt, and a turn below it that reports the start's
     // stages until the host's events stream in. Saved history gets the host's copy of the
@@ -12043,11 +12089,14 @@ async function sendRemote(s: Session, target: RemoteTarget, draft: string, text:
       if (state.sessionId === s.id) renderStream();
     };
     // A failure shows in the strip above the composer with Retry, so it is not also a toast.
-    const started = await trackRemoteStart(s.id, target, startId => call<{ sessionId: string; note?: string }>('remote_start_task', {
-      // The empty New task draft becomes the mirror, so no stray draft is left behind.
-      sessionId: s.id, deviceId: target.deviceId, projectId: s.projectId, prompt: content, provider: s.provider, model: s.model, mode: s.mode,
-      effort: s.reasoningEffort ?? null, worktree: Boolean(s.worktreePath), branch: s.worktreeBranch || state.git?.branch || check.branch || null, startId, imageIds,
-    }), undefined, onStage).catch((error: unknown) => { if (!remoteStartCancels.has(s.id)) console.error(error); return undefined; });
+    const started = await trackRemoteStart(s.id, target, startId => {
+      if (!canStart()) throw new Error('The selected computer is no longer available.');
+      return call<{ sessionId: string; note?: string }>('remote_start_task', {
+        // The empty New task draft becomes the mirror, so no stray draft is left behind.
+        sessionId: s.id, deviceId: target.deviceId, projectId: s.projectId, prompt: content, provider: s.provider, model: s.model, mode: s.mode,
+        effort: s.reasoningEffort ?? null, worktree: Boolean(s.worktreePath), branch: s.worktreeBranch || state.git?.branch || check.branch || null, startId, imageIds,
+      });
+    }, undefined, onStage).catch((error: unknown) => { if (!remoteStartCancels.has(s.id)) console.error(error); return undefined; });
     accepted = Boolean(started);
     if (!started || started.sessionId !== s.id) {
       // The prompt leaves the transcript: back to the composer on failure, to the mirror's own row otherwise.

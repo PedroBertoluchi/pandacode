@@ -20,6 +20,10 @@ export interface SectionInput {
    * Active), so a click on its row (Reopen, Settle, a finished run) never moves it. */
   hold?: HeldSection;
 }
+export function remoteTaskAwaitingDecision(task: Pick<Session, 'status' | 'remoteDevice'>): boolean {
+  return Boolean(task.remoteDevice && task.status === 'waiting');
+}
+
 export type HeldSection = 'active' | 'review' | 'rest' | 'completed';
 /** The section a sidebar group belongs to: Pinned, Chats and folders are `rest`. */
 export function sectionOf(group: string | undefined): HeldSection | undefined {

@@ -28,12 +28,12 @@ export function lastSeenText(target: Pick<RemoteTarget, 'lastSeen'>): string {
 export function offlineText(target: RemoteTarget): string { return `Offline · ${lastSeenText(target)}`; }
 
 /** The control beside Local / Worktree. A New task always offers it, so other computers and cloud providers can be found and set up from here. */
-export function computerControl(session: Session, fresh: boolean, targets: RemoteTarget[], chosen: string, clouds: CloudTarget[] = [], chosenName?: string): string {
+export function computerControl(session: Session, fresh: boolean, targets: RemoteTarget[], chosen: string, clouds: CloudTarget[] = [], chosenName?: string, mirrorOffline = false): string {
   if (session.cloud) return cloudChip(session);
   if (session.remoteDevice) {
     const name = escape(session.remoteDevice.name), target = targets.find(item => item.deviceId === session.remoteDevice!.id);
-    const offline = target && !target.online;
-    const status = offline ? ` · ${escape(offlineText(target))}` : '';
+    const offline = mirrorOffline || target?.online === false;
+    const status = offline ? ` · ${target ? escape(offlineText(target)) : 'Offline'}` : '';
     return `<span class="composer-computer composer-computer-fixed" data-remote="${offline ? 'offline' : 'on'}" role="img" tabindex="0" aria-label="Computer: ${name} (fixed for this task)${status}" data-tip="This task runs on ${name}. Start a new task to use another computer.${status}">${icon('monitor')}<span class="sr-only">on ${name}${offline ? ' · Offline' : ''}</span></span>`;
   }
   if (!fresh) return '';
