@@ -1,0 +1,37 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-29T00:34:13.834Z",
+ "arquivos": {
+  "mobile/src/app/(tabs)/inbox/index.tsx": "git:5bd8b881ae8a6dc971ae46fd255511ed0d341b43",
+  "mobile/src/app/task/[device]/[session].tsx": "git:592765c344997584aeae37c2b56b0c4939265192",
+  "mobile/src/connect/client.ts": "git:e210fc8a919ac72a07543d7863ceda8fddc39050",
+  "mobile/src/connect/types.ts": "git:7096ff23ac436defc705ec69219f7ba1d345427a",
+  "mobile/src/live/summary.ts": "git:31a053ce64850ab0b42ee053cf2fbc011f0f7215",
+  "mobile/src/store/inbox.ts": "git:969f75833b76fbdae7d0912aa24c5b2f5fd375b6",
+  "mobile/src/store/reduce.ts": "git:be53809d43c0ead1dbc2ef0687aba60ac1c11708",
+  "mobile/src/store/run-timing.ts": "git:ba48c68091660aa32be7885491cee931fadc5b59",
+  "mobile/src/ui/InboxCard.tsx": "git:b7d8851c0cf4bd702ed32c6da8df41152d839005",
+  "mobile/src/ui/InboxRow.tsx": "git:9492566a3761735f799b43171c4f870f6b0eac3f",
+  "mobile/src/ui/RunTiming.tsx": "git:83869fdabc89f4c8b4d9cd2d36630b31ad55361a",
+  "mobile/src/ui/Sidebar.tsx": "git:aeb47e497487c85620850ff26d468501b91c29c6",
+  "mobile/src/ui/Trace.tsx": "git:3a83acbfbada5d124dce43df0265023ba18b7272",
+  "mobile/src/ui/useInbox.ts": "git:74dc1304c1d4a1f7fb0a6ee1a3d899ab54016ae2"
+ },
+ "commit": "1c8cdb4908139cf530a7b16874d0619bb7b585bb",
+ "jornadas": [
+  {
+   "nome": "mobile-nova-tarefa-e-conversa",
+   "comando": "node --test mobile/tests/routes.test.ts mobile/tests/resume-send.test.ts mobile/tests/render-recovery.test.ts mobile/tests/inbox.test.ts mobile/tests/turns.test.ts mobile/tests/demo-host.test.ts mobile/tests/start-retry.test.ts mobile/tests/steer-label.test.ts",
+   "saida": 0,
+   "sha256": "13631466b76dbbf4c7e439631d8dd92f39a97011253f903fc2c06b9937e276aa",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "mobile-tempos-e-decisoes",
+   "comando": "node --test mobile/tests/run-timing.test.ts mobile/tests/inbox-filter.test.ts mobile/tests/reduce.test.ts mobile/src/live/summary.test.ts",
+   "saida": 0,
+   "sha256": "464bb0a4e059425a234ebc0140f0c26784b0ab620bcd92f8ae07a48a85094513",
+   "reprovaSemMudanca": true
+  }
+ ]
+}
