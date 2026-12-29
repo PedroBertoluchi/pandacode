@@ -140,7 +140,7 @@ function Inbox() {
           </>
         }
         ListFooterComponent={query.trim() ? <SearchResults hits={conversations.hits} query={query} searching={conversations.searching} /> : undefined}
-        ListEmptyComponent={loading && !query.trim() ? <InboxSkeleton /> : conversations.hits.length || conversations.searching ? undefined : (
+        ListEmptyComponent={loading && !query.trim() ? <InboxSkeleton /> : conversations.hits.length || conversations.searching || (problems.length && !query.trim()) ? undefined : (
           <EmptyState icon={{ ios: query.trim() ? 'magnifyingglass' : 'tray', android: query.trim() ? 'search' : 'inbox' }} title={empty.title} body={empty.body}
             action={!query.trim() && !computer && hosts.some(h => h.online) ? { label: 'New task', onPress: newTask } : undefined} style={styles.empty} />
         )}
