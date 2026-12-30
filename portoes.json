@@ -77,7 +77,8 @@
       "nome": "privacy",
       "superficie": "web",
       "arquivos": [
-        "website/src/pages/privacy.astro"
+        "website/src/pages/privacy.astro",
+        "website/src/style.css"
       ],
       "estados": {
         "sucesso": true,
