@@ -1555,6 +1555,24 @@ fn nothing_in_a_restored_copy_sends_itself() {
 }
 
 #[test]
+fn a_run_in_a_restored_copy_is_never_resumed() {
+    let temp = Temp::new();
+    let (live, ids) = store(&temp);
+    {
+        let store = live.lock().unwrap();
+        store.db.execute("UPDATE sessions SET status='running',updated_at=?2 WHERE id=?1", rusqlite::params![ids[0], super::super::now()]).unwrap();
+        store.db.execute("UPDATE sessions SET status='interrupted',restart_interrupted=1,updated_at=?2 WHERE id=?1", rusqlite::params![ids[1], super::super::now()]).unwrap();
+    }
+    let copy = make_at(&live, &temp.db(), NOW);
+    let untouched = temp.db().with_file_name("untouched.sqlite3");
+    fs::copy(&copy, &untouched).unwrap();
+    let resumed = |path: &Path| crate::auto_resume::interrupted(&Store::open(path).unwrap(), 0, &[]).unwrap().len();
+    assert_eq!(resumed(&untouched), 2, "without the restore step both would run again");
+    settle_copy(&copy, NOW).unwrap();
+    assert_eq!(resumed(&copy), 0);
+}
+
+#[test]
 fn overdue_repeating_schedules_move_to_the_slot_their_scheduler_would_pick() {
     use crate::bots::schedule::{local_offset_ms, next_run, next_run_zoned};
     let temp = Temp::new();

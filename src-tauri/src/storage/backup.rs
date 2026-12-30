@@ -1084,6 +1084,12 @@ fn finish_settle(settle: rusqlite::Transaction<'_>, now: i64) -> Result<()> {
     if has(&settle, "sessions", "resume_at_reset")? {
         settle.execute("UPDATE sessions SET resume_at_reset=0 WHERE resume_at_reset=1", []).map_err(text)?;
     }
+    if has(&settle, "sessions", "restart_interrupted")? && has(&settle, "sessions", "stop_requested")? {
+        settle.execute("UPDATE sessions SET restart_interrupted=0,stop_requested=1 WHERE status<>'idle'", []).map_err(text)?;
+    }
+    if settle.table_exists(None, "turn_recovery").map_err(text)? {
+        settle.execute("DELETE FROM turn_recovery", []).map_err(text)?;
+    }
     for table in ["bot_messages", "bot_shared_channel_deliveries"] {
         if has(&settle, table, "status")? {
             settle.execute(&format!("UPDATE {table} SET status='in_progress' WHERE status='queued'"), []).map_err(text)?;
