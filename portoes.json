@@ -29,7 +29,7 @@
       "naoSeAplica": "O bloqueio de comandos desktop para aba web e testado em Rust (web_server.rs), que o portao nao le; o PR nao abre porta."
     },
     "backup": {
-      "naoSeAplica": "Aplicativo de desktop: esta mudanca nao altera esquema nem dado guardado em servidor."
+      "teste": "src-tauri/src/storage/backup_tests.rs::a_run_in_a_restored_copy_is_never_resumed"
     }
   },
   "telas": [
@@ -103,6 +103,27 @@
         "erro": {
           "naoSeAplica": "A aba não consulta a rede. A perda de conexão preserva a última amostra e mostra o estado offline."
         }
+      }
+    },
+    {
+      "nome": "mudancas-no-pc",
+      "arquivos": ["src/changes-rows.css", "src/changes-view.css"],
+      "estados": {
+        "sucesso": true,
+        "vazio": true,
+        "carregando": true,
+        "erro": true
+      }
+    },
+    {
+      "nome": "privacy",
+      "superficie": "web",
+      "arquivos": ["website/src/pages/privacy.astro"],
+      "estados": {
+        "sucesso": true,
+        "vazio": { "naoSeAplica": "Pagina estatica de texto; nao lista dados." },
+        "carregando": { "naoSeAplica": "Pagina estatica gerada no build; nao carrega dados." },
+        "erro": { "naoSeAplica": "Pagina estatica; nao faz pedido que possa falhar." }
       }
     }
   ],
@@ -208,6 +229,7 @@
         "mobile/src/connect/types.ts",
         "mobile/src/live/summary.ts",
         "mobile/src/store/inbox.ts",
+        "mobile/src/store/host-update.ts",
         "mobile/src/store/reduce.ts",
         "mobile/src/store/run-timing.ts",
         "mobile/src/ui/InboxCard.tsx",
@@ -217,7 +239,7 @@
         "mobile/src/ui/Trace.tsx",
         "mobile/src/ui/useInbox.ts"
       ],
-      "comando": "node --test mobile/tests/run-timing.test.ts mobile/tests/inbox-filter.test.ts mobile/tests/reduce.test.ts mobile/src/live/summary.test.ts",
+      "comando": "node --test mobile/tests/run-timing.test.ts mobile/tests/inbox-filter.test.ts mobile/tests/reduce.test.ts mobile/src/live/summary.test.ts mobile/tests/host-update.test.ts",
       "teste": "mobile/tests/run-timing.test.ts::only confirmed requests count as Needs you, even when the host disconnects"
     },
     {
@@ -269,6 +291,57 @@
       ],
       "comando": "npx playwright test tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
       "teste": "tests/worktrees.spec.ts::a worktree that cannot be removed never stops the task from settling, and Retry removes it"
+    },
+    {
+      "nome": "mudancas-em-linhas-leves",
+      "arquivos": [
+        "src/changes-rows.ts",
+        "src/changes-rows.css",
+        "src/changes-view.ts",
+        "src/changes-view.css",
+        "src/diff-highlights.ts",
+        "src/diff-viewer.ts",
+        "src/diff-prefetch.ts",
+        "playwright.webkit.config.ts"
+      ],
+      "comando": "node --test tests/changes-rows.test.mjs && npx playwright test --config playwright.webkit.config.ts --list --grep \"long diff|light rows \" && npx playwright test tests/changes-view.spec.ts tests/diff-prefetch.spec.ts --grep \"light rows show numbers|never starts a diff worker\" --workers=1 --retries=0",
+      "teste": "tests/changes-rows.test.mjs::the light rows bundle none of the diff engine"
+    },
+    {
+      "nome": "rascunhos-fila-e-ditado",
+      "arquivos": [
+        "src/attachments.ts",
+        "src/launch-restore.ts",
+        "src/message-queue-ops.ts",
+        "src/message-queue.ts",
+        "src/voice-dictation.ts"
+      ],
+      "comando": "node --test tests/draft-attachments.test.mjs tests/launch-restore.test.mjs tests/queue-hold-undo.test.mjs && npx playwright test tests/message-queue.spec.ts tests/voice-input-sends.spec.ts --grep \"side queue edit survives redraws|plan resolving during\" --workers=1 --retries=0",
+      "teste": "tests/queue-hold-undo.test.mjs::Send now stops and sends when a run cannot steer unchanged text"
+    },
+    {
+      "nome": "resposta-recolhida-e-fila-de-workers",
+      "arquivos": [
+        "src/clamp-inert.ts",
+        "src/worker-scheduling.ts"
+      ],
+      "comando": "node --test tests/clamp-inert.test.mjs tests/worker-scheduling.test.mjs",
+      "teste": "tests/worker-scheduling.test.mjs::a queued worker held only by memory says so, whether it edits files or only reads"
+    },
+    {
+      "nome": "privacidade-e-memoria-esquecida",
+      "arquivos": ["src/preview-bots.ts", "website/src/pages/privacy.astro"],
+      "comando": "node --test tests/preview-bots.test.mjs tests/privacy-page.test.mjs",
+      "teste": "tests/preview-bots.test.mjs::forgetting a memory also takes its text out of the bot activity"
+    },
+    {
+      "nome": "conferir-a-release-publicada",
+      "arquivos": [
+        "scripts/release/ci-startup-smoke.mjs",
+        "scripts/release/verify-publish.mjs"
+      ],
+      "comando": "node --test scripts/release/ci-startup-smoke.test.mjs scripts/release/verify-publish.test.mjs",
+      "teste": "scripts/release/verify-publish.test.mjs::an unsigned fork release publishes without updater files and warns about a missing SBOM"
     }
   ],
   "preparo": "npm ci --no-audit --no-fund && npm --prefix mobile ci --no-audit --no-fund"
