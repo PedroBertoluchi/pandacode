@@ -143,7 +143,7 @@ export function SectionHead({ section, title, count, open, computer, onToggle, e
       {open === undefined
         ? <View accessible accessibilityRole="header" accessibilityLabel={label} style={styles.headRow}>{body}</View>
         : <PressScale scale={1} haptic="selection" onPress={onToggle} unstable_pressDelay={ROW_PRESS_DELAY_MS} accessibilityLabel={label} accessibilityState={{ expanded: open }} style={styles.headRow}>{body}</PressScale>}
-      {timed?.some(row => row.run.timing) && <SectionTiming rows={timed} />}
+      {!!timed && timed.length > 1 && timed.some(row => row.run.timing) && <SectionTiming rows={timed} />}
     </Animated.View>
   );
 }
