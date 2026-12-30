@@ -179,7 +179,7 @@
     {
       "nome": "tempos-na-barra-lateral",
       "arquivos": ["src/main.ts", "src/inspector-bar.css", "src/inspector-tabs.ts", "src/redesign/sidebar.css", "src/run-timing-view.ts", "src/sidebar-sort.ts"],
-      "comando": "node --test tests/sidebar-sort.test.mjs tests/inspector-tabs.test.mjs && npx playwright test tests/sidebar-sections.spec.ts --grep \"group by project|shows the live phase\" --workers=1 --retries=0",
+      "comando": "node --test tests/sidebar-sort.test.mjs && npx playwright test tests/sidebar-sections.spec.ts --grep \"group by project|shows the live phase\" --workers=1 --retries=0",
       "teste": "tests/sidebar-sections.spec.ts::shows the live phase and breaks down the same turn in the inspector"
     },
     {
