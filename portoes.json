@@ -227,6 +227,7 @@
         "mobile/src/app/task/[device]/[session].tsx",
         "mobile/src/connect/client.ts",
         "mobile/src/connect/types.ts",
+        "mobile/src/demo-data.ts",
         "mobile/src/live/summary.ts",
         "mobile/src/store/inbox.ts",
         "mobile/src/store/host-update.ts",
