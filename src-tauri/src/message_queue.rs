@@ -23,6 +23,7 @@ struct HoldState {
     holds: HashMap<String, String>,
     /// Queues held only because entries were given back (`hold_returned`), until their hold changes.
     returned: HashSet<String>,
+    waits_for_person: HashSet<String>,
 }
 
 static HELD_QUEUES: LazyLock<Mutex<HoldState>> = LazyLock::new(Default::default);
@@ -38,9 +39,13 @@ pub fn set_queue_hold_state(session_id: &str, held: bool, reason: Option<&str>) 
     let mut state = HELD_QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
     state.returned.remove(session_id);
     if held {
-        state.holds.insert(session_id.to_owned(), normalize_hold_reason(reason).to_owned());
+        let previous = state.holds.insert(session_id.to_owned(), normalize_hold_reason(reason).to_owned());
+        if matches!(previous.as_deref(), Some("stopped" | "restart")) {
+            state.waits_for_person.insert(session_id.to_owned());
+        }
     } else {
         state.holds.remove(session_id);
+        state.waits_for_person.remove(session_id);
     }
     state.seq += 1;
     state.seq
@@ -67,8 +72,18 @@ pub fn clear_queue_hold_if(session_id: &str, reasons: &[&str]) -> Option<u64> {
     }
     state.holds.remove(session_id);
     state.returned.remove(session_id);
+    state.waits_for_person.remove(session_id);
     state.seq += 1;
     Some(state.seq)
+}
+
+pub(crate) fn clear_recovered_hold(session_id: &str, reasons: &[&str]) -> Option<u64> {
+    let state = HELD_QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
+    if state.waits_for_person.contains(session_id) && state.holds.get(session_id).is_some_and(|reason| reason == "failed") {
+        return None;
+    }
+    drop(state);
+    clear_queue_hold_if(session_id, reasons)
 }
 
 pub fn hold_queue_if_unheld(session_id: &str, reason: &str) -> Option<u64> {
@@ -133,6 +148,7 @@ pub(crate) fn release_settled(session_id: &str) -> std::result::Result<u64, u64>
         return Err(state.seq);
     }
     state.holds.remove(session_id);
+    state.waits_for_person.remove(session_id);
     Ok(state.seq)
 }
 
@@ -250,6 +266,7 @@ pub(crate) fn release_returned(session_id: &str) -> Option<u64> {
         return None;
     }
     state.holds.remove(session_id);
+    state.waits_for_person.remove(session_id);
     state.seq += 1;
     Some(state.seq)
 }

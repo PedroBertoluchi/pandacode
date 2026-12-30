@@ -504,3 +504,29 @@ async fn a_refused_start_is_tried_again_and_does_not_hold_the_line() {
     let step = network::resume(&gate,|| true,|| async { true },|| async { tries.set(tries.get()+1); tries.get()==3 }).await;
     assert_eq!((step,tries.get()),(network::Step::Started,3));
 }
+
+#[test]
+fn a_queue_that_waited_for_the_person_stays_held_after_the_connection_returns() {
+    use crate::message_queue::{clear_recovered_hold, is_queue_held, set_queue_hold_state};
+    for reason in ["stopped", "restart"] {
+        let sid = uuid::Uuid::new_v4().to_string();
+        set_queue_hold_state(&sid, true, Some(reason));
+        set_queue_hold_state(&sid, true, Some("failed"));
+        set_queue_hold_state(&sid, true, Some("failed"));
+        assert!(clear_recovered_hold(&sid, &["failed"]).is_none(), "{reason}");
+        assert!(is_queue_held(&sid), "{reason}");
+        set_queue_hold_state(&sid, false, None);
+        set_queue_hold_state(&sid, true, Some("failed"));
+        assert!(clear_recovered_hold(&sid, &["failed"]).is_some(), "{reason}: the person freed it before this failure");
+        assert!(!is_queue_held(&sid), "{reason}");
+    }
+}
+
+#[test]
+fn a_refused_wait_leaves_nothing_to_resume_when_the_task_is_reopened() {
+    let (db,sid,turn) = offline_after(&["tool"]);
+    db.db.execute_batch("UPDATE sessions SET archived=1").unwrap();
+    assert!(stage_network(&db,&sid,turn).unwrap().is_none());
+    db.db.execute_batch("UPDATE sessions SET archived=0").unwrap();
+    assert!(pending(&db,&sid).unwrap().is_none());
+}

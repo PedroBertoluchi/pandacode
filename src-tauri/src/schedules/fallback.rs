@@ -250,7 +250,7 @@ fn withdrawn(store: &Store, retry: &FallbackRetry) -> Option<&'static str> {
 
 /// Lets the thread's queue go on after the agent whose failure held it for one of `reasons` gave way.
 pub(crate) fn release_queue(app: &tauri::AppHandle, session_id: &str, reasons: &[&str]) {
-    if let Some(seq) = crate::message_queue::clear_queue_hold_if(session_id, reasons) {
+    if let Some(seq) = crate::message_queue::clear_recovered_hold(session_id, reasons) {
         let _ = app.emit("queue-changed", serde_json::json!({"sessionId": session_id, "held": false, "holdSeq": seq}));
         crate::headless::queue_changed(app, session_id);
     }
