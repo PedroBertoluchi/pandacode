@@ -26,6 +26,20 @@ struct HoldState {
     waits_for_person: HashSet<String>,
 }
 
+impl HoldState {
+    fn clear_if(&mut self, session_id: &str, reasons: &[&str]) -> Option<u64> {
+        let current = self.holds.get(session_id)?;
+        if !reasons.contains(&current.as_str()) {
+            return None;
+        }
+        self.holds.remove(session_id);
+        self.returned.remove(session_id);
+        self.waits_for_person.remove(session_id);
+        self.seq += 1;
+        Some(self.seq)
+    }
+}
+
 static HELD_QUEUES: LazyLock<Mutex<HoldState>> = LazyLock::new(Default::default);
 
 pub(crate) fn normalize_hold_reason(reason: Option<&str>) -> &str {
@@ -65,25 +79,15 @@ pub fn transition_queue_hold_reason(session_id: &str, from: &str, to: &str) -> O
 }
 
 pub fn clear_queue_hold_if(session_id: &str, reasons: &[&str]) -> Option<u64> {
-    let mut state = HELD_QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
-    let current = state.holds.get(session_id)?;
-    if !reasons.contains(&current.as_str()) {
-        return None;
-    }
-    state.holds.remove(session_id);
-    state.returned.remove(session_id);
-    state.waits_for_person.remove(session_id);
-    state.seq += 1;
-    Some(state.seq)
+    HELD_QUEUES.lock().unwrap_or_else(PoisonError::into_inner).clear_if(session_id, reasons)
 }
 
 pub(crate) fn clear_recovered_hold(session_id: &str, reasons: &[&str]) -> Option<u64> {
-    let state = HELD_QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
-    if state.waits_for_person.contains(session_id) && state.holds.get(session_id).is_some_and(|reason| reason == "failed") {
+    let mut state = HELD_QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
+    if state.waits_for_person.contains(session_id) {
         return None;
     }
-    drop(state);
-    clear_queue_hold_if(session_id, reasons)
+    state.clear_if(session_id, reasons)
 }
 
 pub fn hold_queue_if_unheld(session_id: &str, reason: &str) -> Option<u64> {

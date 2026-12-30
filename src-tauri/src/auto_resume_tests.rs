@@ -508,12 +508,12 @@ async fn a_refused_start_is_tried_again_and_does_not_hold_the_line() {
 #[test]
 fn a_queue_that_waited_for_the_person_stays_held_after_the_connection_returns() {
     use crate::message_queue::{clear_recovered_hold, is_queue_held, set_queue_hold_state};
-    for reason in ["stopped", "restart"] {
+    for (reason, end) in [("stopped", "failed"), ("restart", "failed"), ("stopped", "limited"), ("restart", "reset")] {
         let sid = uuid::Uuid::new_v4().to_string();
         set_queue_hold_state(&sid, true, Some(reason));
-        set_queue_hold_state(&sid, true, Some("failed"));
-        set_queue_hold_state(&sid, true, Some("failed"));
-        assert!(clear_recovered_hold(&sid, &["failed"]).is_none(), "{reason}");
+        set_queue_hold_state(&sid, true, Some(end));
+        set_queue_hold_state(&sid, true, Some(end));
+        assert!(clear_recovered_hold(&sid, &["limited", "reset", "failed"]).is_none(), "{reason} then {end}");
         assert!(is_queue_held(&sid), "{reason}");
         set_queue_hold_state(&sid, false, None);
         set_queue_hold_state(&sid, true, Some("failed"));
