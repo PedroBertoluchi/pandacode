@@ -125,10 +125,41 @@ fn transient_wording(message: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+pub(crate) fn offline(error: &str) -> bool {
+    let first = error.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().replace('\u{2019}', "'");
+    let lower = first.to_ascii_lowercase();
+    let lost = [
+        "enotfound",
+        "eai_again",
+        "enetunreach",
+        "enetdown",
+        "ehostunreach",
+        "econnrefused",
+        "etimedout",
+        "can't reach the api server",
+        "unable to connect to api",
+        "check your internet",
+        "internet connection",
+        "connection error",
+        "fetch failed",
+        "dns error",
+        "failed to lookup address",
+        "network is unreachable",
+        "error sending request for url",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+        || lower.starts_with("workspace routing discovery failed") && error.contains("error sending request for url");
+    lost && !limit_wording(&first) && !limits::auth_failure_message(&first) && !auth_wording(&first) && !super::diagnostics::blocked(&first)
+}
+
 /// Classifies a failed run's error. A limit wins (it is never retried into a hiccup), then a
 /// login (`auth`), then `transient`, then `other`. `provider` picks the harness's own
 /// sign-in message, whose text also appears verbatim at the head of its errors.
 pub(crate) fn classify(provider: &str, error: &str) -> FailureClass {
+    if offline(error) {
+        return FailureClass::Transient;
+    }
     if limit_wording(error) {
         return FailureClass::Limit;
     }
@@ -202,6 +233,33 @@ mod tests {
             "Internal server error",
         ] {
             assert_eq!(classify("claude", error), FailureClass::Transient, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_lost_internet_connection_is_transient_and_a_login_or_limit_is_not() {
+        for error in [
+            "API Error: Can't reach the API server \u{2014} check your internet or DNS (ENOTFOUND)",
+            "API Error: Can't reach the API server \u{2014} check your internet or DNS (ENOTFOUND)\nDetails:\nWarning: claude.ai MCP servers blocked by enterprise policy: claude.ai Canva",
+            "API Error: Unable to connect to API (ECONNREFUSED)",
+            "getaddrinfo EAI_AGAIN api.anthropic.com",
+            "API Error: Connection error.",
+            "stream disconnected before completion: error sending request for url (https://chatgpt.com/backend-api/codex/responses)",
+            "workspace routing discovery failed\n2026-12-30T00:38:13.429908Z ERROR rmcp: error sending request for url (https://chatgpt.com/backend-api/ps/mcp)",
+        ] {
+            assert!(offline(error), "{error}");
+            assert_eq!(classify("claude", error), FailureClass::Transient, "{error}");
+        }
+        for error in [
+            "You've hit your weekly limit",
+            "API Error: 429 Too Many Requests (ETIMEDOUT)",
+            "Invalid API key \u{b7} Please run /login",
+            "Connection error: 403 Forbidden",
+            "API Error: 529 Overloaded",
+            "workspace routing discovery failed",
+            "The build failed: 3 tests are red\nDetails:\ngetaddrinfo ENOTFOUND registry.npmjs.org",
+        ] {
+            assert!(!offline(error), "{error}");
         }
     }
 

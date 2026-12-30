@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 case "${1:-}" in
-  "") exec cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- auto_resume:: retry_tests:: providers::diagnostics:: providers::failure:: retry_backoff claude_reserve:: ;;
+  "") exec cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- auto_resume:: retry_tests:: providers::diagnostics:: providers::failure:: retry_backoff claude_reserve:: schedules::fallback:: ;;
   mobile/tests/*.test.ts) exec node --test "$@" ;;
   tests/*.spec.ts) exec ./node_modules/.bin/playwright test "$@" ;;
   tests/*.test.mjs) exec node --test "$@" ;;
