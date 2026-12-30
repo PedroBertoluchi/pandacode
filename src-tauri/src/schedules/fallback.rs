@@ -55,6 +55,7 @@ impl AgentTarget {
 pub(crate) fn provider_is_down(provider: &str, error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     !lower.contains("folder is unavailable")
+        && !crate::providers::failure::no_internet(error)
         && (crate::providers::failure::classify(provider, error) != FailureClass::Other
             || crate::claude_reserve::confirmed_limit(error)
             || lower.contains("not installed"))
@@ -248,7 +249,7 @@ fn withdrawn(store: &Store, retry: &FallbackRetry) -> Option<&'static str> {
 }
 
 /// Lets the thread's queue go on after the agent whose failure held it for one of `reasons` gave way.
-pub(super) fn release_queue(app: &tauri::AppHandle, session_id: &str, reasons: &[&str]) {
+pub(crate) fn release_queue(app: &tauri::AppHandle, session_id: &str, reasons: &[&str]) {
     if let Some(seq) = crate::message_queue::clear_queue_hold_if(session_id, reasons) {
         let _ = app.emit("queue-changed", serde_json::json!({"sessionId": session_id, "held": false, "holdSeq": seq}));
         crate::headless::queue_changed(app, session_id);
@@ -458,12 +459,15 @@ mod tests {
             "API Error: 429 Too Many Requests",
             "Invalid API key · Please run /login",
             "API Error: 529 Overloaded",
+            "API Error: Connection error.",
+            "API Error: Unable to connect to API (ECONNREFUSED)",
             "Provider CLI is not installed or is not on PATH",
             crate::providers::failure::login_command("codex").map(|_| "Codex is not signed in").unwrap(),
         ] {
             assert!(provider_is_down("claude", error), "{error}");
         }
-        for error in ["", "The build failed: 3 tests are red", "Approval denied", "Project folder is unavailable."] {
+        for error in ["", "The build failed: 3 tests are red", "Approval denied", "Project folder is unavailable.",
+            "API Error: Can't reach the API server \u{2014} check your internet or DNS (ENOTFOUND)"] {
             assert!(!provider_is_down("claude", error), "{error}");
         }
     }

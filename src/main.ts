@@ -13513,6 +13513,7 @@ async function openOverlayTask(event: OverlayTask, request = beginOpen()): Promi
 function wireStartupFeatures(listening: Promise<unknown>[]): void {
   listening.push(subscribe('open-task', event => { if (event?.sessionId) run(openThread(event.sessionId, true)); }));
   // Follow-up changes are shared across clients. On the host, an idle, unheld task sends right away.
+  listening.push(subscribe('recovery-waiting', ({ sessionId, recovering }) => awaitRecovery(sessionId, recovering)));
   listening.push(subscribe('queue-changed', payload => run((async () => {
     const id = payload?.sessionId; if (!id || deletedSessions.has(id)) return;
     const lastHoldSeq = queueHoldServerSeq.get(id);

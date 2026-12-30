@@ -1,0 +1,28 @@
+{
+ "tipo": "seguranca",
+ "quando": "2026-12-30T10:39:49.668Z",
+ "arquivos": {
+  "src/bridge.ts": "git:cf371863009013c367a2696533cdbceb238b729a",
+  "src/main.ts": "git:010dda16fa2c88109643d2eaed2001a72dafb261"
+ },
+ "commit": "3c7207375259c69ff16294a393a1d24582bebda9",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "revisao-seguranca.md",
+  "sha256": "c51d2199b02058e5d359643e108f128273337bbd012c3ade6ed725a43a037ea4"
+ },
+ "abertos": {
+  "critico": 0,
+  "alto": 0
+ },
+ "controles": {
+  "autenticacao": "conferido",
+  "autorizacao-por-dono": "nao-se-aplica",
+  "regra-no-servidor": "conferido",
+  "limite": "conferido",
+  "entrada": "conferido",
+  "segredos": "conferido",
+  "exposicao": "conferido",
+  "backup": "nao-se-aplica"
+ }
+}

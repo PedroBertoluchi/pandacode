@@ -1,6 +1,8 @@
 # Crash recovery
 
-In this fork, PandaCode continues work on its own in two separate ways, and a turn gets only one of them.
+In this fork, PandaCode continues work on its own in three separate ways, and a turn gets only one of them.
+
+When a turn of any local agent fails because the internet or DNS is down (`ENOTFOUND`, "check your internet", an unreachable network), the conversation waits, up to 24 hours, and continues from its saved session when the connection is back, even if the turn had used tools, was started by a schedule or has queued messages. PandaCode checks the agent's provider with one shared request about every 15 seconds while something waits, then resumes one conversation every 15 seconds. The original request is not sent again (only a turn that failed before the agent produced anything repeats it, twice at most within a few seconds, before this wait starts) and the agent is told never to repeat external actions. After 8 resumes in a row without progress it stops trying. Stop, Esc, a new message, archiving or completing the task cancels the wait; logins, usage limits, goals, teams, bots, cloud and remote tasks are left alone. Unlike the recovery below, account pools stay available to the resumed turn. Code: `src-tauri/src/auto_resume/network.rs`.
 
 After a restart (an update, or reopening the desktop app), every interrupted task continues, including one that had used tools. PandaCode asks the saved conversation to continue where it left off and does not send the original request again; it also tells the agent never to repeat external actions and to stop and ask if an outcome is uncertain. A tool cut off by the restart may already have taken effect, so check external results.
 

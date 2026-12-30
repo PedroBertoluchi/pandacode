@@ -146,13 +146,14 @@
     {
       "nome": "cancelar-envio-remoto-antes-do-despacho",
       "arquivos": ["src/main.ts", "src/remote-progress.ts"],
-      "comando": "npx playwright test --config playwright.fork.config.ts tests/central.spec.ts --grep \"Stop restores the remote draft before dispatch\" --workers=1 --retries=0",
+      "comando": "npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/central.spec.ts --grep \"Stop restores the remote draft before dispatch\" --workers=1 --retries=0",
       "teste": "tests/central.spec.ts::Stop restores the remote draft before dispatch"
     },
     {
       "nome": "retomada-segura-apos-queda",
       "arquivos": [
         "docs/crash-recovery.md",
+        "website/src/pages/privacy.astro",
         "scripts/testes-ligados",
         "src-tauri/src/account_pool.rs",
         "src-tauri/src/auto_resume.rs",
@@ -170,16 +171,17 @@
     {
       "nome": "parar-a-espera-da-retomada",
       "arquivos": [
+        "src/bridge.ts",
         "src/main.ts",
         "playwright.config.ts"
       ],
-      "comando": "npx playwright test tests/turn-card/recovery-wait.spec.ts",
+      "comando": "npx playwright test --max-failures=1 tests/turn-card/recovery-wait.spec.ts",
       "teste": "tests/turn-card/recovery-wait.spec.ts::a failed turn waiting to resume keeps Stop and Esc, which cancel it"
     },
     {
       "nome": "tempos-na-barra-lateral",
-      "arquivos": ["src/main.ts", "src/inspector-bar.css", "src/inspector-tabs.ts", "src/redesign/sidebar.css", "src/sidebar-tree.css", "src/run-timing-view.ts", "src/sidebar-sort.ts"],
-      "comando": "node --test tests/sidebar-sort.test.mjs && npx playwright test tests/sidebar-sections.spec.ts --grep \"group by project|New task reads in full|shows the live phase\" --workers=1 --retries=0",
+      "arquivos": ["src/main.ts", "src/inspector-bar.css", "src/inspector-tabs.ts", "src/redesign/sidebar.css", "src/sidebar-tree.css", "src/run-timing-view.ts", "src/sidebar-sort.ts", "src/types.ts"],
+      "comando": "node --test tests/sidebar-sort.test.mjs && npx playwright test --max-failures=1 tests/sidebar-sections.spec.ts --grep \"group by project|New task reads in full|shows the live phase\" --workers=1 --retries=0",
       "teste": "tests/sidebar-sections.spec.ts::shows the live phase and breaks down the same turn in the inspector"
     },
     {
@@ -258,7 +260,7 @@
         "src/voice-pill-placement.ts",
         "src/voice-pill.ts"
       ],
-      "comando": "npx playwright test --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+      "comando": "npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test --max-failures=1 tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
       "teste": "tests/live-rehydrate.spec.ts::a gap in the live stream reads only the snapshot and applies the missing suffix once"
     },
     {
@@ -267,7 +269,7 @@
         "src/turn-card.ts",
         "src/main.ts"
       ],
-      "comando": "npx playwright test tests/turn-card/reply-stays-open.spec.ts",
+      "comando": "npx playwright test --max-failures=1 tests/turn-card/reply-stays-open.spec.ts",
       "teste": "tests/turn-card/reply-stays-open.spec.ts::an opened reply stays open after its turn key changes"
     },
     {
@@ -279,7 +281,7 @@
         "src/brand-mark.ts",
         "src/sidebar-tree.css"
       ],
-      "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
+      "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test --max-failures=1 tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
       "teste": "tests/transcript-perf.spec.ts::loading older turns leaves existing empty worker slots untouched"
     },
     {
@@ -290,7 +292,7 @@
         "src/types.ts",
         "src/worktrees.ts"
       ],
-      "comando": "npx playwright test tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
+      "comando": "npx playwright test --max-failures=1 tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
       "teste": "tests/worktrees.spec.ts::a worktree that cannot be removed never stops the task from settling, and Retry removes it"
     },
     {
@@ -305,7 +307,7 @@
         "src/diff-prefetch.ts",
         "playwright.webkit.config.ts"
       ],
-      "comando": "node --test tests/changes-rows.test.mjs && npx playwright test --config playwright.webkit.config.ts --list --grep \"long diff|light rows \" && npx playwright test tests/changes-view.spec.ts tests/diff-prefetch.spec.ts --grep \"light rows show numbers|never starts a diff worker\" --workers=1 --retries=0",
+      "comando": "node --test tests/changes-rows.test.mjs && npx playwright test --config playwright.webkit.config.ts --list --grep \"long diff|light rows \" && npx playwright test --max-failures=1 tests/changes-view.spec.ts tests/diff-prefetch.spec.ts --grep \"light rows show numbers|never starts a diff worker\" --workers=1 --retries=0",
       "teste": "tests/changes-rows.test.mjs::the light rows bundle none of the diff engine"
     },
     {
@@ -318,7 +320,7 @@
         "src/message-queue.ts",
         "src/voice-dictation.ts"
       ],
-      "comando": "node --test --test-timeout=60000 tests/draft-attachments.test.mjs tests/launch-restore.test.mjs tests/queue-hold-undo.test.mjs && npx playwright test tests/message-queue.spec.ts tests/voice-input-sends.spec.ts --grep \"side queue edit survives redraws|plan resolving during\" --workers=1 --retries=0",
+      "comando": "node --test --test-timeout=60000 tests/draft-attachments.test.mjs tests/launch-restore.test.mjs tests/queue-hold-undo.test.mjs && npx playwright test --max-failures=1 tests/message-queue.spec.ts tests/voice-input-sends.spec.ts --grep \"side queue edit survives redraws|plan resolving during\" --workers=1 --retries=0",
       "teste": "tests/queue-hold-undo.test.mjs::Send now stops and sends when a run cannot steer unchanged text"
     },
     {
@@ -328,7 +330,7 @@
         "src/turn-card.css",
         "src/worker-scheduling.ts"
       ],
-      "comando": "node --test tests/clamp-inert.test.mjs tests/worker-scheduling.test.mjs && npx playwright test tests/turn-card/clamp-overflow.spec.ts --workers=1 --retries=0",
+      "comando": "node --test tests/clamp-inert.test.mjs tests/worker-scheduling.test.mjs && npx playwright test --max-failures=1 tests/turn-card/clamp-overflow.spec.ts --workers=1 --retries=0",
       "teste": "tests/worker-scheduling.test.mjs::a queued worker held only by memory says so, whether it edits files or only reads"
     },
     {

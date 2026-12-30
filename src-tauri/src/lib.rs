@@ -8034,8 +8034,9 @@ fn prepare_task_run_locked(
     let live_cursor = agent.live_cursor.clone();
     let last_event = agent.last_event.clone();
     let output = agent.output.clone();
-    let recovering = admission.retry.as_ref().is_some_and(|retry| retry.recovery.is_some());
-    account_pool::keep_account(&session_id, recovering);
+    let recovery = admission.retry.as_ref().and_then(|retry| retry.recovery.as_ref());
+    let recovering = recovery.is_some();
+    account_pool::keep_account(&session_id, recovery.is_some_and(|ticket| !ticket.network()));
     if !recovering {
         auto_resume::begin(store, &config, turn_message_id, !cloud && !maintenance && admission.kind.is_none() && admission.team.is_none());
     }
@@ -9281,7 +9282,7 @@ async fn start_prepared_run(
             }
             if let Some(error) = &provider_error {
                 recovery = auto_resume::failed(&app, &db, &session_id, &effects, error,
-                    schedule_retry.is_none() && reserve.is_none() && !is_bot && !newly_limited.load(Ordering::SeqCst)
+                    schedule_retry.is_none() && reserve.is_none() && restore_stage.is_none() && !is_bot && !newly_limited.load(Ordering::SeqCst)
                     && persistence_error.lock().is_ok_and(|e| e.is_none()) && registry.is_some());
             }
             if let Some(title) = &title_run {
@@ -9336,7 +9337,7 @@ async fn start_prepared_run(
         end.data = Some(if schedule_retry.is_some() {
             serde_json::json!({ "outcome": outcome, "retrying": true })
         } else if let Some(ticket) = &recovery {
-            serde_json::json!({ "outcome": outcome, "recovering": ticket.delay() })
+            serde_json::json!({ "outcome": outcome, "recovering": ticket.cancellable_for() })
         } else {
             serde_json::json!({ "outcome": outcome })
         });
