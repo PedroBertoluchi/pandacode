@@ -470,6 +470,22 @@ fn lost_connections_without_progress_are_bounded_and_progress_starts_the_count_a
     assert_eq!(stage_network(&db,&sid,turn).unwrap().unwrap().attempts,0);
 }
 
+#[test]
+fn a_provider_that_keeps_dropping_after_progress_stops_resuming_until_a_new_request() {
+    let (mut db,sid,turn) = offline_after(&["tool"]);
+    for _ in 0..NETWORK_TOTAL {
+        let ticket = stage_network(&db,&sid,turn).unwrap().unwrap();
+        claim(&db,&sid,&ticket).unwrap();
+        db.retry_task_turn(&sid,turn).unwrap();
+        db = observe(db,&sid,turn,"tool");
+        fails(&db,&sid);
+    }
+    assert!(stage_network(&db,&sid,turn).unwrap().is_none());
+    let next = db.begin_task_turn(&sid,"Again").unwrap();
+    fails(&db,&sid);
+    assert!(stage_network(&db,&sid,next).unwrap().is_some());
+}
+
 #[tokio::test(start_paused = true)]
 async fn thirty_waiting_conversations_resume_one_at_a_time_once_the_connection_is_back() {
     use std::sync::Arc;
