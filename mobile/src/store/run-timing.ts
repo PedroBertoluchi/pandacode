@@ -18,6 +18,14 @@ export interface Timing extends Omit<Times, 'otherMs'> {
   toolName?: string;
 }
 
+export type PhaseTone = 'warning' | 'info' | 'team' | 'muted';
+
+export function phaseTone(phase: Phase | undefined, tool?: string): PhaseTone {
+  if (phase === 'decision') return 'team';
+  if (phase === 'other' || phase === 'finished') return 'muted';
+  return phase === 'tool' || (!phase && tool) ? 'warning' : 'info';
+}
+
 const milliseconds = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 
 export function compareTimingRuns(candidate: Timing, current: Timing): number {

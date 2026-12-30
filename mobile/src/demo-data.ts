@@ -6,10 +6,15 @@ import { iconKey } from './store/icon-cache.ts';
 import { useIcons } from './store/icons.ts';
 import { useLocal } from './store/local.ts';
 import { idleLive, type Live } from './store/reduce.ts';
+import type { Timing } from './store/run-timing.ts';
 
 const KEY_A = `${'A'.repeat(42)}E=`;
 const KEY_B = `${'B'.repeat(42)}E=`;
 const MIN = 60_000;
+const demoTiming = (now: number, phase: Timing['phase'], tool: number, model: number, decision: number, other: number): Timing => ({
+  startedAt: now - (tool + model + decision + other) * MIN, receivedAt: now, phase,
+  toolMs: tool * MIN, modelMs: model * MIN, decisionMs: decision * MIN, totalMs: (tool + model + decision + other) * MIN,
+});
 
 export function seedDemo() {
   const now = Date.now();
@@ -107,9 +112,9 @@ export function seedDemo() {
   const projects = (list: TaskSummary[]): Project[] => [...new Set(list.filter(x => !x.botId).map(x => x.projectId))].map(id => ({ id, name: id, repo: null }));
   const tasks = { studio: { tasks: studio, projects: projects(studio), loadedAt: now }, laptop: { tasks: laptop, projects: projects(laptop), loadedAt: now } };
   const live: Record<string, Live> = {
-    'studio/auth': { ...idleLive(), status: 'waiting', activity: 'Waiting for approval', approvals: [{ kind: 'approval', requestId: 'r1', text: 'Run `npm install @simplewebauthn/server` in **pandacode-web**?', tool: tool('b1', 'Bash', 'npm install @simplewebauthn/server', '', 'running') }] },
+    'studio/auth': { ...idleLive(), timing: demoTiming(now, 'decision', 1, 2, 2, 0), status: 'waiting', activity: 'Waiting for approval', approvals: [{ kind: 'approval', requestId: 'r1', text: 'Run `npm install @simplewebauthn/server` in **pandacode-web**?', tool: tool('b1', 'Bash', 'npm install @simplewebauthn/server', '', 'running') }] },
     'studio/flaky': {
-      ...idleLive(), status: 'running', activity: 'Running Bash', startedAt: now - 6 * MIN,
+      ...idleLive(), timing: demoTiming(now, 'tool', 3, 3, 0, 0), status: 'running', activity: 'Running Bash', startedAt: now - 6 * MIN,
       todos: [
         { text: 'Reproduce the flaky upload test', status: 'completed' },
         { text: 'Find the race in the retry timer', status: 'completed' },
@@ -137,7 +142,7 @@ export function seedDemo() {
     },
     // The architect's turn has ended while its mobile worker still runs: held for the team.
     [`studio/${DEMO_TEAM_TASK}`]: {
-      ...idleLive(), status: 'running', activity: 'Waiting on 1 worker', startedAt: now - 19 * MIN, held: 'idle', team: { status: 'running', activeWorkers: 1 },
+      ...idleLive(), timing: demoTiming(now, 'model', 6, 12, 0, 1), status: 'running', activity: 'Waiting on 1 worker', startedAt: now - 19 * MIN, held: 'idle', team: { status: 'running', activeWorkers: 1 },
     },
     // The running worker's own session, so the Agents view shows what it is doing.
     'studio/demo-w-mobile': {
@@ -145,11 +150,11 @@ export function seedDemo() {
       items: [{ kind: 'tool', tool: tool('mo5', 'Write', json({ file_path: 'mobile/src/app/agents.tsx', content: '' }), '', 'running'), startedAt: now - 20_000 }],
     },
     'studio/stall': {
-      ...idleLive(), status: 'running', activity: 'Running Bash', startedAt: now - 11 * MIN, lastEventAt: now - 4 * MIN,
+      ...idleLive(), timing: demoTiming(now, 'tool', 7, 4, 0, 0), status: 'running', activity: 'Running Bash', startedAt: now - 11 * MIN, lastEventAt: now - 4 * MIN,
       items: [{ kind: 'tool', tool: tool('st1', 'Bash', json({ command: 'npx openapi-generator-cli generate -i spec.yaml' }), '', 'running'), startedAt: now - 4 * MIN }],
     },
     'studio/limit': { ...idleLive(), status: 'idle', limited: { text: 'Claude usage limit reached.', resetsAt: now + 47 * MIN } },
-    'studio/icons': { ...idleLive(), status: 'waiting', inputs: [{ kind: 'input_request', requestId: 'q1', text: '', data: { kind: 'questions', questions: [{ id: 'set', header: 'Icons', question: 'Which icon set should the toolbar use?', options: [{ label: 'SF Symbols', description: 'Native on Apple platforms' }, { label: 'Lucide', description: 'Same everywhere' }] }] } }] },
+    'studio/icons': { ...idleLive(), timing: demoTiming(now, 'decision', 2, 4, 8, 0), status: 'waiting', inputs: [{ kind: 'input_request', requestId: 'q1', text: '', data: { kind: 'questions', questions: [{ id: 'set', header: 'Icons', question: 'Which icon set should the toolbar use?', options: [{ label: 'SF Symbols', description: 'Native on Apple platforms' }, { label: 'Lucide', description: 'Same everywhere' }] }] } }] },
   };
   // One project with an icon from its computer (projects.icons); the rest keep their initials.
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#111"/><circle cx="16" cy="16" r="8" fill="#f5c400"/></svg>';

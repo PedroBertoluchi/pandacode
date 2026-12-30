@@ -17,7 +17,7 @@ import { connect } from '../connect/client.ts';
 import { markOpen } from '../connect/perf.ts';
 import { approvalSummary, branchFits, elapsedLabel, offersSettle, offersUnarchive, pendingApproval, runClockStart, sameInboxTask, stalledFor, tomorrowMorning, type InboxRow as Row } from '../store/inbox.ts';
 import { taskKey, useConnect } from '../store/index.ts';
-import { timesAt } from '../store/run-timing.ts';
+import { phaseTone, timesAt } from '../store/run-timing.ts';
 import { workerActive } from '../store/team.ts';
 import { removeOutbox, retryOutbox, snooze, unsnooze } from '../store/local.ts';
 import { useColors } from './theme.ts';
@@ -220,7 +220,9 @@ function RunClock({ row, colors, timingNow }: { row: Row; colors: Colors; timing
   const { stalled, text } = clockOf(row, timingNow ?? fallback);
   const size = useGlyphSize(12);
   if (stalled !== null) return <Label ios="hourglass" android="hourglass_empty" color={colors.warning} text={text} />;
-  return <View style={styles.status}><ActivityIcon tool={row.run.activityTool} team={row.run.waitingOnTeam || row.run.agents > 0} size={size} color={colors.running} /><CrossFadeText text={text} numberOfLines={1} style={[type.footnoteMedium, { color: colors.running }]} /></View>;
+  const phase = row.run.timing?.phase === 'finished' ? undefined : row.run.timing?.phase;
+  const color = colors[phaseTone(phase, row.run.activityTool)];
+  return <View style={styles.status}><ActivityIcon tool={row.run.activityTool} team={row.run.waitingOnTeam || row.run.agents > 0} size={size} color={color} /><CrossFadeText text={text} numberOfLines={1} style={[type.footnoteMedium, { color }]} /></View>;
 }
 
 /** The chip is 20 pt tall: this makes a 44 pt target inside a tappable row. */
@@ -231,7 +233,7 @@ const showAgents = (row: Row) => router.push({ pathname: '/agents', params: { de
 /** Beside the status: on a running row what the agent is doing and how many subagents and team
  * workers (once the task's team is known) are working (the count opens the Agents screen); else the
  * branch and project, and the computer once there is more than one to tell apart. */
-function Meta({ row, project, agents, showComputer, large, sidebar, colors }: { row: Row; project: string; agents: number; showComputer: boolean; large: boolean; sidebar?: boolean; colors: Colors }) {
+function Meta({ row, project, agents, showComputer, large, sidebar, colors }: { row: Row; project?: string; agents: number; showComputer: boolean; large: boolean; sidebar?: boolean; colors: Colors }) {
   const { width, fontScale } = useWindowDimensions();
   const activity = row.run.activity;
   const grow = large ? undefined : styles.grow;
@@ -254,11 +256,11 @@ function Meta({ row, project, agents, showComputer, large, sidebar, colors }: { 
   }
   const branch = row.task.branch;
   const statusText = seenActive(row) ? lastSeen(row.task.seenAt!) : row.badge ? badgeText(row) : ago(row.at);
-  const fits = !!branch && !sidebar && (large || branchFits({ status: statusText, statusIcon: seenActive(row) || !!row.badge, branch, project, computer: showComputer ? row.computer : undefined }, width - ROW_CHROME, fontScale));
+  const fits = !!branch && !sidebar && (large || branchFits({ status: statusText, statusIcon: seenActive(row) || !!row.badge, branch, project: project ?? '', computer: showComputer ? row.computer : undefined }, width - ROW_CHROME, fontScale));
   return (
     <>
       {fits && <BranchChip branch={branch} style={styles.compactChip} />}
-      <Text style={[type.footnote, styles.project, { color: colors.faint }]} numberOfLines={large ? 2 : 1}>{project}</Text>
+      {!!project && <Text style={[type.footnote, styles.project, { color: colors.faint }]} numberOfLines={large ? 2 : 1}>{project}</Text>}
       {showComputer && <><View style={grow} /><Text style={[type.footnote, styles.computer, { color: colors.faint }]} numberOfLines={large ? 2 : 1} ellipsizeMode="middle">{row.computer}</Text></>}
     </>
   );
@@ -370,7 +372,7 @@ const TITLE_LINES = 2;
 /** `sidebar` is the iPhone Duo's list: a rounded fill on the `selected` row, and `how` (sidebar-nav.ts)
  * opens without stacking: replacing the open task, or back to the root first over a feature screen.
  * Left out (the inbox tab) a row pushes. `showComputer`: more than one computer is listed. */
-export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sidebar, selected, how }: { row: Row; snoozed: boolean; showComputer: boolean; minute: number; sidebar?: boolean; selected?: boolean; how?: SidebarOpen }) {
+export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, grouped, sidebar, selected, how }: { row: Row; snoozed: boolean; showComputer: boolean; grouped?: boolean; minute: number; sidebar?: boolean; selected?: boolean; how?: SidebarOpen }) {
   const colors = useColors();
   const large = useWindowDimensions().fontScale >= LARGE_TEXT;
   const glyph = useGlyphSize(15);
@@ -409,7 +411,7 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sid
         </View>
         <View style={large ? styles.stack : [styles.line, row.badge === 'working' && styles.wrap]}>
           <Status row={row} colors={colors} timingNow={sample?.phase !== 'finished' && sample ? now : undefined} />
-          <Meta row={row} project={project} agents={agents} showComputer={showComputer} large={large} sidebar={sidebar} colors={colors} />
+          <Meta row={row} project={grouped ? undefined : project} agents={agents} showComputer={showComputer} large={large} sidebar={sidebar} colors={colors} />
         </View>
         {times && <TimingValues times={times} />}
       </View>
@@ -467,7 +469,7 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sid
     </View>
   ) : taskRow;
 }, (a, b) => sameInboxTask(a.row.task, b.row.task) && a.row.badge === b.row.badge && a.row.online === b.row.online && sameRun(a.row.run, b.row.run) && a.row.pinned === b.row.pinned && a.row.at === b.row.at
-  && a.row.computer === b.row.computer && a.row.outboxId === b.row.outboxId && a.row.text === b.row.text && a.snoozed === b.snoozed && a.showComputer === b.showComputer && a.minute === b.minute
+  && a.row.computer === b.row.computer && a.row.outboxId === b.row.outboxId && a.row.text === b.row.text && a.snoozed === b.snoozed && a.showComputer === b.showComputer && a.grouped === b.grouped && a.minute === b.minute
   && a.sidebar === b.sidebar && a.selected === b.selected && a.how === b.how);
 
 const styles = StyleSheet.create({

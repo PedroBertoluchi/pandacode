@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inboxHosts, inboxSections, needsYouCount, removeTaskDecision, type InboxInput } from '../src/store/inbox.ts';
-import { acceptTiming, projectActivity, splitSeconds, timesAt } from '../src/store/run-timing.ts';
+import { acceptTiming, phaseTone, projectActivity, splitSeconds, timesAt } from '../src/store/run-timing.ts';
 import { applyEvent, ended, fromList, fromSubscribe, idleLive, staleSubscription, withFinishedTiming } from '../src/store/reduce.ts';
 import type { TaskSummary } from '../src/connect/types.ts';
 
@@ -23,6 +23,15 @@ test('a late subscription uses the host totals; only the current phase grows', (
     data: { ...sample, totalMs: 15_000, decisionMs: 5_000, phase: 'finished' } }, timing.receivedAt + 4_000);
   assert.equal(timesAt(finished.timing!, timing.receivedAt + 20_000, true).totalMs, 15_000);
   assert.equal(finished.lastEventAt, live.lastEventAt);
+});
+
+test('the running phase is yellow for a tool and blue for the agent', () => {
+  assert.equal(phaseTone('tool'), 'warning');
+  assert.equal(phaseTone('model', 'Bash'), 'info');
+  assert.equal(phaseTone('decision'), 'team');
+  assert.equal(phaseTone('other'), 'muted');
+  assert.equal(phaseTone(undefined, 'Bash'), 'warning');
+  assert.equal(phaseTone(undefined), 'info');
 });
 
 test('timing snapshots reject invalid or older data, and a new turn restarts the counters', () => {

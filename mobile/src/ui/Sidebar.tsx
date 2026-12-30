@@ -75,7 +75,7 @@ export function Sidebar() {
       <CardSlice first={item.first} last={item.last} attention={item.type === 'row' && item.section === 'needs'} leaving={item.type === 'row' && folds.closing(item.group)} entering={entering}>
         {item.type === 'bot'
           ? <BotRow row={item.row} showComputer={item.showComputer} minute={minute} sidebar selected={item.row.deviceId === device && item.row.bot.id === selectedBot} how={how} />
-          : <InboxRow row={item.row} snoozed={item.section === 'snoozed'} showComputer={item.showComputer} minute={minute} sidebar selected={item.row.key === selected} how={how} />}
+          : <InboxRow row={item.row} snoozed={item.section === 'snoozed'} showComputer={item.showComputer} grouped={item.group.startsWith('project/')} minute={minute} sidebar selected={item.row.key === selected} how={how} />}
       </CardSlice>
     );
   };

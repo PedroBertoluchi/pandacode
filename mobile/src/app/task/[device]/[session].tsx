@@ -36,7 +36,7 @@ import { NO_EDGE_EFFECTS, scrollToNewest, Transcript } from '../../../ui/transcr
 import { useNow } from '../../../ui/Trace.tsx';
 import { ActivityIcon, RunTiming, useTimingNow } from '../../../ui/RunTiming.tsx';
 import { useShallow } from 'zustand/react/shallow';
-import { timesAt } from '../../../store/run-timing.ts';
+import { phaseTone, timesAt } from '../../../store/run-timing.ts';
 import { WorkerNamesContext } from '../../../ui/ToolCards.tsx';
 import { useNames, useTeam } from '../../../ui/useTeam.ts';
 import { usePaneInsets } from '../../../ui/split.tsx';
@@ -140,7 +140,7 @@ function RunStatus({ deviceId, sessionId, since, waiting, activity, tool, team }
   const label = !online ? 'Computer offline' : waiting ? 'Waiting on agent' : stalled !== null ? `Stalled ${elapsedLabel(stalled)}` : `Working ${elapsedLabel(elapsed)}`;
   return (
     <>
-      {needsLook ? <Icon ios="hourglass" android="hourglass_empty" size={14} color={colors.warning} /> : <ActivityIcon tool={tool} team={team} color={colors.running} />}
+      {needsLook ? <Icon ios="hourglass" android="hourglass_empty" size={14} color={colors.warning} /> : <ActivityIcon tool={tool} team={team} color={colors[phaseTone(measured ? sample?.phase : undefined, tool)]} />}
       <CrossFadeText text={label} style={[textStyle.subheadMedium, styles.pillText, { color: needsLook ? colors.warning : colors.text }]} />
       {!waiting && !!activity && <View style={styles.pillActivity}><CrossFadeText text={activity} numberOfLines={1} style={[textStyle.footnote, { color: colors.muted }]} /></View>}
     </>
@@ -183,12 +183,12 @@ const Floaters = memo(function Floaters({ deviceId, sessionId, running, waiting,
   );
 });
 
-const ThreadRunTiming = memo(function ThreadRunTiming({ deviceId, sessionId, running, onHeight }: { deviceId: string; sessionId: string; running: boolean; onHeight: (height: number) => void }) {
+const ThreadRunTiming = memo(function ThreadRunTiming({ deviceId, sessionId, onHeight }: { deviceId: string; sessionId: string; onHeight: (height: number) => void }) {
   const timing = useConnect(s => s.live[taskKey(deviceId, sessionId)]?.timing);
   const online = useConnect(s => s.connected && s.devices.some(d => d.id === deviceId && d.online));
   return (
     <View onLayout={e => onHeight(e.nativeEvent.layout.height)}>
-      <RunTiming sample={timing} online={online} active={running} style={styles.notice} />
+      <RunTiming sample={timing} online={online} style={styles.notice} />
     </View>
   );
 });
@@ -347,7 +347,7 @@ export default function TaskScreen() {
           <Animated.View layout={layout}>
             <ConnectionNotice deviceId={device} style={[styles.notice, { backgroundColor: colors.raised }]} />
           </Animated.View>
-          <ThreadRunTiming deviceId={device} sessionId={session} running={running} onHeight={setTimingHeight} />
+          <ThreadRunTiming deviceId={device} sessionId={session} onHeight={setTimingHeight} />
           <Animated.View layout={layout}>
             <RunNotice deviceId={device} sessionId={session} status={running ? 'running' : settledStatus} bot={!!bot} />
           </Animated.View>

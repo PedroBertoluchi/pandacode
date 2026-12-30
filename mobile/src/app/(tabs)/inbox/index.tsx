@@ -73,7 +73,7 @@ function Inbox() {
       <CardSlice first={item.first} last={item.last} attention={item.type === 'row' && item.section === 'needs'} leaving={item.type === 'row' && folds.closing(item.group)} entering={entering}>
         {item.type === 'bot'
           ? <BotRow row={item.row} showComputer={item.showComputer} minute={minute} />
-          : <InboxRow row={item.row} snoozed={item.section === 'snoozed'} showComputer={item.showComputer} minute={minute} />}
+          : <InboxRow row={item.row} snoozed={item.section === 'snoozed'} showComputer={item.showComputer} grouped={item.group.startsWith('project/')} minute={minute} />}
       </CardSlice>
     );
   };
@@ -155,7 +155,7 @@ function Inbox() {
 
 const styles = StyleSheet.create({
   more: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  list: { paddingTop: 4, paddingBottom: geometry.sectionGap },
+  list: { paddingTop: 4, paddingBottom: geometry.sectionGap * 3 },
   notices: { marginBottom: geometry.sectionGap },
   empty: { marginTop: geometry.emptyTop },
 });

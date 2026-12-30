@@ -1,7 +1,7 @@
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { StyleSheet, Text, View, type ColorValue, type StyleProp, type ViewStyle } from 'react-native';
 import { elapsedLabel } from '../store/inbox.ts';
-import { projectActivity, splitSeconds, sumActivity, timesAt, type TimedRow, type Times, type Timing } from '../store/run-timing.ts';
+import { phaseTone, projectActivity, splitSeconds, sumActivity, timesAt, type PhaseTone, type TimedRow, type Times, type Timing } from '../store/run-timing.ts';
 import { toolKind } from '../store/trace.ts';
 import { Icon } from './Icon.tsx';
 import { traceIcon } from './Trace.tsx';
@@ -59,6 +59,10 @@ function formattedParts(times: Times): [string, string][] {
   return parts;
 }
 
+const PART_TONES: Record<string, PhaseTone> = {
+  Tools: phaseTone('tool'), 'Model est.': phaseTone('model'), 'Your decision': phaseTone('decision'),
+};
+
 export const timingLabel = (times: Times) => formattedParts(times).map(([name, text]) => name.replace('Model est.', 'Model estimate') + ' ' + text).join(', ');
 
 export function TimingValues({ times, coverage, style }: { times: Times; coverage?: string; style?: StyleProp<ViewStyle> }) {
@@ -68,7 +72,7 @@ export function TimingValues({ times, coverage, style }: { times: Times; coverag
     <View style={[styles.values, style]} accessible accessibilityLabel={coverage ? label + ', ' + coverage : label}>
       {formattedParts(times).map(([name, text]) => (
         <View key={name} style={styles.stat}>
-          <Text style={[type.footnote, { color: colors.muted }]}>{name}</Text>
+          <Text style={[type.footnote, { color: colors[PART_TONES[name] ?? 'muted'] }]}>{name}</Text>
           <Text style={[type.footnote, styles.number, { color: colors.text }]}>{text}</Text>
         </View>
       ))}
@@ -77,11 +81,9 @@ export function TimingValues({ times, coverage, style }: { times: Times; coverag
   );
 }
 
-export function RunTiming({ sample, online, active, style }: { sample?: Timing; online: boolean; active: boolean; style?: StyleProp<ViewStyle> }) {
-  const colors = useColors();
+export function RunTiming({ sample, online, style }: { sample?: Timing; online: boolean; style?: StyleProp<ViewStyle> }) {
   const now = useTimingNow(online && !!sample && sample.phase !== 'finished');
-  if (sample) return <TimingValues times={timesAt(sample, now, online)} style={style} />;
-  return active ? <View style={style}><Text style={[type.footnote, { color: colors.muted }]}>Time breakdown unavailable</Text></View> : null;
+  return sample ? <TimingValues times={timesAt(sample, now, online)} style={style} /> : null;
 }
 
 const ticking = (rows: readonly TimedRow[]) => rows.some(row => row.online && row.run.timing && row.run.timing.phase !== 'finished');
