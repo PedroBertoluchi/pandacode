@@ -8,7 +8,7 @@ export type UpdateState =
   | { kind: 'current'; checkedAt: number }
   | { kind: 'available'; version: string }
   | { kind: 'downloading'; version: string; percent: number | null }
-  | { kind: 'ready'; version: string }
+  | { kind: 'ready'; version: string; manualRestart?: boolean }
   | { kind: 'installing'; version: string }
   | { kind: 'error'; message: string };
 
@@ -26,6 +26,11 @@ export const AWAY_BEFORE_RESTART_OVER_AGENTS = 15 * 60 * 1000;
 /** The saved preference; the old boolean saved 'on'/'off', and unset meant automatic. */
 export function parseUpdateMode(saved: string | null): UpdateMode {
   return saved === 'off' || saved === 'notify' ? saved : 'automatic';
+}
+
+/** Whether `version` is newer than `than`; releases are X.Y.Z. */
+export function newerVersion(version: string, than: string): boolean {
+  return version.localeCompare(than, 'en', { numeric: true }) > 0;
 }
 
 /** Whether a found update downloads by itself. A copy that can't install in place (a
@@ -63,7 +68,7 @@ export function updatePrompt(state: UpdateState, installable: boolean, dismissed
       return installable
         ? { label: 'Install and restart', title: `PandaCode ${state.version} is available. Installs when your agents are done.`, later: true }
         : { label: `${state.version} available`, title: `PandaCode ${state.version} is available. Open GitHub Releases to update this copy.`, later: true };
-    case 'ready': return { label: 'Restart to update', title: `PandaCode ${state.version} is ready. Restart now, or it restarts on its own when your agents are done.`, later: false };
+    case 'ready': return { label: 'Restart to update', title: `PandaCode ${state.version} is ready. ${state.manualRestart ? 'Restart to finish.' : 'Restart now, or it restarts on its own when your agents are done.'}`, later: false };
     case 'installing': return { label: 'Restart to update', title: `Installing ${state.version}…`, later: false };
     default: return null;
   }
@@ -77,7 +82,7 @@ export function describeUpdate(state: UpdateState, mode: UpdateMode, now = Date.
     case 'current': { const minutes = Math.round((now - state.checkedAt) / 60_000); return `Up to date · checked ${minutes < 1 ? 'just now' : minutes < 60 ? `${minutes}m ago` : `${Math.round(minutes / 60)}h ago`}`; }
     case 'available': return installable ? `PandaCode ${state.version} is available.` : `PandaCode ${state.version} is available. Updates for this copy are installed by its package or a new AppImage.`;
     case 'downloading': return `Downloading ${state.version}${state.percent === null ? '…' : ` · ${state.percent}%`}`;
-    case 'ready': return `${state.version} is ready. ${mode === 'automatic' ? 'Restarts when agents finish, or after 2 h if you’re away for 15 min.' : 'Restart to finish.'}`;
+    case 'ready': return `${state.version} is ready. ${mode === 'automatic' && !state.manualRestart ? 'Restarts when agents finish, or after 2 h if you’re away for 15 min.' : 'Restart to finish.'}`;
     case 'installing': return `Installing ${state.version}…`;
     case 'error': return `Couldn’t check for updates: ${state.message}`;
     default: return mode === 'off' ? 'Automatic updates are off.' : 'Checks GitHub Releases automatically.';

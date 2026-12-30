@@ -349,7 +349,7 @@ sends, where it goes and what starts it.
 | Asking your Claude Code for usage when PandaCode can't read it (on by default; Settings → Providers → Claude Code → Let PandaCode ask Claude Code for usage when it can’t read it): PandaCode runs your installed Claude Code once, `claude -p /usage` (a local command: no model call, nothing billed), with only its config folder, network and process settings (its telemetry, error reports, nonessential traffic and self-update turned off for this run), which lets Claude Code refresh and save its own login if it needs to, as when you open it (it may answer from its own snapshot instead). PandaCode never writes Claude Code's credentials | Whatever Claude Code itself contacts to refresh its login and read usage (Anthropic) | Only during a Claude usage check that can't read usage (an expired, rejected or missing login, a Keychain or network problem, a rate limit with no saved reading; never for an API-key or other non-subscription setup, a locked Keychain or a Keychain read you denied unless you press Refresh), at most once per Claude setup every 15 minutes (a Refresh you press may run it once more), less often while runs keep failing (up to every 2 hours), never two at once, and never inside a rate limit's server-set wait (after it, a new rate limit with no or an old saved reading may run it); never while the setting is off |
 | Reserve model for Claude usage limits (off by default; Settings → Providers → Claude Code): the saved request and a bounded excerpt of the conversation are sent with the Codex setup you chose | The configured Codex account and model provider | Only after you save a reserve model and a Claude turn hits a usage limit before producing output, using tools or asking for approval. See [reserve model](docs/providers.md#reserve-model-for-claude-usage-limits) |
 | Public model price list (for cost estimates) | `raw.githubusercontent.com` | Daily |
-| PandaCode's own updates (`latest.json` on this repository's latest release) | `github.com` | At launch and about every 6 hours unless Settings → About → Updates is Off |
+| PandaCode's own updates (`latest.json` on this repository's latest release) | `github.com` | Once the window has loaded and about every 6 hours unless Settings → About → Updates is Off. If the window has been in view for two minutes without loading, the app itself checks once, asks before it installs anything, and asks for the release again when you accept. That check follows the same setting, with one exception: until the window has loaded once in 0.3.200 or later, or while your choice of Off could not be saved to disk, the app can't know the setting is Off and may check once per launch |
 | Jev decision model list (optional) | `openrouter.ai` | Only when you choose OpenRouter for Jev decisions and open the model menu or press Refresh; no key is sent |
 | Jev decisions on OpenRouter (optional) | `openrouter.ai` | Only when you choose OpenRouter in Settings → Tools → Add-ons → Jev and run a decision check; sends the selected evidence with your key |
 | Jev decisions on TypeSafe (optional, the default service): sends the selected evidence with your key | TypeSafe | Only when you save a TypeSafe key in Jev's setup and run a decision check |
@@ -573,6 +573,12 @@ Data lives in Tauri's per-user application data directory (on macOS,
 `~/Library/Application Support/ai.pandacode.desktop/`) in `kingcode.sqlite3`; the
 database keeps its legacy internal name. Project source stays in the folders you
 open, and removing a project from the app never deletes its files.
+
+PandaCode keeps up to two backup copies of this database in
+`kingcode.sqlite3.backups/` in the same directory, so it can offer to restore one if
+the database is damaged. They stay on your computer and are never sent. See
+[crash recovery](docs/crash-recovery.md#database-backups) for when copies are made
+and what happens to them when you delete something.
 
 ## License
 
