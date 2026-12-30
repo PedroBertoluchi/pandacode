@@ -203,6 +203,15 @@
       "teste": "tests/turn-card/recovery-wait.spec.ts::a failed turn waiting to resume keeps Stop and Esc, which cancel it"
     },
     {
+      "nome": "menu-do-site-sem-cobrir-a-marca",
+      "arquivos": [
+        "website/src/pages/privacy.astro",
+        "website/src/style.css"
+      ],
+      "comando": "npx playwright test tests/site-nav.spec.ts",
+      "teste": "tests/site-nav.spec.ts::the site header keeps its links clear of the logo and the download button"
+    },
+    {
       "nome": "tempos-na-barra-lateral",
       "arquivos": ["src/main.ts", "src/inspector-bar.css", "src/inspector-tabs.ts", "src/redesign/sidebar.css", "src/sidebar-tree.css", "src/run-timing-view.ts", "src/sidebar-sort.ts", "src/types.ts"],
       "comando": "node --test tests/sidebar-sort.test.mjs && npx playwright test --max-failures=1 tests/sidebar-sections.spec.ts --grep \"group by project|New task reads in full|shows the live phase\" --workers=1 --retries=0",
