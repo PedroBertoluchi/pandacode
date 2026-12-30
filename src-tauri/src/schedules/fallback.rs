@@ -55,7 +55,7 @@ impl AgentTarget {
 pub(crate) fn provider_is_down(provider: &str, error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     !lower.contains("folder is unavailable")
-        && !crate::providers::failure::offline(error)
+        && !crate::providers::failure::no_internet(error)
         && (crate::providers::failure::classify(provider, error) != FailureClass::Other
             || crate::claude_reserve::confirmed_limit(error)
             || lower.contains("not installed"))
@@ -459,6 +459,8 @@ mod tests {
             "API Error: 429 Too Many Requests",
             "Invalid API key · Please run /login",
             "API Error: 529 Overloaded",
+            "API Error: Connection error.",
+            "API Error: Unable to connect to API (ECONNREFUSED)",
             "Provider CLI is not installed or is not on PATH",
             crate::providers::failure::login_command("codex").map(|_| "Codex is not signed in").unwrap(),
         ] {

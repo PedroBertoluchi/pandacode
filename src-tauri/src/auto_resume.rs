@@ -227,6 +227,11 @@ fn stage(db: &Store, sid: &str, turn: i64, cause: &str) -> crate::Result<Option<
     pending(db,sid)
 }
 
+fn abandon(db: &Store, sid: &str, ticket: &Ticket) -> crate::Result<()> {
+    db.db.execute("DELETE FROM turn_recovery WHERE sid=?1 AND turn=?2 AND stamp=?3 AND phase='network'",params![sid,ticket.turn,ticket.stamp])
+        .map(|_|()).map_err(|e|e.to_string())
+}
+
 fn stage_network(db: &Store, sid: &str, turn: i64) -> crate::Result<Option<Ticket>> {
     let provider = db.session(sid)?.provider;
     db.db.execute("INSERT INTO turn_recovery
@@ -280,7 +285,8 @@ async fn resume_online(app: tauri::AppHandle, sid: String, ticket: Ticket) {
     if step == network::Step::Started {
         crate::schedules::fallback::release_queue(&app, &sid, &["failed"]);
     } else {
-        note(&app,&format!("turn={} no longer waits for the network: {step:?}",ticket.turn));
+        let forgotten = app.state::<AppState>().store.lock().map_err(|e|e.to_string()).and_then(|db| abandon(&db,&sid,&ticket));
+        note(&app,&format!("turn={} no longer waits for the network: {step:?} {forgotten:?}",ticket.turn));
     }
 }
 
@@ -397,6 +403,9 @@ pub(crate) fn start(app: tauri::AppHandle) {
                         continue;
                     }
                     Ok(Next::Recover(ticket)) => {
+                        if ticket.network() {
+                            let _ = app.emit("recovery-waiting", serde_json::json!({ "sessionId": id, "recovering": ticket.cancellable_for() }));
+                        }
                         launch(app.clone(),id.clone(),ticket);
                         done.insert(id);
                     }

@@ -125,6 +125,15 @@ fn transient_wording(message: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+pub(crate) fn no_internet(error: &str) -> bool {
+    offline(error) && {
+        let lower = error.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().to_ascii_lowercase();
+        ["enotfound", "eai_again", "enetunreach", "enetdown", "check your internet", "dns error", "failed to lookup address", "network is unreachable"]
+            .iter()
+            .any(|needle| lower.contains(needle))
+    }
+}
+
 pub(crate) fn offline(error: &str) -> bool {
     let first = error.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().replace('\u{2019}', "'");
     let lower = first.to_ascii_lowercase();

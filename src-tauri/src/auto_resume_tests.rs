@@ -441,6 +441,21 @@ fn a_lost_connection_never_resumes_what_was_stopped_archived_completed_or_limite
 }
 
 #[test]
+fn a_cancelled_wait_is_forgotten_even_if_the_task_is_reopened() {
+    let (db,sid,turn) = offline_after(&["tool"]);
+    let ticket = stage_network(&db,&sid,turn).unwrap().unwrap();
+    db.db.execute_batch("UPDATE sessions SET task_stage='completed'").unwrap();
+    assert!(pending(&db,&sid).unwrap().is_none());
+    abandon(&db,&sid,&ticket).unwrap();
+    db.db.execute_batch("UPDATE sessions SET task_stage='review'").unwrap();
+    assert!(pending(&db,&sid).unwrap().is_none());
+    assert!(interrupted(&db,now()-RECENT_MS,&[]).unwrap().is_empty());
+    let newer = stage_network(&db,&sid,turn).unwrap().unwrap();
+    abandon(&db,&sid,&Ticket { stamp: newer.stamp-1, ..newer.clone() }).unwrap();
+    assert_eq!(pending(&db,&sid).unwrap(),Some(newer));
+}
+
+#[test]
 fn lost_connections_without_progress_are_bounded_and_progress_starts_the_count_again() {
     let (mut db,sid,turn) = offline_after(&[]);
     for attempt in 0..NETWORK_ATTEMPTS {
