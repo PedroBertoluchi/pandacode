@@ -365,3 +365,142 @@ fn resumes_only_teams_a_recent_restart_interrupted() {
     store.db.execute("UPDATE sessions SET status='idle' WHERE id IN (?1,?2,?3)", [lead, paused, old]).unwrap();
     assert!(super::interrupted(&store, now - 60_000, &[]).unwrap().is_empty(), "a worker is never resumed alone, even when its lead finished");
 }
+
+const LOST: &str = "API Error: Can't reach the API server \u{2014} check your internet or DNS (ENOTFOUND)";
+
+fn offline_after(kinds: &[&str]) -> (Store,String,i64) {
+    let (mut db,sid,turn) = active(Path::new(":memory:"));
+    for kind in kinds { db = observe(db,&sid,turn,kind); }
+    fails(&db,&sid);
+    (db,sid,turn)
+}
+
+#[test]
+fn a_lost_connection_is_recognized_from_the_literal_message() {
+    let details = format!("{LOST}\nDetails:\nWarning: claude.ai MCP servers blocked by enterprise policy: claude.ai Claude Docs, claude.ai Canva");
+    for error in [LOST,details.as_str()] { assert_eq!(reason("claude",error),"network","{error}"); }
+    for (error,cause) in [("Invalid API key \u{b7} Please run /login","auth"),("You've hit your usage limit","limit"),("The build failed","other")] {
+        assert_eq!(reason("claude",error),cause);
+    }
+}
+
+#[test]
+fn a_lost_connection_resumes_the_saved_conversation_even_after_tools_queue_or_schedule() {
+    let (db,sid,turn) = offline_after(&["tool","subagent","steer"]);
+    crate::message_queue::add(&db,&sid,"later",&serde_json::json!([])).unwrap();
+    db.db.execute("INSERT INTO task_schedule_runs(id,schedule_id,session_id,title,at,outcome,sequence) VALUES('r','s',?1,'wake',?2,'started',1)",params![sid,now()]).unwrap();
+    let ticket = stage_network(&db,&sid,turn).unwrap().unwrap();
+    assert!(ticket.network());
+    assert_eq!(ticket.cancellable_for(),RECENT_MS);
+    assert_eq!(interrupted(&db,now()-RECENT_MS,&[]).unwrap(),vec![sid.clone()],"kept across a restart");
+    assert_eq!(next(&db,&sid).unwrap(),Next::Recover(ticket.clone()));
+    db.message(&sid,"system","a note while it waits").unwrap();
+    let requests = |db: &Store| db.db.query_row("SELECT count(*) FROM messages WHERE role='user'",[],|r|r.get::<_,i64>(0)).unwrap();
+    let before = requests(&db);
+    claim(&db,&sid,&ticket).unwrap();
+    db.retry_task_turn(&sid,turn).unwrap();
+    assert_eq!(requests(&db),before,"the request is not sent again");
+    assert!(claim(&db,&sid,&ticket).is_err(),"one resume per failure");
+}
+
+#[test]
+fn a_lost_connection_never_resumes_what_was_stopped_archived_completed_or_limited() {
+    for (case,change) in [
+        ("archived","UPDATE sessions SET archived=1"),("completed","UPDATE sessions SET task_stage='completed'"),
+        ("limited","UPDATE sessions SET limited_at=1"),("stopped","UPDATE sessions SET stop_requested=1"),
+        ("no session","UPDATE sessions SET resume_id=NULL"),("goal",r#"UPDATE sessions SET goal_state='{"threadId":"t","objective":"o","status":"paused","tokenBudget":null,"tokensUsed":0,"timeUsedSeconds":0,"createdAt":1,"updatedAt":1}'"#),
+        ("session","UPDATE sessions SET resume_id='changed'"),("moved on","UPDATE sessions SET status='running'"),
+    ] {
+        let (db,sid,turn) = offline_after(&["tool"]);
+        if !matches!(case,"session" | "moved on") {
+            db.db.execute_batch(change).unwrap();
+            assert!(stage_network(&db,&sid,turn).unwrap().is_none(),"{case} before");
+            continue;
+        }
+        let ticket = stage_network(&db,&sid,turn).unwrap().unwrap();
+        db.db.execute_batch(change).unwrap();
+        assert!(claim(&db,&sid,&ticket).is_err(),"{case} while waiting");
+    }
+    for change in ["UPDATE sessions SET archived=1","UPDATE sessions SET task_stage='completed'","UPDATE sessions SET limited_at=1"] {
+        let (db,sid,turn) = offline_after(&["tool"]);
+        let ticket = stage_network(&db,&sid,turn).unwrap().unwrap();
+        db.db.execute_batch(change).unwrap();
+        assert!(claim(&db,&sid,&ticket).is_err(),"{change}");
+        assert_eq!(next(&db,&sid).unwrap(),Next::Manual,"{change}");
+    }
+    let (db,sid,turn) = offline_after(&["tool"]);
+    let ticket = stage_network(&db,&sid,turn).unwrap().unwrap();
+    db.request_stop(&sid).unwrap();
+    assert!(claim(&db,&sid,&ticket).is_err());
+    let (db,sid,turn) = offline_after(&["tool"]);
+    let ticket = stage_network(&db,&sid,turn).unwrap().unwrap();
+    db.message(&sid,"user","new").unwrap();
+    db.db.execute("UPDATE messages SET created_at=?1 WHERE content='new'",[now()+1]).unwrap();
+    assert!(claim(&db,&sid,&ticket).is_err());
+    assert!(pending(&db,&sid).unwrap().is_none());
+}
+
+#[test]
+fn a_cancelled_wait_is_forgotten_even_if_the_task_is_reopened() {
+    let (db,sid,turn) = offline_after(&["tool"]);
+    let ticket = stage_network(&db,&sid,turn).unwrap().unwrap();
+    db.db.execute_batch("UPDATE sessions SET task_stage='completed'").unwrap();
+    assert!(pending(&db,&sid).unwrap().is_none());
+    abandon(&db,&sid,&ticket).unwrap();
+    db.db.execute_batch("UPDATE sessions SET task_stage='review'").unwrap();
+    assert!(pending(&db,&sid).unwrap().is_none());
+    assert!(interrupted(&db,now()-RECENT_MS,&[]).unwrap().is_empty());
+    let newer = stage_network(&db,&sid,turn).unwrap().unwrap();
+    abandon(&db,&sid,&Ticket { stamp: newer.stamp-1, ..newer.clone() }).unwrap();
+    assert_eq!(pending(&db,&sid).unwrap(),Some(newer));
+}
+
+#[test]
+fn lost_connections_without_progress_are_bounded_and_progress_starts_the_count_again() {
+    let (mut db,sid,turn) = offline_after(&[]);
+    for attempt in 0..NETWORK_ATTEMPTS {
+        let ticket = stage_network(&db,&sid,turn).unwrap().unwrap();
+        assert_eq!(ticket.attempts,attempt);
+        claim(&db,&sid,&ticket).unwrap();
+        db.retry_task_turn(&sid,turn).unwrap();
+        fails(&db,&sid);
+    }
+    assert!(stage_network(&db,&sid,turn).unwrap().is_none());
+    db = observe(db,&sid,turn,"tool");
+    assert_eq!(stage_network(&db,&sid,turn).unwrap().unwrap().attempts,0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn thirty_waiting_conversations_resume_one_at_a_time_once_the_connection_is_back() {
+    use std::sync::Arc;
+    let gate = Arc::new(network::Gate::new());
+    let begun = tokio::time::Instant::now();
+    let back = begun + Duration::from_secs(600);
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let runs: Vec<_> = (0..30).map(|id| {
+        let (gate,started) = (gate.clone(),started.clone());
+        tokio::spawn(async move {
+            let stopped = move || id==7 && begun.elapsed() > Duration::from_secs(60);
+            network::resume(&gate,|| !stopped(),|| async { tokio::time::Instant::now() >= back },|| async {
+                started.lock().unwrap().push((id,tokio::time::Instant::now()));
+                true
+            }).await
+        })
+    }).collect();
+    for (id,run) in runs.into_iter().enumerate() {
+        assert_eq!(run.await.unwrap(),if id==7 { network::Step::Gone } else { network::Step::Started });
+    }
+    let started = started.lock().unwrap();
+    assert_eq!(started.len(),29);
+    assert_eq!(started.iter().map(|(id,_)|id).collect::<HashSet<_>>().len(),29);
+    assert!(started[0].1 >= back);
+    assert!(started.windows(2).all(|pair| pair[1].1-pair[0].1 >= Duration::from_secs(15)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_start_is_tried_again_and_does_not_hold_the_line() {
+    let gate = network::Gate::new();
+    let tries = std::cell::Cell::new(0);
+    let step = network::resume(&gate,|| true,|| async { true },|| async { tries.set(tries.get()+1); tries.get()==3 }).await;
+    assert_eq!((step,tries.get()),(network::Step::Started,3));
+}

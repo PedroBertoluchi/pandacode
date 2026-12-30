@@ -5,11 +5,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tauri::Manager;
 
-use crate::{storage::{now, Store}, providers::{diagnostics, failure::{classify, FailureClass}, RunConfig}};
+use crate::{storage::{now, Store}, providers::{diagnostics, failure::{classify, offline, FailureClass}, RunConfig}};
 use rusqlite::{params, OptionalExtension};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use tauri::Emitter;
 
+mod network;
+
+const NETWORK: &str = "network";
+const NETWORK_ATTEMPTS: u32 = 8;
 const PROMPT: &str = "PandaCode restarted in the middle of this turn (update or recovery). Continue where you left off. Check what is already done. Never repeat external actions. If an outcome is uncertain, stop and ask.";
 
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS turn_recovery(
@@ -87,7 +91,19 @@ pub(super) struct Ticket {
 
 impl Ticket {
     pub(super) fn delay(&self) -> i64 {
-        if self.attempts == 0 { 5_000 } else { 30_000 }
+        match self.attempts {
+            0 => 5_000,
+            1 => 30_000,
+            n => (60_000 * i64::from(n - 1)).min(300_000),
+        }
+    }
+
+    pub(super) fn network(&self) -> bool {
+        self.phase == NETWORK
+    }
+
+    pub(super) fn cancellable_for(&self) -> i64 {
+        if self.network() { RECENT_MS } else { self.delay() }
     }
 }
 
@@ -101,17 +117,18 @@ fn recorded(store: &Store) -> crate::Result<bool> {
 }
 
 fn pending(store: &Store, sid: &str) -> crate::Result<Option<Ticket>> {
-    store.db.query_row("SELECT r.turn,(SELECT max(id) FROM messages WHERE session_id=s.id),
+    store.db.query_row("SELECT r.turn,CASE r.phase WHEN 'network' THEN 0 ELSE (SELECT max(id) FROM messages WHERE session_id=s.id) END,
         r.attempts,r.phase,r.stamp,r.provider,r.account FROM sessions s JOIN turn_recovery r ON r.sid=s.id
         WHERE s.id=?1 AND s.provider=r.provider AND s.model=r.model AND s.mode=r.mode AND s.project_id=r.project
         AND s.resume_id=r.resume AND length(trim(r.resume))>0
         AND s.stop_requested=0 AND s.archived=0 AND s.draft=0 AND s.task_stage<>'completed'
         AND s.remote_device IS NULL AND s.cloud IS NULL AND s.goal_state IS NULL AND s.limited_at IS NULL
-        AND s.pandaos_install_locked=0 AND r.attempts<2 AND r.stamp>=?2
-        AND s.status='error' AND r.phase IN ('memory','disconnect','exit')
+        AND s.pandaos_install_locked=0 AND r.stamp>=?2 AND s.status='error'
+        AND (r.phase IN ('memory','disconnect','exit') AND r.attempts<2 OR r.phase='network' AND r.attempts<?3)
         AND EXISTS(SELECT 1 FROM messages WHERE session_id=?1 AND id=r.turn AND role='user')
-        AND NOT EXISTS(SELECT 1 FROM messages WHERE session_id=?1 AND id>r.turn AND role NOT IN ('assistant','thinking','changes','error','system'))
-        AND NOT EXISTS(SELECT 1 FROM queued_messages WHERE session_id=?1)
+        AND NOT EXISTS(SELECT 1 FROM messages WHERE session_id=?1 AND id>r.turn AND CASE r.phase WHEN 'network' THEN role='user' AND created_at>r.stamp
+            ELSE role NOT IN ('assistant','thinking','changes','error','system') END)
+        AND (r.phase='network' OR NOT EXISTS(SELECT 1 FROM queued_messages WHERE session_id=?1))
         AND NOT EXISTS(SELECT 1 FROM running_tools WHERE session_id=?1)
         AND NOT EXISTS(SELECT 1 FROM running_subagents WHERE session_id=?1)
         AND NOT EXISTS(SELECT 1 FROM bot_threads WHERE session_id=?1)
@@ -119,8 +136,8 @@ fn pending(store: &Store, sid: &str) -> crate::Result<Option<Ticket>> {
         AND NOT EXISTS(SELECT 1 FROM architect_workers WHERE session_id=?1)
         AND NOT EXISTS(SELECT 1 FROM architect_team_meta WHERE session_id=?1)
         AND NOT EXISTS(SELECT 1 FROM machine_threads WHERE session_id=?1)
-        AND NOT EXISTS(SELECT 1 FROM task_schedule_runs WHERE session_id=?1 AND at>=(SELECT created_at FROM messages WHERE id=r.turn))",
-        params![sid,now()-RECENT_MS], |r| Ok(Ticket { turn:r.get(0)?,last:r.get(1)?,attempts:r.get(2)?,phase:r.get(3)?,stamp:r.get(4)?,provider:r.get(5)?,account:r.get(6)? }))
+        AND (r.phase='network' OR NOT EXISTS(SELECT 1 FROM task_schedule_runs WHERE session_id=?1 AND at>=(SELECT created_at FROM messages WHERE id=r.turn)))",
+        params![sid,now()-RECENT_MS,NETWORK_ATTEMPTS], |r| Ok(Ticket { turn:r.get(0)?,last:r.get(1)?,attempts:r.get(2)?,phase:r.get(3)?,stamp:r.get(4)?,provider:r.get(5)?,account:r.get(6)? }))
         .optional().map_err(|e|e.to_string())
         .map(|ticket| ticket.filter(|ticket| ticket.account == account(sid,&ticket.provider)))
 }
@@ -173,6 +190,7 @@ fn out_of_memory(line: &str) -> bool {
 }
 
 fn reason(provider: &str, error: &str) -> &'static str {
+    if offline(error) { return NETWORK; }
     let rest = error.lines().filter(|line| !out_of_memory(line)).collect::<Vec<_>>().join("\n");
     match classify(provider,&rest) {
         FailureClass::Auth => "auth",
@@ -192,8 +210,8 @@ fn recover(db: &Store, sid: &str, effects: &Activity, cause: &str) -> crate::Res
 
 pub(super) fn failed(app: &tauri::AppHandle, db: &Store, sid: &str, effects: &Activity, error: &str, safe: bool) -> Option<Ticket> {
     let cause = reason(&db.session(sid).ok()?.provider,error);
-    let ticket = if safe && matches!(cause,"exit" | "memory" | "disconnect") {
-        recover(db,sid,effects,cause).unwrap_or_else(|error| { note(app,&format!("could not save recovery state: {error}")); None })
+    let ticket = if safe && matches!(cause,"exit" | "memory" | "disconnect" | NETWORK) {
+        if cause == NETWORK { stage_network(db,sid,effects.turn) } else { recover(db,sid,effects,cause) }.unwrap_or_else(|error| { note(app,&format!("could not save recovery state: {error}")); None })
     } else { None };
     note(app,&failure_line(effects.turn,cause,ticket.is_some(),error));
     ticket
@@ -209,6 +227,25 @@ fn stage(db: &Store, sid: &str, turn: i64, cause: &str) -> crate::Result<Option<
     pending(db,sid)
 }
 
+fn abandon(db: &Store, sid: &str, ticket: &Ticket) -> crate::Result<()> {
+    db.db.execute("DELETE FROM turn_recovery WHERE sid=?1 AND turn=?2 AND stamp=?3 AND phase='network'",params![sid,ticket.turn,ticket.stamp])
+        .map(|_|()).map_err(|e|e.to_string())
+}
+
+fn stage_network(db: &Store, sid: &str, turn: i64) -> crate::Result<Option<Ticket>> {
+    let provider = db.session(sid)?.provider;
+    db.db.execute("INSERT INTO turn_recovery
+        SELECT id,?2,provider,model,mode,project_id,resume_id,'network',0,?3,?4 FROM sessions WHERE id=?1
+        ON CONFLICT(sid) DO UPDATE SET provider=excluded.provider,model=excluded.model,mode=excluded.mode,project=excluded.project,
+            resume=excluded.resume,phase=excluded.phase,stamp=excluded.stamp,account=excluded.account,
+            attempts=CASE WHEN turn=excluded.turn THEN attempts ELSE 0 END,turn=excluded.turn
+        WHERE phase<>'held'",
+        params![sid,turn,now(),account(sid,&provider)]).map_err(|e|e.to_string())?;
+    if pending(db,sid)?.is_none() { return Ok(None); }
+    db.message(sid,"system",&format!("{}. This conversation continues by itself when the connection is back. Press Stop or Esc to cancel.",cause_text(NETWORK)))?;
+    pending(db,sid)
+}
+
 pub(super) fn claim(store: &Store, sid: &str, ticket: &Ticket) -> crate::Result<()> {
     if pending(store,sid)?.as_ref()!=Some(ticket) {
         return Err("The interrupted turn changed.".into());
@@ -216,13 +253,15 @@ pub(super) fn claim(store: &Store, sid: &str, ticket: &Ticket) -> crate::Result<
     let updated = store.db.execute("UPDATE turn_recovery SET attempts=attempts+1,phase='starting',stamp=?2 WHERE sid=?1",
         params![sid,now()]).map_err(|e|e.to_string())?;
     if updated != 1 { return Err("Recovery was cancelled.".into()); }
-    store.message(sid,"system",&format!("{}. Resuming the saved conversation (attempt {} of 2).",cause_text(&ticket.phase),ticket.attempts+1))
+    let limit = if ticket.network() { NETWORK_ATTEMPTS } else { 2 };
+    store.message(sid,"system",&format!("{}. Resuming the saved conversation (attempt {} of {limit}).",cause_text(&ticket.phase),ticket.attempts+1))
 }
 
 fn cause_text(phase: &str) -> &'static str {
     match phase {
         "memory" => "The agent ran out of memory",
         "disconnect" => "The connection was interrupted",
+        NETWORK => "The internet connection was lost",
         _ => "The agent exited unexpectedly",
     }
 }
@@ -232,21 +271,41 @@ pub(super) fn launch(app: tauri::AppHandle, sid: String, ticket: Ticket) {
         let delay = ticket.delay();
         let wait = (ticket.stamp.saturating_add(delay)-now()).clamp(0,delay);
         tokio::time::sleep(Duration::from_millis(wait as u64)).await;
-        let turn = ticket.turn;
-        let retry = crate::RetryTurn {
-            message_id:turn, error_id:ticket.last, expected_provider:ticket.provider.clone(), text:String::new(),
-            prompt:"Continue the interrupted turn from the saved conversation. Check what is already done. Never repeat external actions. If an outcome is uncertain, stop and ask.".into(),
-            resume:true, reserve:None, recovery:Some(ticket),
-        };
-        let result = crate::launch_operation_admitted(app.clone(), app.state::<AppState>(), sid, None, None,
-            crate::OperationAdmission { expected_project:None,goal:None,team:None,cloud_attach:false,kind:None,command:None,
-                retry:Some(retry),origin:crate::turn_origin::Origin::Unattended }).await;
-        match &result {
-            Ok(_) => note(&app,&format!("turn={turn} resumed=true")),
-            Err(error) => note(&app,&format!("turn={turn} resumed=false error={error}")),
+        if ticket.network() {
+            resume_online(app, sid, ticket).await;
+        } else {
+            resume(&app, &sid, ticket).await;
         }
-        if result.is_ok() { let _ = app.emit("sessions-changed", ()); }
     });
+}
+
+async fn resume_online(app: tauri::AppHandle, sid: String, ticket: Ticket) {
+    let current = || app.state::<AppState>().store.lock().map_or(true, |db| pending(&db,&sid).map_or(true, |now| now.as_ref() == Some(&ticket)));
+    let step = network::resume(&network::GATE, current, || network::online(&ticket.provider), || resume(&app, &sid, ticket.clone())).await;
+    if step == network::Step::Started {
+        crate::schedules::fallback::release_queue(&app, &sid, &["failed"]);
+    } else {
+        let forgotten = app.state::<AppState>().store.lock().map_err(|e|e.to_string()).and_then(|db| abandon(&db,&sid,&ticket));
+        note(&app,&format!("turn={} no longer waits for the network: {step:?} {forgotten:?}",ticket.turn));
+    }
+}
+
+async fn resume(app: &tauri::AppHandle, sid: &str, ticket: Ticket) -> bool {
+    let turn = ticket.turn;
+    let retry = crate::RetryTurn {
+        message_id:turn, error_id:ticket.last, expected_provider:ticket.provider.clone(), text:String::new(),
+        prompt:"Continue the interrupted turn from the saved conversation. Check what is already done. Never repeat external actions. If an outcome is uncertain, stop and ask.".into(),
+        resume:true, reserve:None, recovery:Some(ticket),
+    };
+    let result = crate::launch_operation_admitted(app.clone(), app.state::<AppState>(), sid.to_owned(), None, None,
+        crate::OperationAdmission { expected_project:None,goal:None,team:None,cloud_attach:false,kind:None,command:None,
+            retry:Some(retry),origin:crate::turn_origin::Origin::Unattended }).await;
+    match &result {
+        Ok(_) => note(app,&format!("turn={turn} resumed=true")),
+        Err(error) => note(app,&format!("turn={turn} resumed=false error={error}")),
+    }
+    if result.is_ok() { let _ = app.emit("sessions-changed", ()); }
+    result.is_ok()
 }
 const RECENT_MS: i64 = 24 * 60 * 60 * 1000;
 const SKIPPED_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -344,6 +403,9 @@ pub(crate) fn start(app: tauri::AppHandle) {
                         continue;
                     }
                     Ok(Next::Recover(ticket)) => {
+                        if ticket.network() {
+                            let _ = app.emit("recovery-waiting", serde_json::json!({ "sessionId": id, "recovering": ticket.cancellable_for() }));
+                        }
                         launch(app.clone(),id.clone(),ticket);
                         done.insert(id);
                     }
@@ -406,7 +468,7 @@ pub(crate) fn interrupted(store: &crate::storage::Store, since: i64, planned: &[
     }
     if recorded(store)? {
         let mut errors = store.db.prepare("SELECT sid FROM turn_recovery JOIN sessions ON id=sid
-            WHERE status='error' AND phase IN ('memory','disconnect','exit')
+            WHERE status='error' AND phase IN ('memory','disconnect','exit','network')
             AND stamp>=?1").map_err(|e|e.to_string())?;
         for sid in errors.query_map([since], |r| r.get::<_,String>(0)).map_err(|e|e.to_string())? {
             let sid = sid.map_err(|e|e.to_string())?;

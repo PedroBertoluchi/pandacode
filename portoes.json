@@ -91,6 +91,7 @@
       "nome": "retomada-segura-apos-queda",
       "arquivos": [
         "docs/crash-recovery.md",
+        "website/src/pages/privacy.astro",
         "scripts/testes-ligados",
         "src-tauri/src/account_pool.rs",
         "src-tauri/src/auto_resume.rs",
@@ -108,6 +109,7 @@
     {
       "nome": "parar-a-espera-da-retomada",
       "arquivos": [
+        "src/bridge.ts",
         "src/main.ts",
         "playwright.config.ts"
       ],

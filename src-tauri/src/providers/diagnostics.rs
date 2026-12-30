@@ -66,6 +66,7 @@ fn benign(line: &str) -> bool {
         || line.contains("exit reason recorded: stdin_closed")
         || line.contains("exit reason recorded: signal SIGTERM from pid ")
         || line.contains("received SIGTERM; flushed session logs")
+        || line.contains("claude.ai MCP servers blocked by enterprise policy")
 }
 
 pub(crate) const EXIT: &str = "Agent exited before completing its response";
@@ -139,6 +140,14 @@ mod tests {
             let warning = format!("muse: sandbox flags ({flags}) do not override the configured permission profile. Error context");
             assert_eq!(failure("Provider failed", &warning), "Provider failed");
         }
+    }
+
+    #[test]
+    fn blocked_connectors_are_not_shown_as_the_cause() {
+        let warning = "Warning: claude.ai MCP servers blocked by enterprise policy: claude.ai Canva, claude.ai Linear";
+        assert_eq!(failure(EXIT, warning), EXIT);
+        assert!(!blocked(&failure(EXIT, warning)));
+        assert!(blocked(&failure(EXIT, "Error: command blocked by hook")));
     }
 
     #[test]

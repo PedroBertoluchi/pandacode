@@ -1,0 +1,58 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-30T09:29:02.552Z",
+ "arquivos": {
+  "scripts/testes-ligados": "git:f7a8b8a1f2673ac195a651092aa4a1a5d0db1f6c",
+  "src-tauri/src/auto_resume.rs": "git:83c0056c0127a35644dcb3ef7e9f64f4653ae9cf",
+  "src-tauri/src/lib.rs": "git:aa4bf9a85aac04782c3141e61dd01a0aedf9adad",
+  "src-tauri/src/providers/diagnostics.rs": "git:d0d49eaa4dc59ed1543a150507daa769a7304818",
+  "src/bridge.ts": "git:cf371863009013c367a2696533cdbceb238b729a",
+  "src/main.ts": "git:010dda16fa2c88109643d2eaed2001a72dafb261",
+  "website/src/pages/privacy.astro": "git:59e867db204806d16e87f0709000d4ee1a5b91a5"
+ },
+ "commit": "3c7207375259c69ff16294a393a1d24582bebda9",
+ "jornadas": [
+  {
+   "nome": "retomada-segura-apos-queda",
+   "comando": "sh scripts/testes-ligados",
+   "saida": 0,
+   "sha256": "d3392808020ebe960b7ae1afa301d0a33384f91cb27464b2bbc5551a28a8a0cf",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "parar-a-espera-da-retomada",
+   "comando": "npx playwright test tests/turn-card/recovery-wait.spec.ts",
+   "saida": 0,
+   "sha256": "3867766fcedfff12e874d401bc2fccb1de56203acb2e840112aacc7041c32c4b",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "recuperar-resposta-e-rascunho",
+   "comando": "npx playwright test --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "d479fe23951715db89edfe167f12d714e473bc0c11ac25284cf2e18de5a0868d",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "read-more-fica-aberto",
+   "comando": "npx playwright test tests/turn-card/reply-stays-open.spec.ts",
+   "saida": 0,
+   "sha256": "48b1ffd9d67b9542b137032d3703bea53e5bd3b54f672b313aac7a7c7a3b35f7",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "rolagem-e-barra-lateral",
+   "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
+   "saida": 0,
+   "sha256": "811ab988dd1b6aa34f3dd837c1feec8392077105592c1c9cd982ac5a171f73be",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "encerrar-tarefa-com-worktree",
+   "comando": "npx playwright test tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "99eac51d0c211112a69a0bc126d73d10c0653cc88cc4622fdf44c7799239724b",
+   "reprovaSemMudanca": false
+  }
+ ]
+}

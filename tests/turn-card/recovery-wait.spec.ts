@@ -10,6 +10,7 @@ test('a failed turn waiting to resume keeps Stop and Esc, which cancel it', asyn
       switch (command) {`);
     await route.fulfill({ response, body: body + `
       window.__agent = event => emit('agent-event', event);
+      window.__recoveryWaiting = event => emit('recovery-waiting', event);
     ` });
   });
   await page.goto('/');
@@ -27,4 +28,10 @@ test('a failed turn waiting to resume keeps Stop and Esc, which cancel it', asyn
   await page.keyboard.press('Escape');
   await expect(stop).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__stopCalls)).toEqual([id]);
+  await page.evaluate(value => (window as any).__recoveryWaiting(value), { sessionId: id, recovering: 86_400_000 });
+  await expect(stop).toBeVisible();
+  await page.locator('#prompt').focus();
+  await page.keyboard.press('Escape');
+  await expect(stop).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__stopCalls)).toEqual([id, id]);
 });
