@@ -858,6 +858,16 @@ test.describe('group by project', () => {
   });
 });
 
+test('New task reads in full at the default sidebar width', async ({ page }) => {
+  for (const width of [1280, 1440, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page);
+    const label = page.locator('.sidebar-actions .new-task-button > span');
+    await expect(label).toBeVisible();
+    expect(await label.evaluate(el => el.scrollWidth - el.clientWidth), `${width}px window`).toBeLessThanOrEqual(0);
+  }
+});
+
 test('shows the live phase and breaks down the same turn in the inspector', async ({ page }) => {
   await open(page);
   const task = row(page, 'sections-running');

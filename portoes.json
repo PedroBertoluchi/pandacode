@@ -178,8 +178,8 @@
     },
     {
       "nome": "tempos-na-barra-lateral",
-      "arquivos": ["src/main.ts", "src/inspector-bar.css", "src/inspector-tabs.ts", "src/redesign/sidebar.css", "src/run-timing-view.ts", "src/sidebar-sort.ts"],
-      "comando": "node --test tests/sidebar-sort.test.mjs && npx playwright test tests/sidebar-sections.spec.ts --grep \"group by project|shows the live phase\" --workers=1 --retries=0",
+      "arquivos": ["src/main.ts", "src/inspector-bar.css", "src/inspector-tabs.ts", "src/redesign/sidebar.css", "src/sidebar-tree.css", "src/run-timing-view.ts", "src/sidebar-sort.ts"],
+      "comando": "node --test tests/sidebar-sort.test.mjs && npx playwright test tests/sidebar-sections.spec.ts --grep \"group by project|New task reads in full|shows the live phase\" --workers=1 --retries=0",
       "teste": "tests/sidebar-sections.spec.ts::shows the live phase and breaks down the same turn in the inspector"
     },
     {
@@ -312,21 +312,23 @@
       "nome": "rascunhos-fila-e-ditado",
       "arquivos": [
         "src/attachments.ts",
+        "src/btw-panel.ts",
         "src/launch-restore.ts",
         "src/message-queue-ops.ts",
         "src/message-queue.ts",
         "src/voice-dictation.ts"
       ],
-      "comando": "node --test tests/draft-attachments.test.mjs tests/launch-restore.test.mjs tests/queue-hold-undo.test.mjs && npx playwright test tests/message-queue.spec.ts tests/voice-input-sends.spec.ts --grep \"side queue edit survives redraws|plan resolving during\" --workers=1 --retries=0",
+      "comando": "node --test --test-timeout=60000 tests/draft-attachments.test.mjs tests/launch-restore.test.mjs tests/queue-hold-undo.test.mjs && npx playwright test tests/message-queue.spec.ts tests/voice-input-sends.spec.ts --grep \"side queue edit survives redraws|plan resolving during\" --workers=1 --retries=0",
       "teste": "tests/queue-hold-undo.test.mjs::Send now stops and sends when a run cannot steer unchanged text"
     },
     {
       "nome": "resposta-recolhida-e-fila-de-workers",
       "arquivos": [
         "src/clamp-inert.ts",
+        "src/turn-card.css",
         "src/worker-scheduling.ts"
       ],
-      "comando": "node --test tests/clamp-inert.test.mjs tests/worker-scheduling.test.mjs",
+      "comando": "node --test tests/clamp-inert.test.mjs tests/worker-scheduling.test.mjs && npx playwright test tests/turn-card/clamp-overflow.spec.ts --workers=1 --retries=0",
       "teste": "tests/worker-scheduling.test.mjs::a queued worker held only by memory says so, whether it edits files or only reads"
     },
     {
