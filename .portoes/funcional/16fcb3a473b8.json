@@ -1,0 +1,33 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-30T23:39:10.907Z",
+ "arquivos": {
+  "src-tauri/src/auto_resume.rs": "git:5f0a0c61f71bca7cf5ff6721cc4b39f978a8479d",
+  "website/src/pages/privacy.astro": "git:04a4496d87724051cd877a590b32a6a3d9e1214b",
+  "website/src/style.css": "git:3f6d9b64858ac258347564745d06aa66f65fc77e"
+ },
+ "commit": "16fcb3a473b8d5f67841700f6528248f7491de07",
+ "jornadas": [
+  {
+   "nome": "retomada-segura-apos-queda",
+   "comando": "sh scripts/testes-ligados",
+   "saida": 0,
+   "sha256": "390bde0cd1f92e16f3306ee0c3712367d3faff7b43db8bddc0b92a7b149abbfa",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "menu-do-site-sem-cobrir-a-marca",
+   "comando": "npx playwright test tests/site-nav.spec.ts",
+   "saida": 0,
+   "sha256": "ad833fa2a9f9168b37e4b1b90b18e2828a744025b1b897ce843cd12633001c72",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "privacidade-e-memoria-esquecida",
+   "comando": "node --test tests/preview-bots.test.mjs tests/privacy-page.test.mjs",
+   "saida": 0,
+   "sha256": "bf0c3bec900a1e883fb1acb068c11d4a3ab8d72c0909c90c484ea90ffc0eba88",
+   "reprovaSemMudanca": true
+  }
+ ]
+}
