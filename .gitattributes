@@ -3,3 +3,4 @@ tests/fixtures/*.pdf binary
 *.rs text eol=lf
 # Release tests match workflow source text the same way, on every build target.
 *.yml text eol=lf
+*.ts text eol=lf
