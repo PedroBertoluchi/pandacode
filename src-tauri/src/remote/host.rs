@@ -1656,7 +1656,7 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
             let requested = session_ids.clone();
             let (mut tasks, missing) = crate::blocking(move || {
                 let state = handle.state::<AppState>();
-                subscribed_tasks(&state, &requested)
+                subscribed_tasks(&state, &requested, Some(&remote(&handle)))
             })
             .await?;
             // In a block, so the lock is gone before the await below.
@@ -1707,7 +1707,7 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
             let handle = app.clone();
             tauri::async_runtime::spawn_blocking(crate::disclaim::carry(move || {
                 let state = handle.state::<AppState>();
-                tasks_list(&state, limit)
+                tasks_list(&state, limit, Some(&remote(&handle)))
             }))
             .await
             .map_err(|e| e.to_string())?
@@ -1799,7 +1799,8 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
         Call::PutImage(chunk) => images::put(app, from, chunk).await,
         Call::Send { session_id, text, image_ids, send_id } => {
             let key = send_key(from, &session_id, send_id.as_deref());
-            once_per_send(key, send_prompt(app, from, session_id, text, image_ids, full_access)).await
+            let entry_id = key.as_deref().map(message_queue::entry_id);
+            once_per_send(key, send_prompt(app, from, session_id, text, image_ids, full_access, entry_id)).await
         }
         Call::Stop { session_id } => {
             local_task(&state, &session_id).await?;
@@ -2027,17 +2028,26 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
         }
         Call::BotMessage { bot_id, text, send_id } => {
             let key = send_key(from, &format!("bot:{bot_id}"), send_id.as_deref());
+            let entry_id = key.as_deref().map(message_queue::entry_id);
             let store = state.store.clone();
             once_per_send(key, async move {
-                let id = bot_id.clone();
-                tauri::async_runtime::spawn_blocking(crate::disclaim::carry(move || {
+                let (id, entry) = (bot_id.clone(), entry_id.clone());
+                let waiting = tauri::async_runtime::spawn_blocking(crate::disclaim::carry(move || {
                     let store = store.lock().map_err(|e| e.to_string())?;
                     super::methods::admin::allow_bot_mode(&store, &id, full_access)?;
-                    allow_remote_bot_team(&store, &id, crate::bots::DESKTOP, full_access)
+                    allow_remote_bot_team(&store, &id, crate::bots::DESKTOP, full_access)?;
+                    entry.map_or(Ok(None), |entry| message_queue::queued_session(&store, &entry))
                 }))
                 .await
                     .map_err(|e| e.to_string())??;
-                let session_id = crate::bots::bot_message(app.clone(), bot_id, text, None, None, None).await?;
+                // A retry after a restart whose message is still queued, as in `send_prompt`.
+                if let Some(session_id) = waiting {
+                    return Ok(json!({"sessionId": session_id}));
+                }
+                let (session_id, message) = message_queue::queueing_as(entry_id, crate::bots::person_bot_message(app.clone(), bot_id, text, None, None, None)).await?;
+                if message {
+                    message_queue::person_sent(app, &session_id);
+                }
                 Ok(json!({"sessionId": session_id}))
             })
             .await
@@ -2061,15 +2071,22 @@ async fn run_one(app: &tauri::AppHandle, from: &str, call: Call, full_access: bo
 }
 
 /// `task.send`: like Enter in the composer, a running task queues the message.
-async fn send_prompt(app: &tauri::AppHandle, from: &str, session_id: String, text: String, image_ids: Vec<String>, full_access: bool) -> Result<Value> {
+async fn send_prompt(app: &tauri::AppHandle, from: &str, session_id: String, text: String, image_ids: Vec<String>, full_access: bool, entry_id: Option<String>) -> Result<Value> {
     let task = drivable_task(app, from, &session_id, full_access).await?;
     crate::local_models::require_desktop_review(&task.provider, Some(&task.mode))?;
     allow_task_mode(&task.mode, None, full_access)?;
     allow_remote_team_for(&app.state::<AppState>(), &session_id, full_access).await?;
+    // A retry after a restart, which forgot the `sendId`: the message is still queued, maybe held
+    // since the restart, with the images it came with. It is not sent beside that, and frees no hold.
+    if let Some(id) = &entry_id {
+        if message_queue::queued_session(&*app.state::<AppState>().store.lock().map_err(|e| e.to_string())?, id)?.is_some() {
+            return Ok(json!({"queued": true}));
+        }
+    }
     // Only images this caller just sent; they are now this task's. If the message is neither
     // sent nor queued they go back to the caller, so a retry with the same sendId finds them.
     images::claim(app, from, &image_ids)?;
-    let sent = deliver_prompt(app, session_id, text, image_ids.clone()).await;
+    let sent = deliver_prompt(app, session_id, text, image_ids.clone(), entry_id).await;
     if sent.is_err() {
         images::restore(app, from, &image_ids);
     }
@@ -2077,27 +2094,35 @@ async fn send_prompt(app: &tauri::AppHandle, from: &str, session_id: String, tex
 }
 
 /// The part of [`send_prompt`] after the images are claimed: queue behind a running turn, or send.
-async fn deliver_prompt(app: &tauri::AppHandle, session_id: String, text: String, image_ids: Vec<String>) -> Result<Value> {
+async fn deliver_prompt(app: &tauri::AppHandle, session_id: String, text: String, image_ids: Vec<String>, entry_id: Option<String>) -> Result<Value> {
     let state = app.state::<AppState>();
     let _turn = task_send_lock(&session_id).await;
     let busy = || crate::architect::busy_task(&state, &session_id);
+    let mut withdrawn = None;
     if busy()? {
         let queued: Vec<Value> = image_ids.iter().map(|id| json!({"kind": "image", "id": id, "name": "Image", "width": 0, "height": 0, "thumbnail": "", "source": "file"})).collect();
-        let entry = message_queue::add(&*state.store.lock().map_err(|e| e.to_string())?, &session_id, &text, &json!(queued))?;
+        let entry = message_queue::add_as(&*state.store.lock().map_err(|e| e.to_string())?, entry_id.as_deref(), &session_id, &text, &json!(queued))?;
         // If the run ended between the check and the add, nothing would deliver the
         // entry: take it back (unless a run end already did) and send it now.
-        if busy()? || message_queue::withdraw(&*state.store.lock().map_err(|e| e.to_string())?, &entry.id).is_err() {
+        if busy()? || message_queue::withdraw(&*state.store.lock().map_err(|e| e.to_string())?, &entry.id).inspect_err(|error| eprintln!("PandaCode: a phone's message stays in its queue: {error}")).is_err() {
             let _ = app.emit("queue-changed", json!({"sessionId": session_id}));
+            message_queue::person_sent(app, &session_id);
+            // One that could not be taken back has no run end to wait for.
+            crate::headless::queue_changed(app, &session_id);
             return Ok(json!({"queued": true}));
         }
+        withdrawn = Some(entry.id);
     }
     let before = newest_user_message(&state, &session_id)?;
-    if let Err(error) = crate::send_prompt(app.clone(), state.clone(), session_id.clone(), text, Some(image_ids), crate::turn_origin::Origin::Unattended).await {
+    let send = crate::send_prompt(app.clone(), state.clone(), session_id.clone(), text, Some(image_ids), crate::turn_origin::Origin::Unattended);
+    if let Err(error) = message_queue::send_withdrawn(&state, withdrawn, send).await {
         // Saved, then the harness failed to start: a retry must not save the prompt again.
         let saved = newest_user_message(&state, &session_id).is_ok_and(|after| after > before);
         let _ = app.emit("sessions-changed", ());
         return Err(if saved { saved_failure(error) } else { error });
     }
+    // A person's send frees a queue held for messages given back after a crash or restore (`serve`).
+    message_queue::person_sent(app, &session_id);
     let _ = app.emit("sessions-changed", ());
     Ok(json!({"queued": false}))
 }
@@ -2407,7 +2432,6 @@ async fn once_per_send(key: Option<String>, run: impl std::future::Future<Output
 /// harness's own `*_cancelled` would: through the same forwarding as any agent event.
 fn answered(app: &tauri::AppHandle, session_id: String, kind: &str, request_id: String) {
     let event = AgentEvent { session_id, kind: kind.into(), text: String::new(), request_id: Some(request_id), data: None, tool: None };
-    agent_event(app, &event);
     let _ = app.emit("agent-event", event);
 }
 
@@ -3472,7 +3496,8 @@ fn live_run(agent: &crate::RunningAgent) -> Result<LiveRun> {
 
 /// Returns local tasks and their projects for a viewer's task picker. Store::sessions
 /// already omits drafts and architect workers; mirrors are filtered and bot workspaces tagged here.
-fn tasks_list(state: &AppState, limit: usize) -> Result<Value> {
+fn tasks_list(state: &AppState, limit: usize, remote: Option<&super::Remote>) -> Result<Value> {
+    let timings = run_timing_rows(remote, None);
     let (last_event_by_session, pending_by_session) = {
         let agents = crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?;
         let mut last_event = HashMap::new();
@@ -3522,7 +3547,7 @@ fn tasks_list(state: &AppState, limit: usize) -> Result<Value> {
         let ids: Vec<&str> = sessions.iter().map(|task| task.id.as_str()).collect();
         observed_team_states(&state.store.lock().map_err(|e| e.to_string())?.db, &ids)?
     };
-    let tasks: Vec<Value> = sessions
+    let mut tasks: Vec<Value> = sessions
         .into_iter()
         .map(|task| {
             let project_name = project_names.get(&task.project_id).or_else(|| bots_by_project.get(&task.project_id).map(|(_, name)| name)).cloned().unwrap_or_default();
@@ -3538,6 +3563,7 @@ fn tasks_list(state: &AppState, limit: usize) -> Result<Value> {
                 "effort": task.reasoning_effort,
                 "mode": task.mode,
                 "pinned": task.pinned,
+                "createdAt": task.created_at,
                 "updatedAt": task.updated_at,
                 "lastPromptAt": task.last_prompt_at,
                 "pending": pending_by_session.get(&task.id).cloned().unwrap_or_default(),
@@ -3560,6 +3586,7 @@ fn tasks_list(state: &AppState, limit: usize) -> Result<Value> {
             item
         })
         .collect();
+    add_run_timings(&mut tasks, &timings);
     Ok(fit_task_lists(tasks, projects))
 }
 
@@ -3661,7 +3688,8 @@ fn subscribed_rows(db: &rusqlite::Connection, ids: &[String]) -> Result<HashMap<
 /// Each subscribed task that exists here: its status as this window shows it, its newest
 /// message id (so the viewer pulls what it missed) and its title; then the ids that are
 /// not tasks here (deleted, or never were), so the viewer stops waiting on them.
-fn subscribed_tasks(state: &AppState, ids: &[String]) -> Result<(Vec<Value>, Vec<Value>)> {
+fn subscribed_tasks(state: &AppState, ids: &[String], remote: Option<&super::Remote>) -> Result<(Vec<Value>, Vec<Value>)> {
+    let timings = run_timing_rows(remote, Some(ids));
     let (active_runs, pending_by_session) = {
         let agents = crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?;
         let mut active_runs = HashMap::new();
@@ -3678,6 +3706,7 @@ fn subscribed_tasks(state: &AppState, ids: &[String]) -> Result<(Vec<Value>, Vec
     let store = state.store.lock().map_err(|e| e.to_string())?;
     let teams = observed_team_states(&store.db, &ids.iter().map(String::as_str).collect::<Vec<_>>())?;
     let rows = subscribed_rows(&store.db, ids)?;
+    drop(store);
     let (mut tasks, mut missing) = (Vec::new(), Vec::new());
     for id in ids {
         let row = rows.get(id).cloned();
@@ -3700,6 +3729,7 @@ fn subscribed_tasks(state: &AppState, ids: &[String]) -> Result<(Vec<Value>, Vec
         }
         tasks.push(task);
     }
+    add_run_timings(&mut tasks, &timings);
     fit_list(&mut missing, MISSING_BUDGET);
     // Room is left for the gone ids and what `Journal::resume` adds: a `seq` (and maybe
     // `gap`) per task and the replayed events.
@@ -4133,31 +4163,85 @@ fn prune_subscribers(inner: &mut super::Inner, now: Instant) -> bool {
     !inner.subscribers.is_empty()
 }
 
+fn run_timing_rows(remote: Option<&super::Remote>, ids: Option<&[String]>) -> HashMap<String, super::run_timing::Snapshot> {
+    let Some(remote) = remote else { return HashMap::new() };
+    let inner = remote.lock();
+    let now = Instant::now();
+    match ids {
+        Some(ids) => ids.iter().filter_map(|id| Some((id.clone(), inner.run_timings.snapshot(id, now)?))).collect(),
+        None => inner.run_timings.snapshots(now),
+    }
+}
+
+fn add_run_timings(tasks: &mut [Value], timings: &HashMap<String, super::run_timing::Snapshot>) {
+    for task in tasks {
+        if let Some(timing) = task["sessionId"].as_str().and_then(|id| timings.get(id)) {
+            task["runTiming"] = json!(timing);
+        }
+    }
+}
+
+pub(super) fn timing_event(session_id: &str, timing: &Value) -> Value {
+    json!({"sessionId": session_id, "kind": "run_timing", "text": "", "data": timing})
+}
+
+pub(super) fn run_started(app: &tauri::AppHandle, session_id: &str, run_id: &str, started: Instant) {
+    let Some(state) = app.try_state::<super::Remote>() else { return };
+    let (timing, hosting) = {
+        let mut inner = state.lock();
+        let started_at = crate::storage::now().saturating_sub(started.elapsed().as_millis() as i64);
+        let timing = inner.run_timings.start(session_id, run_id, started, started_at);
+        (timing, inner.settings.host_enabled)
+    };
+    if let Some(timing) = timing {
+        let event = timing_event(session_id, &json!(timing));
+        let _ = app.emit("agent-event", &event);
+        if hosting {
+            journaled(app, session_id, event, Queue::Event);
+        }
+    }
+}
+
 /// Numbers an event, keeps it for viewers that come back, and queues it for every device
-/// mirroring its task. Called on the agent-event hot path: nothing is cloned unless
-/// someone follows (or followed) this task.
+/// mirroring its task. The raw event is only serialized if a viewer follows its task.
 pub(crate) fn agent_event(app: &tauri::AppHandle, event: &AgentEvent) {
     let Some(state) = app.try_state::<super::Remote>() else { return };
-    let delay = {
+    let (timing, delay, following) = {
         let mut inner = state.lock();
+        let timing = inner.run_timings.apply(event, Instant::now())
+            .map(|sample| timing_event(&event.session_id, &json!(sample)));
         if followed(&inner, &event.session_id).is_none() {
             inner.journal.unseen(&event.session_id);
-            return;
+            (timing, None, false)
+        } else if let Ok(value) = serde_json::to_value(event) {
+            let delay = journal_and_enqueue(&mut inner, &event.session_id, value, Queue::Event);
+            let timing_delay = timing.as_ref().cloned()
+                .and_then(|sample| journal_and_enqueue(&mut inner, &event.session_id, sample, Queue::Event));
+            (timing, delay.or(timing_delay), true)
+        } else {
+            (timing, None, false)
         }
-        let Ok(value) = serde_json::to_value(event) else { return };
-        journal_and_enqueue(&mut inner, &event.session_id, value, Queue::Event)
     };
+    if let Some(timing) = timing {
+        let _ = app.emit("agent-event", timing);
+    }
     if let Some(delay) = delay {
         tauri::async_runtime::spawn(flush(app.clone(), delay));
     }
-    if matches!(event.kind.as_str(), "approval" | "input_request") && wants_notify(app) {
+    if following && matches!(event.kind.as_str(), "approval" | "input_request") && wants_notify(app) {
         let _ = super::socket::relay(app, notify_frame("waiting", 1));
     }
 }
 
 /// Queues `run.finished` for every device mirroring the task.
-pub(crate) fn run_finished(app: &tauri::AppHandle, session_id: &str, successful: bool, stopped: bool, text: &str) {
-    journaled(app, session_id, json!({"sessionId": session_id, "successful": successful, "stopped": stopped, "text": text}), Queue::Finished);
+pub(crate) fn run_finished(app: &tauri::AppHandle, session_id: &str, run_id: &str, successful: bool, stopped: bool, text: &str) {
+    let mut value = json!({"sessionId": session_id, "successful": successful, "stopped": stopped, "text": text});
+    if let Some(timing) = app.try_state::<super::Remote>().and_then(|state| state.lock().run_timings.finish(session_id, run_id, Instant::now())) {
+        let timing = json!(timing);
+        let _ = app.emit("agent-event", timing_event(session_id, &timing));
+        value["runTiming"] = timing;
+    }
+    journaled(app, session_id, value, Queue::Finished);
     if wants_notify(app) {
         let _ = super::socket::relay(app, notify_frame("finished", 1));
     }
@@ -4483,7 +4567,7 @@ mod tests {
 
         for (saved, expected) in [("Workbench HQ", "Workbench HQ"), ("", folder.as_str())] {
             state.store.lock().unwrap().set_project_display_name(&project_id, saved).unwrap();
-            let reply = tasks_list(&state, 10).unwrap();
+            let reply = tasks_list(&state, 10, None).unwrap();
             assert_eq!(reply["tasks"][0]["sessionId"], task_id);
             assert_eq!(reply["tasks"][0]["projectName"], expected);
             assert_eq!(reply["projects"][0]["name"], expected);

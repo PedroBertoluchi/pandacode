@@ -8,7 +8,10 @@ pub(super) fn set_aside(path: &Path) -> bool {
     if !shm.exists() {
         return false;
     }
-    let probe = Connection::open(path).and_then(|db| db.query_row("PRAGMA schema_version", [], |_| Ok(())));
+    let probe = Connection::open(path).and_then(|db| {
+        db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        db.query_row("PRAGMA schema_version", [], |_| Ok(()))
+    });
     let Err(Error::SqliteFailure(error, _)) = probe else { return false };
     if ![ffi::SQLITE_IOERR_TRUNCATE, ffi::SQLITE_IOERR_SHMOPEN, ffi::SQLITE_IOERR_SHMSIZE].contains(&error.extended_code) {
         return false;

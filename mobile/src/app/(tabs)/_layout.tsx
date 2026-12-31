@@ -27,7 +27,7 @@ export default function TabsLayout() {
         <NativeTabs.Trigger name="inbox">
           <NativeTabs.Trigger.Icon sf={{ default: 'bubble.left.and.bubble.right', selected: 'bubble.left.and.bubble.right.fill' }} md="forum" />
           <NativeTabs.Trigger.Label>Inbox</NativeTabs.Trigger.Label>
-          <NativeTabs.Trigger.Badge hidden={!attention}>{String(attention)}</NativeTabs.Trigger.Badge>
+          {attention > 0 && <NativeTabs.Trigger.Badge>{String(attention)}</NativeTabs.Trigger.Badge>}
         </NativeTabs.Trigger>
         <NativeTabs.Trigger name="computers">
           <NativeTabs.Trigger.Icon sf="desktopcomputer" md="computer" />

@@ -9,8 +9,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { connect, NOT_SIGNED_IN } from '../connect/client.ts';
 import { LOST, NOT_CONNECTED } from '../connect/rpc.ts';
 import { markStartup } from '../connect/perf.ts';
-import { botRows, inboxLoading, inboxSections, listProblems, liveSignature, stillUpdating, type ListError, type RunGlance } from '../store/inbox.ts';
-import { useConnect, useHosts } from '../store/index.ts';
+import { botRows, inboxHosts, inboxLoading, inboxSections, listProblems, liveSignature, stillUpdating, type ListError, type RunGlance } from '../store/inbox.ts';
+import { useConnect, useDevices } from '../store/index.ts';
 import { useLocal } from '../store/local.ts';
 import type { Live } from '../store/reduce.ts';
 
@@ -44,8 +44,9 @@ function useMinute() {
 }
 
 export function useInbox() {
-  const hosts = useHosts();
+  const devices = useDevices();
   const tasks = useConnect(s => s.tasks);
+  const hosts = useMemo(() => inboxHosts(devices, tasks), [devices, tasks]);
   const allBots = useConnect(s => s.bots);
   // Older hosts' rows carry no `team`: a loaded team's working workers keep its task under Running.
   const teams = useConnect(s => s.teams);
@@ -65,7 +66,10 @@ export function useInbox() {
     setErrors(Object.fromEntries(ids.flatMap((id, i) => (results[i] && !TRANSIENT.has(results[i]) ? [[id, { message: results[i], at }]] : []))));
   }, [onlineKey]);
 
-  const inbox = useMemo(() => inboxSections({ hosts, tasks, live, glances, teams, snoozed, pins, outbox, now: minute * 60_000 + 59_999 }), [hosts, tasks, live, glances, teams, snoozed, pins, outbox, minute]);
+  const inbox = useMemo(() => inboxSections({
+    hosts: connected ? hosts : hosts.map(host => ({ ...host, online: false })),
+    tasks, live, glances, teams, snoozed, pins, outbox, now: minute * 60_000 + 59_999,
+  }), [connected, hosts, tasks, live, glances, teams, snoozed, pins, outbox, minute]);
   const bots = useMemo(() => botRows(hosts, allBots, tasks), [hosts, allBots, tasks]);
   useEffect(() => { if (Object.values(inbox).some(rows => rows.length)) markStartup('paint'); }, [inbox]);
   // A later list from the client's own refreshes, or the host going offline, clears an error.

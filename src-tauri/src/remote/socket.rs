@@ -124,12 +124,16 @@ pub(crate) fn start(app: &tauri::AppHandle) {
         if inner.token.is_none() {
             return;
         }
-        inner.generation += 1;
-        inner.outbox = None;
-        inner.generation
+        begin_generation(&mut inner)
     };
     tauri::async_runtime::spawn(run(app.clone(), generation));
     tauri::async_runtime::spawn(routes::supervise(app.clone(), generation));
+}
+
+fn begin_generation(inner: &mut Inner) -> u64 {
+    inner.generation += 1;
+    inner.clear_socket();
+    inner.generation
 }
 
 pub(super) fn current(app: &tauri::AppHandle, generation: u64) -> bool {
@@ -160,9 +164,7 @@ async fn run(app: tauri::AppHandle, generation: u64) {
             let mut inner = state.lock();
             let changed = inner.generation == generation && inner.connected;
             if inner.generation == generation {
-                inner.connected = false;
-                inner.outbox = None;
-                inner.presence = false;
+                inner.clear_socket();
                 inner.attested_key = None;
                 fail_relayed(&mut inner);
             }
@@ -371,7 +373,7 @@ where
                 // Anything from the relay answers the ping.
                 pinged = None;
                 match incoming {
-                    Some(Ok(Message::Text(text))) => frame(app, text.as_str()),
+                    Some(Ok(Message::Text(text))) => frame(app, generation, text.as_str()),
                     Some(Ok(Message::Close(close))) => return closed(close.map(|frame| u16::from(frame.code))),
                     Some(Err(_)) | None => return closed(None),
                     Some(Ok(_)) => {}
@@ -546,13 +548,13 @@ struct SendStats {
 }
 
 /// One relay frame: presence, delivery failures and errors, or an encrypted message.
-fn frame(app: &tauri::AppHandle, text: &str) {
+fn frame(app: &tauri::AppHandle, generation: u64, text: &str) {
     if text == "pong" {
         return;
     }
     let Ok(value) = serde_json::from_str::<Value>(text) else { return };
     match value["kind"].as_str() {
-        Some("presence") => presence(app, &value["devices"]),
+        Some("presence") => presence(app, generation, &value["devices"]),
         Some("undeliverable") => {
             if let Some(to) = value["to"].as_str() {
                 let error = if value["reason"] == "rate" { RATE_LIMITED } else { OFFLINE };
@@ -962,14 +964,16 @@ async fn answer(app: &tauri::AppHandle, from: &str, request: Request) {
 }
 
 /// Applies a presence list, which carries the full device rows. A host that comes online (or restarted, forgetting subscriptions) is subscribed again.
-fn presence(app: &tauri::AppHandle, list: &Value) {
+fn presence(app: &tauri::AppHandle, generation: u64, list: &Value) {
     let Some(list) = list.as_array() else { return };
     // The socket's first presence: subscribe at once, with the catch-up alongside.
     let (renamed, first) = {
         let state = remote(app);
         let mut inner = state.lock();
         let first = !inner.presence;
-        apply_presence(&mut inner, list);
+        if !apply_presence(&mut inner, generation, list) {
+            return;
+        }
         prune_packing(&mut packing(), &inner.devices);
         super::orchestrate::links::remember_presence(&inner.devices);
         (super::remember_names(&inner.devices), first)
@@ -990,7 +994,10 @@ fn presence(app: &tauri::AppHandle, list: &Value) {
 
 /// The list replaces the known devices. A device missing from it is gone, with its subscription.
 /// A device that went offline, came back or changed hosting loses its cached harness lists.
-fn apply_presence(inner: &mut Inner, list: &[Value]) {
+fn apply_presence(inner: &mut Inner, generation: u64, list: &[Value]) -> bool {
+    if inner.generation != generation {
+        return false;
+    }
     let devices = parse_devices(list);
     for old in &inner.devices {
         if !devices.iter().any(|d| d.id == old.id && d.online == old.online && d.host == old.host) {
@@ -1002,6 +1009,7 @@ fn apply_presence(inner: &mut Inner, list: &[Value]) {
     let Inner { devices, subscribers, keys, .. } = inner;
     subscribers.retain(|id, _| devices.iter().any(|d| &d.id == id));
     keys.retain(|id, _| devices.iter().any(|d| &d.id == id));
+    true
 }
 
 /// A device gone from presence is forgotten as a packing peer too.
@@ -1020,7 +1028,11 @@ pub(super) fn parse_devices(list: &[Value]) -> Vec<Device> {
 /// Fetches the account's devices; used only before the socket's first presence frame.
 pub(crate) async fn refresh_devices(app: &tauri::AppHandle) -> Result<()> {
     let build = config::build().ok_or("Remote access is not configured in this build.")?;
-    let token = remote(app).lock().token.clone().ok_or("Sign in to PandaCode Connect first.")?;
+    let (token, presence_epoch) = {
+        let state = remote(app);
+        let inner = state.lock();
+        (inner.token.clone().ok_or("Sign in to PandaCode Connect first.")?, inner.presence_epoch)
+    };
     let reply = match auth::relay(&build, &token, reqwest::Method::GET, "/v1/devices").await {
         Err(error) if error == auth::SIGNED_OUT => {
             sign_out_local(app, Some(&token));
@@ -1029,17 +1041,21 @@ pub(crate) async fn refresh_devices(app: &tauri::AppHandle) -> Result<()> {
         other => other?,
     };
     let devices = parse_devices(reply["devices"].as_array().map(Vec::as_slice).unwrap_or_default());
-    {
-        let state = remote(app);
-        let mut inner = state.lock();
-        // Presence that arrived meanwhile is newer.
-        if !inner.presence {
-            inner.subscribers.retain(|id, _| devices.iter().any(|d| &d.id == id));
-            super::remember_names(&devices);
-            inner.devices = devices;
-        }
-    }
+    apply_devices_refresh(&mut remote(app).lock(), presence_epoch, devices)?;
     emit_presence(app);
+    Ok(())
+}
+
+fn apply_devices_refresh(inner: &mut Inner, presence_epoch: u64, devices: Vec<Device>) -> Result<()> {
+    if inner.presence_epoch != presence_epoch {
+        return Err(super::client::LOST.into());
+    }
+    // Presence that arrived meanwhile is newer.
+    if !inner.presence {
+        inner.subscribers.retain(|id, _| devices.iter().any(|d| &d.id == id));
+        super::remember_names(&devices);
+        inner.devices = devices;
+    }
     Ok(())
 }
 
@@ -1075,16 +1091,16 @@ fn stamp(message: &Value, now_ms: i64) -> Value {
 /// Seals a stamped message with a known key and queues it as `{to, body, ref}` on the
 /// device's direct link when one is up, else on the relay socket. Replies go straight out;
 /// only mirrored event frames use the 100 ms flush.
-fn send_sealed(app: &tauri::AppHandle, to: &str, key: &crypto::Key, message: &Value) -> Result<SendStats> {
-    seal_and_send(app, to, key, message, true, None)
+fn send_sealed(app: &tauri::AppHandle, to: &str, key: &crypto::Key, message: &Value, presence_epoch: Option<u64>) -> Result<SendStats> {
+    seal_and_send(app, to, key, message, true, None, presence_epoch)
 }
 
 /// [`send_sealed`] for a reply to `request`, packed exactly when the request said `"z": 1`.
 fn send_reply(app: &tauri::AppHandle, to: &str, request: &Request, message: &Value) -> Result<SendStats> {
-    seal_and_send(app, to, &request.key, message, true, Some(request.message["z"] == 1))
+    seal_and_send(app, to, &request.key, message, true, Some(request.message["z"] == 1), None)
 }
 
-fn seal_and_send(app: &tauri::AppHandle, to: &str, key: &crypto::Key, message: &Value, direct: bool, packs: Option<bool>) -> Result<SendStats> {
+fn seal_and_send(app: &tauri::AppHandle, to: &str, key: &crypto::Key, message: &Value, direct: bool, packs: Option<bool>, presence_epoch: Option<u64>) -> Result<SendStats> {
     let me = remote(app).device_id();
     let json_started = Instant::now();
     let plain = stamp(message, chrono::Utc::now().timestamp_millis()).to_string();
@@ -1109,10 +1125,15 @@ fn seal_and_send(app: &tauri::AppHandle, to: &str, key: &crypto::Key, message: &
     if let (Some("res"), Some(id)) = (message["type"].as_str(), id) {
         answers().answered(to, id, message, payload_bytes);
     }
+    let request = id.filter(|_| message["type"] == "req").map(|id| (id, message["method"].as_str().unwrap_or_default()));
+    if let Some(epoch) = presence_epoch {
+        let state = remote(app);
+        let inner = state.lock();
+        return queue_with_presence(&inner, to, epoch, frame, request).map(|_| stats);
+    }
     if !direct {
         return relay(app, frame).map(|_| stats);
     }
-    let request = id.filter(|_| message["type"] == "req").map(|id| (id, message["method"].as_str().unwrap_or_default()));
     match routes::send(to, frame, request) {
         Ok(()) => Ok(stats),
         Err(frame) => relay(app, frame).map(|_| stats),
@@ -1121,8 +1142,34 @@ fn seal_and_send(app: &tauri::AppHandle, to: &str, key: &crypto::Key, message: &
 
 /// Queues a sealed frame on the relay socket.
 pub(super) fn relay(app: &tauri::AppHandle, frame: String) -> Result<()> {
+    relay_with_presence(app, frame, None)
+}
+
+pub(super) fn relay_with_presence(app: &tauri::AppHandle, frame: String, presence: Option<(&str, u64)>) -> Result<()> {
     let state = remote(app);
     let inner = state.lock();
+    if let Some((to, epoch)) = presence {
+        check_queue_presence(&inner, to, epoch)?;
+    }
+    queue_relay(&inner, frame)
+}
+
+fn check_queue_presence(inner: &Inner, to: &str, epoch: u64) -> Result<()> {
+    if epoch != inner.presence_epoch || !inner.live_task_host(to) {
+        return Err(OFFLINE.into());
+    }
+    Ok(())
+}
+
+fn queue_with_presence(inner: &Inner, to: &str, epoch: u64, frame: String, request: Option<(&str, &str)>) -> Result<()> {
+    check_queue_presence(inner, to, epoch)?;
+    match routes::try_send_with_presence(to, frame, request, epoch) {
+        Ok(()) => Ok(()),
+        Err(frame) => queue_relay(inner, frame),
+    }
+}
+
+fn queue_relay(inner: &Inner, frame: String) -> Result<()> {
     let outbox = inner.outbox.as_ref().ok_or("Not connected to the relay.")?;
     outbox.try_send(frame).map_err(|error| match error {
         mpsc::error::TrySendError::Full(_) => "Too much is waiting to go to the relay. Try again in a moment.",
@@ -1133,16 +1180,20 @@ pub(super) fn relay(app: &tauri::AppHandle, frame: String) -> Result<()> {
 
 /// Seals a request or event to the device's current key from presence.
 pub(crate) fn send_to_device(app: &tauri::AppHandle, to: &str, message: &Value) -> Result<()> {
+    send_to_device_with_presence(app, to, message, None)
+}
+
+pub(super) fn send_to_device_with_presence(app: &tauri::AppHandle, to: &str, message: &Value, presence_epoch: Option<u64>) -> Result<()> {
     remote(app).lock().callable(to)?;
     let key = peer_key(app, to)?;
-    send_sealed(app, to, &key, message).map(|_| ())
+    send_sealed(app, to, &key, message, presence_epoch).map(|_| ())
 }
 
 /// Like [`send_to_device`], on the relay only: route announcements.
 pub(super) fn send_relay(app: &tauri::AppHandle, to: &str, message: &Value) -> Result<()> {
     remote(app).lock().callable(to)?;
     let key = peer_key(app, to)?;
-    seal_and_send(app, to, &key, message, false, None).map(|_| ())
+    seal_and_send(app, to, &key, message, false, None, None).map(|_| ())
 }
 
 #[cfg(test)]
@@ -1423,23 +1474,74 @@ mod tests {
     }
 
     #[test]
+    fn restarting_the_socket_requires_fresh_presence() {
+        let mut inner = Inner::default();
+        apply_presence(&mut inner, 0, &[json!({"id": "a", "host": true, "online": false}), json!({"id": "b", "host": true, "online": true})]);
+        assert!(inner.presence);
+
+        let previous = inner.generation;
+        let current = begin_generation(&mut inner);
+        assert_ne!(current, previous);
+        assert!(!inner.presence);
+        inner.connected = true;
+        assert!(inner.connected_devices().is_err());
+        assert!(!apply_presence(&mut inner, previous, &[]));
+        assert!(!inner.presence);
+        assert_eq!(inner.devices.len(), 2);
+        assert!(apply_presence(&mut inner, current, &[]));
+        assert!(inner.presence);
+        assert!(inner.connected_devices().unwrap().is_empty());
+    }
+
+    #[test]
+    fn send_queue_rejects_an_expired_presence_epoch() {
+        let host = "queue-epoch-test";
+        let mut inner = Inner { connected: true, presence: true, ..Default::default() };
+        inner.devices = parse_devices(&[json!({"id": host, "host": true, "online": true})]);
+        let previous = inner.presence_epoch;
+        inner.clear_socket();
+        let (outbox, mut rx) = mpsc::channel(1);
+        inner.outbox = Some(outbox);
+        inner.connected = true;
+        let current = inner.presence_epoch;
+        assert_eq!(queue_with_presence(&inner, host, current, "before presence".into(), None).unwrap_err(), OFFLINE);
+        inner.presence = true;
+        assert_eq!(queue_with_presence(&inner, host, previous, "old socket".into(), None).unwrap_err(), OFFLINE);
+        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+        queue_with_presence(&inner, host, current, "current socket".into(), None).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), "current socket");
+    }
+
+    #[test]
+    fn automatic_reconnect_discards_the_previous_device_refresh() {
+        let mut inner = Inner { connected: true, ..Default::default() };
+        let previous = inner.presence_epoch;
+        let generation = inner.generation;
+        inner.clear_socket();
+        inner.connected = true;
+        assert_eq!(inner.generation, generation);
+        assert!(apply_devices_refresh(&mut inner, previous, vec![]).is_err());
+        assert!(inner.connected_devices().is_err());
+    }
+
+    #[test]
     fn presence_is_the_device_list_and_prunes_subscribers() {
         let mut inner = Inner::default();
         inner.subscribers.insert("a".into(), super::super::Subscriber::default());
         inner.subscribers.insert("b".into(), super::super::Subscriber::default());
-        apply_presence(&mut inner, &[json!({"id": "a", "name": "Mac", "platform": "macos", "publicKey": "k", "host": false, "online": true, "lastSeen": 5}), json!({"id": "c", "online": false, "host": true}), json!({"id": "bad id"})]);
+        apply_presence(&mut inner, 0, &[json!({"id": "a", "name": "Mac", "platform": "macos", "publicKey": "k", "host": false, "online": true, "lastSeen": 5}), json!({"id": "c", "online": false, "host": true}), json!({"id": "bad id"})]);
         assert!(inner.presence);
         assert_eq!(inner.devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
         assert_eq!((inner.devices[0].name.as_str(), inner.devices[0].online, inner.devices[0].host), ("Mac", true, false));
         assert_eq!(inner.subscribers.keys().collect::<Vec<_>>(), ["a"]);
-        apply_presence(&mut inner, &[]);
+        apply_presence(&mut inner, 0, &[]);
         assert!(inner.devices.is_empty() && inner.subscribers.is_empty());
     }
 
     #[test]
     fn a_device_gone_from_presence_is_no_longer_packed_for() {
         let mut inner = Inner::default();
-        apply_presence(&mut inner, &[json!({"id": "kept", "online": true, "host": false})]);
+        apply_presence(&mut inner, 0, &[json!({"id": "kept", "online": true, "host": false})]);
         let mut set: std::collections::HashSet<String> = ["kept".into(), "gone".into()].into();
         prune_packing(&mut set, &inner.devices);
         assert_eq!(set, ["kept".to_string()].into());
@@ -1449,15 +1551,15 @@ mod tests {
     fn going_offline_or_coming_back_forgets_cached_lists() {
         let mut inner = Inner::default();
         let row = |id: &str, online: bool| json!({"id": id, "online": online, "host": true});
-        apply_presence(&mut inner, &[row("a", true), row("b", true)]);
+        apply_presence(&mut inner, 0, &[row("a", true), row("b", true)]);
         let now = std::time::Instant::now();
         for id in ["a", "b"] {
             inner.catalog.put((id.into(), None), now, json!([]));
         }
-        apply_presence(&mut inner, &[row("a", false), row("b", true)]);
+        apply_presence(&mut inner, 0, &[row("a", false), row("b", true)]);
         assert!(!inner.catalog.knows("a") && inner.catalog.knows("b"));
         inner.catalog.put(("a".into(), None), now, json!([]));
-        apply_presence(&mut inner, &[row("a", true), row("b", true)]);
+        apply_presence(&mut inner, 0, &[row("a", true), row("b", true)]);
         assert!(!inner.catalog.knows("a") && inner.catalog.knows("b"));
     }
 

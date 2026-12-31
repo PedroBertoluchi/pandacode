@@ -8,8 +8,10 @@ import { previewAgentSignIn } from './preview-agent-login';
 const THIS: string = (window as any).__thisDeviceId ?? 'dev-this';
 let signedIn = false, hostEnabled = false, notifyEnabled = false, remoteFullAccess = false;
 let devices: RemoteDevice[] = [], cancelSignIn: (() => void) | undefined;
-const offline = new Set<string>(), revoked = new Set<string>();
-const status = (): RemoteStatus => ({ configured: true, signedIn, account: signedIn ? { login: previewOnPandaOs() ? 'pandaos' : 'octocat' } : undefined, device: { id: THIS, name: 'This Mac', fingerprint: '3fa91c07d2b64e58a1e07c94b25d3f66' }, hostEnabled, notifyEnabled, remoteFullAccess, connected: signedIn, relay: previewRelayView(), relayConnecting: previewRelayConnecting() });
+const offlineMirror = new URLSearchParams(location.search).has('offline-mirror');
+let socketUp = true, presenceReady = true;
+const offline = new Set<string>(offlineMirror ? ['dev-studio'] : []), revoked = new Set<string>();
+const status = (): RemoteStatus => ({ configured: true, signedIn, account: signedIn ? { login: previewOnPandaOs() ? 'pandaos' : 'octocat' } : undefined, device: { id: THIS, name: 'This Mac', fingerprint: '3fa91c07d2b64e58a1e07c94b25d3f66' }, hostEnabled, notifyEnabled, remoteFullAccess, connected: signedIn && socketUp, relay: previewRelayView(), relayConnecting: previewRelayConnecting() });
 const sampleDevices = (): RemoteDevice[] => allDevices().filter(device => !revoked.has(device.id));
 const allDevices = (): RemoteDevice[] => [
   { id: THIS, name: 'This Mac', platform: 'macOS', fingerprint: '3fa91c07d2b64e58a1e07c94b25d3f66', host: hostEnabled, online: true, lastSeen: Date.now(), current: true },
@@ -56,6 +58,12 @@ function handle(command: string, args: Record<string, any>, emit: (name: string,
     case 'remote_status':
       if (w.__remoteStatusFailures > 0) { w.__remoteStatusFailures--; throw new Error('The relay is unavailable.'); }
       w.__remoteOnline = (id: string, online: boolean) => setPreviewOnline(id, online, emit);
+      if (offlineMirror) w.__previewMirrorSocket = (connected: boolean) => {
+        signedIn = true;
+        socketUp = connected;
+        presenceReady = false;
+        emit('remote://status', status());
+      };
       w.__remoteRevoke = (id: string) => { revoked.add(id); devices = sampleDevices(); emit('remote://presence', devices); };
       return status();
     case 'remote_relay_connect_start': case 'remote_relay_connect_finish': case 'remote_relay_connect_cancel': case 'remote_relay_reset':
@@ -80,6 +88,7 @@ function handle(command: string, args: Record<string, any>, emit: (name: string,
       return status();
     case 'remote_devices':
       if (w.__remoteDevicesFailures > 0) { w.__remoteDevicesFailures--; throw new Error('The device list could not be loaded.'); }
+      if (args.livePresence && (!signedIn || !socketUp || !presenceReady)) throw new Error('The connection to the relay was lost.');
       return devices = signedIn ? sampleDevices() : [];
     case 'remote_resubscribe':
       (w.__remoteResubscribes ??= []).push(args);
@@ -148,5 +157,6 @@ export async function previewRemoteStart(args: Record<string, any>, emit: (name:
 /** Test hook: a computer going offline or coming back. */
 export function setPreviewOnline(id: string, online: boolean, emit: (name: string, payload: unknown) => void): void {
   if (online) offline.delete(id); else offline.add(id);
+  presenceReady = true;
   devices = sampleDevices(); emit('remote://presence', devices); emit('orchestration://status', orchestrationStatus());
 }

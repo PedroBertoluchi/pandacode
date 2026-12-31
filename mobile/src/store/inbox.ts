@@ -1,7 +1,9 @@
 // The inbox: every computer's tasks in one list, grouped by what they need from you.
 // Pure (tested in node): screens pass store slices in and render the result.
 import type { Bot, PendingRequest, TaskSummary, TasksList } from '../connect/types.ts';
+import type { DeviceRow } from './index.ts';
 import type { Live } from './reduce.ts';
+import { acceptTiming, type Timing } from './run-timing.ts';
 import { decodeTeamRun, teamBusy, teamRun, waitingOn, type Team, type TeamRun } from './team.ts';
 import { describeTool, subagentActive, traceText } from './trace.ts';
 
@@ -9,13 +11,16 @@ export const SETTLED_MS = 24 * 3600_000;
 /** A running task with no event for this long shows as stalled. */
 export const STALL_MS = 120_000;
 
-export type Section = 'running' | 'needs' | 'recent' | 'unsent' | 'snoozed' | 'settled' | 'archived';
-export type Badge = 'approval' | 'question' | 'working' | 'failed' | 'stopped' | 'limited' | 'unsent' | null;
+export type Section = 'running' | 'needs' | 'attention' | 'recent' | 'unsent' | 'snoozed' | 'settled' | 'archived';
+export type Badge = 'approval' | 'question' | 'working' | 'waiting' | 'offline' | 'failed' | 'stopped' | 'limited' | 'unsent' | null;
 
 /** What a running row shows: its current activity, active subagents, and the times its clock reads. */
 export interface RunGlance {
   /** The current tool (`Running npm test`), `Thinking`, or the status line. */
   activity: string;
+  activityTool?: string;
+  waitingOnTeam?: true;
+  timing?: Timing;
   agents: number;
   startedAt?: number;
   lastEventAt?: number;
@@ -28,6 +33,7 @@ export interface InboxRow {
   key: string;
   deviceId: string;
   computer: string;
+  online: boolean;
   task: TaskSummary;
   badge: Badge;
   run: RunGlance;
@@ -42,7 +48,7 @@ export interface InboxRow {
 export interface OutboxEntry { id: string; deviceId: string; sessionId: string; text: string; createdAt: number; error?: string }
 
 export interface InboxInput {
-  hosts: readonly { id: string; name: string }[];
+  hosts: readonly { id: string; name: string; online?: boolean }[];
   tasks: Readonly<Record<string, TasksList | undefined>>;
   live: Readonly<Record<string, Live | undefined>>;
   /** taskKey → snoozed until (ms). */
@@ -63,7 +69,7 @@ export function sameInboxTask(a: TaskSummary, b: TaskSummary): boolean {
   if (a === b) return true;
   const keys = Object.keys(a) as (keyof TaskSummary)[];
   return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) &&
-    (a[key] === b[key] || (key === 'pending' && a.pending?.length === 0 && b.pending?.length === 0)));
+    (key === 'runTiming' || a[key] === b[key] || (key === 'pending' && a.pending?.length === 0 && b.pending?.length === 0)));
 }
 
 const CURRENT_TOOL_MAX = 80;
@@ -83,13 +89,17 @@ export function glanceOf(live: Live | undefined, task?: TaskSummary, team: TeamR
   const sentence = (t: { name: string; status: 'running' | 'completed' | 'failed'; input: string }) => {
     return traceText(describeTool(t)).slice(0, CURRENT_TOOL_MAX);
   };
+  const waitingOnTeam = teamBusy(team) && (!live || live.status === 'idle' || !!live.held);
   const activity = tool?.kind === 'tool' ? sentence(tool.tool)
     : live?.thinking ? 'Thinking'
     : childTool ? sentence(childTool)
     : live?.activity && live.activity !== 'Working…' ? live.activity
-    : teamBusy(team) && (!live || live.status === 'idle' || live.held) ? waitingOn(team!.activeWorkers) : '';
+    : waitingOnTeam ? waitingOn(team!.activeWorkers) : '';
   const limitedUntil = live?.limited ? live.limited.resetsAt : undefined;
-  return { activity, agents, startedAt: live?.startedAt ?? task?.runStartedAt ?? undefined, lastEventAt: live?.lastEventAt ?? task?.lastEventAt ?? undefined, limitedUntil };
+  const listed = live?.timing ? undefined : acceptTiming(undefined, task?.runTiming, task?.seenAt ?? 0);
+  const timing = live?.timing ?? (listed?.phase === 'finished' || task?.seenAt !== undefined ? listed : undefined);
+  const activityTool = tool?.kind === 'tool' ? tool.tool.name : timing?.phase === 'tool' ? timing.toolName : live?.thinking ? undefined : childTool?.name;
+  return { activity: activity || activityTool || '', ...(activityTool ? { activityTool } : {}), ...(waitingOnTeam ? { waitingOnTeam: true as const } : {}), ...(timing ? { timing } : {}), agents, startedAt: live?.startedAt ?? task?.runStartedAt ?? undefined, lastEventAt: live?.lastEventAt ?? task?.lastEventAt ?? undefined, limitedUntil };
 }
 
 /** When the run started, the one clock the inbox row and the thread's Working pill both read. A
@@ -129,32 +139,31 @@ export function stalledFor(lastEventAt: number | null | undefined, now: number):
 }
 
 /** `team`: the task's team (rowTeam); `agents`: its active subagents. Either keeps it working. */
-function badgeOf(task: TaskSummary, live: Live | undefined, now: number, team?: TeamRun, agents = 0): Badge {
-  const approvals = live?.approvals.length ?? task.pending?.filter(p => p.kind === 'approval').length ?? 0;
-  const inputs = live?.inputs.length ?? task.pending?.filter(p => p.kind === 'input_request').length ?? 0;
+function badgeOf(task: TaskSummary, live: Live | undefined, now: number, online: boolean, team?: TeamRun, agents = 0): Badge {
+  const listed = !live && Array.isArray(task.pending) ? task.pending.filter(p => typeof p?.requestId === 'string' && p.requestId) : [];
+  const approvals = live?.approvals.length ?? listed.filter(p => p.kind === 'approval').length;
+  const inputs = live?.inputs.length ?? listed.filter(p => p.kind === 'input_request').length;
+  const status = live && live.status !== 'idle' ? live.status : task.status;
   if (approvals) return 'approval';
   if (inputs) return 'question';
-  // A live view that went idle (run.finished) is newer than the last list.
-  const status = live && live.status !== 'idle' ? live.status : task.status;
-  if (status === 'waiting') return 'approval';
+  if (!online && (status === 'waiting' || status === 'running' || teamBusy(team) || agents > 0)) return 'offline';
+  if (status === 'waiting') return 'waiting';
   if (status === 'running' || teamBusy(team) || agents > 0) return 'working';
   if (live?.limited && (live.limited.resetsAt == null || live.limited.resetsAt > now)) return 'limited';
-  if (status === 'failed') return 'failed';
+  if (status === 'failed' || status === 'interrupted') return 'failed';
   if (status === 'stopped') return 'stopped';
   return null;
 }
 
 const byTime = (a: InboxRow, b: InboxRow) => Number(b.pinned) - Number(a.pinned) || b.at - a.at;
 const waitingOnYou = (row: InboxRow) => row.badge === 'approval' || row.badge === 'question';
-/** Needs you: approvals and questions first, then failures and limits. */
-const byNeed = (a: InboxRow, b: InboxRow) => Number(waitingOnYou(b)) - Number(waitingOnYou(a)) || byTime(a, b);
 
 /** Settled (archived from a phone, or completed on the desktop): under Archived while nothing on it needs a look. */
 export const isSettledTask = (task: Pick<TaskSummary, 'stage' | 'archived'>): boolean => task.archived === true || task.stage === 'completed';
 
 /** Run states and inbox badges during which a thread is busy: running, or waiting on an approval or a question. */
 const BUSY_STATUSES: ReadonlySet<string> = new Set(['running', 'waiting']);
-const BUSY_BADGES: ReadonlySet<Badge> = new Set<Badge>(['working', 'approval', 'question']);
+const BUSY_BADGES: ReadonlySet<Badge> = new Set<Badge>(['working', 'approval', 'question', 'waiting', 'offline']);
 
 /** The one rule for offering Archive and Delete (inbox row and task header alike): never while the run
  * works or waits on an approval or question (the host refuses a busy delete). `status` is the live or
@@ -172,7 +181,7 @@ export const offersUnarchive = ({ task, status, badge }: { task: Pick<TaskSummar
 type TaskLists = Readonly<Record<string, TasksList | undefined>>;
 
 /** The lists with one task changed or, when `task` is given and it isn't listed, added; the same object otherwise. */
-function withTask(tasks: TaskLists, deviceId: string, sessionId: string, change: Partial<TaskSummary>, task?: TaskSummary): TaskLists {
+function withTask<T extends TaskLists>(tasks: T, deviceId: string, sessionId: string, change: Partial<TaskSummary>, task?: TaskSummary): T {
   const list = tasks[deviceId];
   if (!list) return tasks;
   if (list.tasks.some(t => t.sessionId === sessionId)) {
@@ -190,6 +199,12 @@ export const settleTask = (tasks: TaskLists, deviceId: string, task: TaskSummary
 export const reopenTask = (tasks: TaskLists, deviceId: string, sessionId: string, stage: TaskSummary['stage'] = 'review'): TaskLists =>
   withTask(tasks, deviceId, sessionId, { stage, archived: false });
 
+export function removeTaskDecision<T extends TaskLists>(tasks: T, deviceId: string, sessionId: string, kind: string, requestId: string): T {
+  const pending = tasks[deviceId]?.tasks.find(task => task.sessionId === sessionId)?.pending;
+  if (!pending?.some(request => request.kind === kind && request.requestId === requestId)) return tasks;
+  return withTask(tasks, deviceId, sessionId, { pending: pending.filter(request => request.kind !== kind || request.requestId !== requestId) });
+}
+
 /** A refused archive puts back only that task: its `stage` and `archived` as `before` had them, or the
  * task itself at its old place when the archive dropped it from the list. Other tasks keep any news. */
 export function restoreTask(tasks: TaskLists, deviceId: string, before: TaskSummary, index: number): TaskLists {
@@ -202,8 +217,12 @@ export function restoreTask(tasks: TaskLists, deviceId: string, before: TaskSumm
   return { ...tasks, [deviceId]: { ...list, tasks: [...list.tasks.slice(0, at), before, ...list.tasks.slice(at)] } };
 }
 
+export function inboxHosts(devices: readonly DeviceRow[], tasks: InboxInput['tasks']): DeviceRow[] {
+  return devices.filter(device => !device.current && (device.host || (!device.online && !!tasks[device.id])));
+}
+
 export function inboxSections({ hosts, tasks, live, snoozed, pins, outbox, now, glances, teams }: InboxInput): Inbox {
-  const out: Inbox = { running: [], needs: [], recent: [], unsent: [], snoozed: [], settled: [], archived: [] };
+  const out: Inbox = { needs: [], running: [], attention: [], recent: [], unsent: [], snoozed: [], settled: [], archived: [] };
   const index = new Map<string, InboxRow>();
   for (const host of hosts) {
     for (const task of tasks[host.id]?.tasks ?? []) {
@@ -211,15 +230,17 @@ export function inboxSections({ hosts, tasks, live, snoozed, pins, outbox, now, 
       const key = `${host.id}/${task.sessionId}`;
       const team = rowTeam(task, teams?.[key]);
       const run = glances?.[key] ?? glanceOf(live[key], task, team);
-      const badge = badgeOf(task, live[key], now, team, run.agents);
+      const online = host.online !== false && task.seenAt === undefined;
+      const badge = badgeOf(task, live[key], now, online, team, run.agents);
       const at = Math.max(task.lastPromptAt ?? 0, task.updatedAt);
-      const row: InboxRow = { key, deviceId: host.id, computer: host.name, task, badge, run, at, pinned: !!pins[key] || task.pinned };
+      const row: InboxRow = { key, deviceId: host.id, computer: host.name, online, task, badge, run, at, pinned: !!pins[key] || task.pinned };
       index.set(key, row);
       const old = !row.pinned && now - at > SETTLED_MS;
       if (badge === null && !row.pinned && isSettledTask(task)) out.archived.push(row);
       else if ((snoozed[key] ?? 0) > now) out.snoozed.push(row);
       else if (badge === 'working') out.running.push(row);
-      else if (waitingOnYou(row) || (!old && (badge === 'failed' || badge === 'limited'))) out.needs.push(row);
+      else if (waitingOnYou(row)) out.needs.push(row);
+      else if (badge === 'offline' || badge === 'waiting' || (!old && (badge === 'failed' || badge === 'limited'))) out.attention.push(row);
       else if (old) out.settled.push(row);
       else out.recent.push(row);
     }
@@ -228,7 +249,7 @@ export function inboxSections({ hosts, tasks, live, snoozed, pins, outbox, now, 
     const row = index.get(`${entry.deviceId}/${entry.sessionId}`);
     if (row) out.unsent.push({ ...row, key: `outbox/${entry.id}`, badge: 'unsent', at: entry.createdAt, outboxId: entry.id, text: entry.text });
   }
-  for (const section of Object.keys(out) as Section[]) if (section !== 'unsent') out[section].sort(section === 'needs' ? byNeed : byTime);
+  for (const section of Object.keys(out) as Section[]) if (section !== 'unsent') out[section].sort(byTime);
   return out;
 }
 
@@ -295,38 +316,83 @@ export function filterInbox(inbox: Inbox, bots: readonly BotRow[], { query = '',
 }
 
 export type SectionId = Section | 'bots';
-const ORDER: readonly SectionId[] = ['running', 'needs', 'recent', 'unsent', 'bots', 'snoozed', 'settled', 'archived'];
-const FOLDED: ReadonlySet<SectionId> = new Set(['snoozed', 'settled', 'archived']);
+export type InboxGroupId = SectionId | 'chats' | `project/${string}`;
+export type InboxHeadSection = SectionId | 'project' | 'chats';
+const PROJECT_SECTIONS = ['needs', 'running', 'attention', 'recent', 'settled'] as const;
+const projectNames = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 
-/** A list item is one slice of a section's card (`first`/`last` in its inner card), so the list stays
- * virtualised. Keys don't name the section, so a row changing sections travels as the same cell.
- * `open`: undefined when the section doesn't fold. `computer`: the one computer all its rows are on, said once on the head. */
+export const groupOpenByDefault = (group: InboxGroupId) => group === 'chats' || group.startsWith('project/');
+
 export type InboxItem =
-  | { type: 'head'; key: string; section: SectionId; count: number; open?: boolean; computer?: string }
-  | { type: 'row'; key: string; section: Section; row: InboxRow; first: boolean; last: boolean; position: number; showComputer: boolean }
+  | { type: 'head'; key: string; group: InboxGroupId; section: InboxHeadSection; count: number; open?: boolean; title?: string; computer?: string; timed?: readonly InboxRow[] }
+  | { type: 'row'; key: string; group: InboxGroupId; section: Section; row: InboxRow; first: boolean; last: boolean; position: number; showComputer: boolean }
   | { type: 'bot'; key: string; row: BotRow; first: boolean; last: boolean; position: number; showComputer: boolean };
 
-/** The flat list for the inbox and the sidebar. `open`: which folded sections show their rows, or 'all' (nothing folds). */
-export function inboxItems(inbox: Inbox, bots: readonly BotRow[], open: Partial<Record<SectionId, boolean>> | 'all'): InboxItem[] {
-  const listed = new Set([...bots, ...Object.values(inbox).flat()].map(r => r.deviceId));
-  return ORDER.flatMap((section): InboxItem[] => {
-    const rows = section === 'bots' ? bots : inbox[section];
-    if (!rows.length) return [];
-    const folds = open !== 'all' && FOLDED.has(section);
-    const shown = !folds || !!open[section];
-    const oneHere = new Set(rows.map(r => r.deviceId)).size === 1;
-    const computer = listed.size > 1 && oneHere ? rows[0].computer : undefined;
-    const head: InboxItem = { type: 'head', key: `h/${section}`, section, count: rows.length, open: folds ? shown : undefined, computer };
-    if (!shown) return [head];
-    const shared = (i: number) => ({ position: i, first: i === 0, last: i === rows.length - 1, showComputer: listed.size > 1 && !oneHere });
-    return [head, ...(section === 'bots'
-      ? bots.map((row, i): InboxItem => ({ type: 'bot', key: row.key, row, ...shared(i) }))
-      : inbox[section].map((row, i): InboxItem => ({ type: 'row', key: row.key, section, row, ...shared(i) })))];
-  });
+type ProjectRow = { row: InboxRow; section: Section };
+const createdAt = (task: TaskSummary) => task.createdAt ?? task.updatedAt;
+function byStart({ row: a }: ProjectRow, { row: b }: ProjectRow): number {
+  return (b.task.lastPromptAt ?? createdAt(b.task)) - (a.task.lastPromptAt ?? createdAt(a.task))
+    || createdAt(b.task) - createdAt(a.task) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
+
+export function inboxItems(inbox: Inbox, bots: readonly BotRow[], open: Partial<Record<InboxGroupId, boolean>> | 'all'): InboxItem[] {
+  const devices = new Set(bots.map(row => row.deviceId));
+  for (const rows of Object.values(inbox)) for (const row of rows) devices.add(row.deviceId);
+  const multiple = devices.size > 1;
+  const projects = new Map<InboxGroupId, { title: string; rows: ProjectRow[] }>();
+  const chats: ProjectRow[] = [];
+  for (const section of PROJECT_SECTIONS) for (const row of inbox[section]) {
+    if (row.task.chat || !row.task.projectId) {
+      chats.push({ section, row });
+      continue;
+    }
+    const key: InboxGroupId = `project/${row.deviceId}/${row.task.projectId}`;
+    let project = projects.get(key);
+    if (!project) {
+      project = { title: row.task.projectName || 'Project', rows: [] };
+      projects.set(key, project);
+    }
+    project.rows.push({ section, row });
+  }
+
+  const items: InboxItem[] = [];
+  const append = (group: InboxGroupId, section: InboxHeadSection, rows: readonly ProjectRow[], foldable: boolean, title?: string) => {
+    if (!rows.length) return;
+    const shown = !foldable || open === 'all' || (open[group] ?? groupOpenByDefault(group));
+    const headDevice = rows[0].row.deviceId;
+    const oneComputer = !multiple || rows.every(({ row }) => row.deviceId === headDevice);
+    const ordered = shown && (section === 'project' || section === 'chats');
+    const active = ordered ? rows.filter(({ row }) => BUSY_BADGES.has(row.badge)).sort(byStart) : [];
+    const timed = active.map(({ row }) => row);
+    const listed = active.length ? [...active, ...rows.filter(({ row }) => !BUSY_BADGES.has(row.badge))] : rows;
+    items.push({ type: 'head', key: `h/${group}`, group, section, ...(title ? { title } : {}), count: rows.length,
+      open: foldable && open !== 'all' ? shown : undefined, computer: multiple && oneComputer ? rows[0].row.computer : undefined,
+      ...(timed?.length ? { timed } : {}) });
+    if (!shown) return;
+    for (const [position, entry] of listed.entries()) {
+      items.push({ type: 'row', key: entry.row.key, group, ...entry, position,
+        first: position === 0, last: position === rows.length - 1, showComputer: !oneComputer });
+    }
+  };
+
+  for (const [key, project] of [...projects].sort(([a, x], [b, y]) => projectNames.compare(x.title, y.title) || (a < b ? -1 : a > b ? 1 : 0))) {
+    append(key, 'project', project.rows, true, project.title);
+  }
+  append('chats', 'chats', chats, true);
+  append('unsent', 'unsent', inbox.unsent.map(row => ({ row, section: 'unsent' })), false);
+  if (bots.length) {
+    const oneComputer = !multiple || bots.every(row => row.deviceId === bots[0].deviceId);
+    items.push({ type: 'head', key: 'h/bots', group: 'bots', section: 'bots', count: bots.length, computer: multiple && oneComputer ? bots[0].computer : undefined });
+    for (const [position, row] of bots.entries()) items.push({ type: 'bot', key: row.key, row, position, first: position === 0, last: position === bots.length - 1, showComputer: !oneComputer });
+  }
+  for (const section of ['snoozed', 'archived'] as const) {
+    append(section, section, inbox[section].map(row => ({ row, section })), true);
+  }
+  return items;
 }
 
 /** What the tab and app icon badges count: everything under Needs you (snoozed rows have left it). */
-export const needsYouCount = (inbox: Pick<Inbox, 'needs'>) => inbox.needs.length;
+export const needsYouCount = (inbox: Pick<Inbox, 'needs'>) => inbox.needs.filter(waitingOnYou).length;
 
 /** The approval a row is waiting on: from the live run, else as last listed. Undefined until the request is loaded. */
 export function pendingApproval(live: Pick<Live, 'approvals'> | undefined, task: Pick<TaskSummary, 'pending'>): PendingRequest | undefined {
@@ -401,7 +467,11 @@ export const platformName = (platform: string) => PLATFORM_NAMES[platform.toLowe
 /** The Computers card's task count: what's running and waiting, else how many tasks it lists. */
 export function computerSummary(inbox: Inbox, deviceId: string): string {
   const count = (section: Section) => inbox[section].filter(r => r.deviceId === deviceId).length;
-  const parts = [count('running') && `${count('running')} running`, count('needs') && `${count('needs')} need${count('needs') === 1 ? 's' : ''} you`].filter(Boolean);
+  const parts = [
+    count('needs') && `${count('needs')} need${count('needs') === 1 ? 's' : ''} you`,
+    count('running') && `${count('running')} running`,
+    count('attention') && `${count('attention')} to review`,
+  ].filter(Boolean);
   if (parts.length) return parts.join(' · ');
   const total = (['recent', 'snoozed', 'settled'] as const).reduce((sum, section) => sum + count(section), 0);
   return total ? `${total} task${total === 1 ? '' : 's'}` : '';

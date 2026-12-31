@@ -55,7 +55,7 @@ const OWN_ICONS: Record<string, IconName> = {
   design_resolve: { ios: 'checkmark.bubble', android: 'mark_chat_read' }, preview_file: { ios: 'eye', android: 'visibility' },
   run_project: { ios: 'play', android: 'play_arrow' }, cloud_cli: { ios: 'icloud.and.arrow.up', android: 'cloud_upload' },
 };
-const traceIcon = (kind: TraceKind, own?: string) => (own && OWN_ICONS[own]) || KIND_ICONS[kind];
+export const traceIcon = (kind: TraceKind, own?: string) => (own && OWN_ICONS[own]) || KIND_ICONS[kind];
 
 /** A leading symbol that pulses while its tool runs. */
 function PulsingIcon({ icon, running, size, color }: { icon: IconName; running: boolean; size: number; color: ColorValue }) {

@@ -57,6 +57,23 @@ test('the attention strip lists waiting, limited and failed tasks newest first',
   assert.equal(old.badge, 0, 'a failure from days ago is not news');
 });
 
+test('an offline mirror keeps its saved decision without counting a local team as pending', () => {
+  const remoteDevice = { id: 'remote', name: 'Studio' };
+  const sessions = [
+    task('mirror', 'tibia', 'Approve the update', { status: 'waiting', remoteDevice }),
+    task('team', 'bamemory', 'Coordinating workers', { status: 'waiting' }),
+  ];
+  const snapshot = { ...input, sessions, signal: () => 'running', offline: t => Boolean(t.remoteDevice) };
+  const model = buildCentral(snapshot);
+  assert.equal(model.badge, 1);
+  assert.equal(centralBadge(snapshot), 1);
+  assert.deepEqual(model.attention.map(event => event.taskId), ['mirror']);
+  assert.equal(eventText(model.attention[0], now), 'Approve the update needs you · Offline');
+  assert.equal(model.cards.find(card => card.projectId === 'bamemory').running, 1);
+  const settled = { ...snapshot, sessions: sessions.map(session => ({ ...session, status: 'idle' })), signal: () => '' };
+  assert.equal(centralBadge(settled), 0);
+});
+
 test('event text reads like the board promises', () => {
   const event = kind => ({ taskId: 'x', projectId: 'p', projectName: 'Tibia', title: 'Talentos', kind, at: now - 5 * 60_000 });
   assert.equal(eventText(event('finished'), now), 'Talentos finished 5 min ago');

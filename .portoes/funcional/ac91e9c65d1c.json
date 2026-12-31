@@ -1,0 +1,92 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-29T16:49:31.013Z",
+ "arquivos": {
+  "mobile/src/app/(tabs)/inbox/index.tsx": "git:aa053cab6e89b830017b3f125852c4d32965b2da",
+  "mobile/src/connect/types.ts": "git:4278c51cac30f5dcdcee1b92855edf7af8d719ee",
+  "mobile/src/store/inbox.ts": "git:58ec006d53ba8c51388ea958e8e5eaa120c3df4e",
+  "mobile/src/store/run-timing.ts": "git:11c95e016b5fe25d507841ae4e9db4aa3014df17",
+  "mobile/src/ui/InboxCard.tsx": "git:41f986fc9b4d0525b8fefbf546bb8e1e367f240a",
+  "mobile/src/ui/Sidebar.tsx": "git:59384ca5295c83bbb7ec28543825d5a2848b955d",
+  "src/inspector-bar.css": "git:db83eacc592dff7dbcc90843e203c18d6a18a759",
+  "src/inspector-tabs.ts": "git:7774abcb543f3e110ebda7682fa1061aab5f6645",
+  "src/main.ts": "git:a82ead54d8cd2f7f982f39a4c8971a1205b4a679",
+  "src/redesign/sidebar.css": "git:b004030419d0524116ccadf0ee7bcccc15fa9c31",
+  "src/run-timing-view.ts": "git:edca9f60b4ace6581cfc4b7ba5bc7c3449acc819",
+  "src/sidebar-sort.ts": "git:f43b1b64c09e0429f659ce821812765b41b351fe",
+  "src/types.ts": "git:2e41f0b12f838f990d900326eb198b9c0c81cdea"
+ },
+ "commit": "ac91e9c65d1c212cb1614727740b8beede46c922",
+ "jornadas": [
+  {
+   "nome": "pendencias-no-computador-offline",
+   "comando": "node --test tests/central-board.test.mjs",
+   "saida": 0,
+   "sha256": "f8567ab959ff3868a22608d3fef2d7c3bec49d02bceae6f02415c68eeb4019c9",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "cancelar-envio-remoto-antes-do-despacho",
+   "comando": "npx playwright test --config playwright.fork.config.ts tests/central.spec.ts --grep \"Stop restores the remote draft before dispatch\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "a37eec841b21b09b125227a664dd045b654e0fb8e854c71aa3e0bae438221afd",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "parar-a-espera-da-retomada",
+   "comando": "npx playwright test tests/turn-card/recovery-wait.spec.ts",
+   "saida": 0,
+   "sha256": "e0d8d7759d3bd34330a7dfa2308011ed379b2332856a075b5a78665f4eeb956f",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "tempos-na-barra-lateral",
+   "comando": "node --test tests/sidebar-sort.test.mjs tests/inspector-tabs.test.mjs && npx playwright test tests/sidebar-sections.spec.ts --grep \"group by project|shows the live phase\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "0090a22865a4963fee9e01cc526b87cad2e4f130a9f53b0b065735d1f932fe60",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "mobile-nova-tarefa-e-conversa",
+   "comando": "node --test mobile/tests/routes.test.ts mobile/tests/resume-send.test.ts mobile/tests/render-recovery.test.ts mobile/tests/inbox.test.ts mobile/tests/turns.test.ts mobile/tests/demo-host.test.ts mobile/tests/start-retry.test.ts mobile/tests/steer-label.test.ts",
+   "saida": 0,
+   "sha256": "b530c749f88bde70dede64915f8cbd90d81996e0229736b98240db8b4065ccee",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "mobile-tempos-e-decisoes",
+   "comando": "node --test mobile/tests/run-timing.test.ts mobile/tests/inbox-filter.test.ts mobile/tests/reduce.test.ts mobile/src/live/summary.test.ts",
+   "saida": 0,
+   "sha256": "1c1044129ff257383b800d414b00547607cd288acb80826c1f1ceacee9a892cf",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "recuperar-resposta-e-rascunho",
+   "comando": "npx playwright test --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "e86918c558effac16304d3e0e404dfad7d53af249764bb0d7efc708e1b3dba90",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "read-more-fica-aberto",
+   "comando": "npx playwright test tests/turn-card/reply-stays-open.spec.ts",
+   "saida": 0,
+   "sha256": "319f2f48017702f83748ead357752ea20e9272b618e699af36b80c08d2d5a171",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "rolagem-e-barra-lateral",
+   "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
+   "saida": 0,
+   "sha256": "fb7cba270c5d654b6e0816703ff2b3cc92f0d27628969415e53c39b1b0dfdf51",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "encerrar-tarefa-com-worktree",
+   "comando": "npx playwright test tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "71db4d071c0be48b8abaf423df3b9c7069934adecb492ab95a151a400c8843ee",
+   "reprovaSemMudanca": true
+  }
+ ]
+}

@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { AccessibilityInfo, Alert, Linking, StyleSheet, Text, TextInput, View } from 'react-native';
 import { connect } from '../connect/client.ts';
 import type { PendingRequest } from '../connect/types.ts';
+import { useConnect } from '../store/index.ts';
 import { Choice } from './Choice.tsx';
 import { Button as DsButton, Chevron, geometry, haptic, InnerCard, PressScale, Toggle, type as textStyle, type IconName } from './ds/index.ts';
 import { parseFields, shellCommand } from '../store/trace.ts';
@@ -25,7 +26,10 @@ const ANSWER_TIMEOUT_MS = 12_000;
 
 /** Runs an answer: a light tap at once, success or error when the host replies. `pending` names the button in
  * flight until the card goes away, or for ANSWER_TIMEOUT_MS if the host keeps the request, so an answer can be tried again. */
-function useSend(failure = 'Could not send') {
+function useSend(deviceId: string) {
+  const isOnline = (state: ReturnType<typeof useConnect.getState>) =>
+    state.connected && state.devices.some(device => device.id === deviceId && device.host && device.online);
+  const online = useConnect(isOnline);
   const [pending, setPending] = useState('');
   useEffect(() => {
     if (!pending) return undefined;
@@ -33,7 +37,7 @@ function useSend(failure = 'Could not send') {
     return () => clearTimeout(timer);
   }, [pending]);
   const run = async (id: string, action: () => Promise<unknown>, done: 'success' | 'warning' = 'success') => {
-    if (pending) return;
+    if (pending || !isOnline(useConnect.getState())) return;
     setPending(id);
     haptic('light');
     try {
@@ -41,11 +45,11 @@ function useSend(failure = 'Could not send') {
       haptic(done);
     } catch (error) {
       haptic('error');
-      Alert.alert(failure, (error as Error).message);
+      Alert.alert('Could not send', (error as Error).message);
       setPending('');
     }
   };
-  return [pending, run] as const;
+  return [pending, run, !online || !!pending] as const;
 }
 
 /** Says what just appeared, once, for VoiceOver. */
@@ -94,7 +98,7 @@ function repeatsTool(text: string, tool: PendingRequest['tool']): boolean {
 }
 
 export function ApprovalCard({ deviceId, sessionId, request }: { deviceId: string; sessionId: string; request: PendingRequest }) {
-  const [pending, send] = useSend();
+  const [pending, send, disabled] = useSend(deviceId);
   useAnnounce(`Approval needed. ${request.text || 'The agent asks to continue.'}`);
   const answer = (approve: boolean) => send(approve ? 'approve' : 'deny', () => connect.respondApproval(deviceId, sessionId, request.requestId, approve), approve ? 'success' : 'warning');
   const colors = useColors();
@@ -107,8 +111,8 @@ export function ApprovalCard({ deviceId, sessionId, request }: { deviceId: strin
         {!!request.tool && <ToolInput tool={request.tool} />}
       </View>
       <Actions>
-        <Button label="Deny" kind="danger" icon={{ ios: 'xmark', android: 'close' }} loading={pending === 'deny'} disabled={!!pending} onPress={() => answer(false)} />
-        <Button label="Approve" kind="primary" icon={{ ios: 'checkmark', android: 'check' }} loading={pending === 'approve'} disabled={!!pending} onPress={() => answer(true)} />
+        <Button label="Deny" kind="danger" icon={{ ios: 'xmark', android: 'close' }} loading={pending === 'deny'} disabled={disabled} onPress={() => answer(false)} />
+        <Button label="Approve" kind="primary" icon={{ ios: 'checkmark', android: 'check' }} loading={pending === 'approve'} disabled={disabled} onPress={() => answer(true)} />
       </Actions>
     </Glass>
   );
@@ -116,7 +120,7 @@ export function ApprovalCard({ deviceId, sessionId, request }: { deviceId: strin
 
 export function InputCard({ deviceId, sessionId, request }: { deviceId: string; sessionId: string; request: PendingRequest }) {
   const colors = useColors();
-  const [pending, send] = useSend();
+  const [pending, send, disabled] = useSend(deviceId);
   const input = request.data as Input | undefined;
   useAnnounce(input?.kind === 'questions' ? 'The agent has a question.' : 'The agent needs input.');
   const respond = (id: string, response: unknown) => send(id, () => connect.respondInput(deviceId, sessionId, request.requestId, response));
@@ -124,7 +128,7 @@ export function InputCard({ deviceId, sessionId, request }: { deviceId: string; 
   const cancel = () => respond('cancel', input?.kind === 'questions' ? { answers: {} } : { action: 'cancel', content: null });
   const decline = () => respond('decline', { action: 'decline', content: null });
   let body;
-  if (input?.kind === 'questions' && Array.isArray(input.questions) && input.questions.length) body = <Questions questions={input.questions} pending={pending} colors={colors} onSubmit={answers => respond('submit', { answers })} onCancel={cancel} />;
+  if (input?.kind === 'questions' && Array.isArray(input.questions) && input.questions.length) body = <Questions questions={input.questions} pending={pending} disabled={disabled} colors={colors} onSubmit={answers => respond('submit', { answers })} onCancel={cancel} />;
   else if (input?.kind === 'url' && typeof input.url === 'string') body = (
     <>
       <InnerCard style={styles.panel}>
@@ -132,20 +136,20 @@ export function InputCard({ deviceId, sessionId, request }: { deviceId: string; 
         <Button label="Open link" onPress={() => { if (/^https?:\/\//i.test(input.url)) void Linking.openURL(input.url); }} />
       </InnerCard>
       <Actions>
-        <Button label="Cancel" loading={pending === 'cancel'} disabled={!!pending} onPress={cancel} />
-        <Button label="Decline" kind="danger" loading={pending === 'decline'} disabled={!!pending} onPress={decline} />
-        <Button label="Continue" kind="primary" loading={pending === 'submit'} disabled={!!pending} onPress={() => respond('submit', { action: 'accept' })} />
+        <Button label="Cancel" loading={pending === 'cancel'} disabled={disabled} onPress={cancel} />
+        <Button label="Decline" kind="danger" loading={pending === 'decline'} disabled={disabled} onPress={decline} />
+        <Button label="Continue" kind="primary" loading={pending === 'submit'} disabled={disabled} onPress={() => respond('submit', { action: 'accept' })} />
       </Actions>
     </>
   );
-  else if (input?.kind === 'form') body = <Form message={input.message} schema={input.schema} pending={pending} colors={colors} onSubmit={content => respond('submit', { action: 'accept', content })} onDecline={decline} onCancel={cancel} />;
+  else if (input?.kind === 'form') body = <Form message={input.message} schema={input.schema} pending={pending} disabled={disabled} colors={colors} onSubmit={content => respond('submit', { action: 'accept', content })} onDecline={decline} onCancel={cancel} />;
   else body = (
     <>
       <InnerCard style={styles.panel}>
         <Markdown text={request.text || 'The agent is waiting for an answer.'} />
         <Text style={[textStyle.subhead, { color: colors.danger }]}>This input format is not supported. Cancel to let the agent continue.</Text>
       </InnerCard>
-      <Actions><Button label="Cancel" loading={pending === 'cancel'} disabled={!!pending} onPress={cancel} /></Actions>
+      <Actions><Button label="Cancel" loading={pending === 'cancel'} disabled={disabled} onPress={cancel} /></Actions>
     </>
   );
   return (
@@ -179,7 +183,7 @@ function Option({ label, detail, on, role, onPress, colors }: { label: string; d
   );
 }
 
-function Questions({ questions, pending, colors, onSubmit, onCancel }: { questions: Question[]; pending: string; colors: Colors; onSubmit: (answers: Record<string, string[]>) => void; onCancel: () => void }) {
+function Questions({ questions, pending, disabled, colors, onSubmit, onCancel }: { questions: Question[]; pending: string; disabled: boolean; colors: Colors; onSubmit: (answers: Record<string, string[]>) => void; onCancel: () => void }) {
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [other, setOther] = useState<Record<string, string>>({});
   const toggle = (q: Question, label: string) => {
@@ -210,14 +214,14 @@ function Questions({ questions, pending, colors, onSubmit, onCancel }: { questio
         ))}
       </InnerCard>
       <Actions>
-        <Button label="Cancel" loading={pending === 'cancel'} disabled={!!pending} onPress={onCancel} />
-        <Button label="Send answer" kind="primary" loading={pending === 'submit'} disabled={!ready || !!pending} onPress={() => onSubmit(answers)} />
+        <Button label="Cancel" loading={pending === 'cancel'} disabled={disabled} onPress={onCancel} />
+        <Button label="Send answer" kind="primary" loading={pending === 'submit'} disabled={!ready || disabled} onPress={() => onSubmit(answers)} />
       </Actions>
     </>
   );
 }
 
-function Form({ message, schema, pending, colors, onSubmit, onDecline, onCancel }: { message: string; schema: unknown; pending: string; colors: Colors; onSubmit: (content: Record<string, unknown>) => void; onDecline: () => void; onCancel: () => void }) {
+function Form({ message, schema, pending, disabled, colors, onSubmit, onDecline, onCancel }: { message: string; schema: unknown; pending: string; disabled: boolean; colors: Colors; onSubmit: (content: Record<string, unknown>) => void; onDecline: () => void; onCancel: () => void }) {
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [error, setError] = useState('');
   let fields: Field[] = [];
@@ -261,9 +265,9 @@ function Form({ message, schema, pending, colors, onSubmit, onDecline, onCancel 
         {!!(error || unsupported) && <Text style={[textStyle.subhead, { color: colors.danger }]} accessibilityRole="alert">{error || unsupported}</Text>}
       </InnerCard>
       <Actions>
-        <Button label="Cancel" loading={pending === 'cancel'} disabled={!!pending} onPress={onCancel} />
-        {!unsupported && <Button label="Decline" kind="danger" loading={pending === 'decline'} disabled={!!pending} onPress={onDecline} />}
-        {!unsupported && <Button label="Submit" kind="primary" loading={pending === 'submit'} disabled={!!pending} onPress={submit} />}
+        <Button label="Cancel" loading={pending === 'cancel'} disabled={disabled} onPress={onCancel} />
+        {!unsupported && <Button label="Decline" kind="danger" loading={pending === 'decline'} disabled={disabled} onPress={onDecline} />}
+        {!unsupported && <Button label="Submit" kind="primary" loading={pending === 'submit'} disabled={disabled} onPress={submit} />}
       </Actions>
     </>
   );

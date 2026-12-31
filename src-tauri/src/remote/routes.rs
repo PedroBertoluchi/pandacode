@@ -400,6 +400,7 @@ struct Sent {
     link: u64,
     frame: String,
     retry: bool,
+    presence_epoch: Option<u64>,
     at: Instant,
 }
 
@@ -454,7 +455,7 @@ impl Routes {
     /// Sends on the direct link to `to` if one is up and has room, or gives the frame back
     /// for the relay. A request (`id`, `method`) is remembered until answered; it may be
     /// retried on the relay when it is read-only or its host dedupes request ids.
-    fn send(&mut self, to: &str, frame: String, request: Option<(&str, &str)>, now: Instant) -> std::result::Result<(), String> {
+    fn send(&mut self, to: &str, frame: String, request: Option<(&str, &str)>, presence_epoch: Option<u64>, now: Instant) -> std::result::Result<(), String> {
         let Some(link) = self.links.get(to) else { return Err(frame) };
         let kept = request.map(|_| frame.clone());
         if let Err(error) = link.tx.try_send(frame) {
@@ -468,7 +469,7 @@ impl Routes {
                 }
             }
             let retry = host::is_read_only_method(method) || self.announced.get(to).is_some_and(|(announce, _)| announce.dedupe);
-            self.inflight.insert(id.to_owned(), Sent { device: to.to_owned(), link, frame, retry, at: now });
+            self.inflight.insert(id.to_owned(), Sent { device: to.to_owned(), link, frame, retry, presence_epoch, at: now });
         }
         Ok(())
     }
@@ -559,9 +560,13 @@ impl Routes {
     }
 }
 
-fn routes() -> MutexGuard<'static, Routes> {
+fn route_state() -> &'static Mutex<Routes> {
     static ROUTES: OnceLock<Mutex<Routes>> = OnceLock::new();
-    ROUTES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+    ROUTES.get_or_init(Default::default)
+}
+
+fn routes() -> MutexGuard<'static, Routes> {
+    route_state().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Hello nonces seen in the last minute, so a recorded hello is refused at once.
@@ -582,7 +587,12 @@ pub(super) fn direct(device: &str) -> bool {
 
 /// See [`Routes::send`]. Never call with the remote state locked.
 pub(super) fn send(to: &str, frame: String, request: Option<(&str, &str)>) -> std::result::Result<(), String> {
-    routes().send(to, frame, request, Instant::now())
+    routes().send(to, frame, request, None, Instant::now())
+}
+
+pub(super) fn try_send_with_presence(to: &str, frame: String, request: Option<(&str, &str)>, presence_epoch: u64) -> std::result::Result<(), String> {
+    let Ok(mut routes) = route_state().try_lock() else { return Err(frame) };
+    routes.send(to, frame, request, Some(presence_epoch), Instant::now())
 }
 
 /// A call was answered or given up: it is no longer retried.
@@ -797,7 +807,8 @@ fn retry(app: &tauri::AppHandle, sent: Vec<(String, Sent)>) {
         if !remote(app).lock().pending.contains_key(&id) {
             continue;
         }
-        if sent.retry && socket::relay(app, sent.frame).is_ok() {
+        let presence = sent.presence_epoch.map(|epoch| (sent.device.as_str(), epoch));
+        if sent.retry && socket::relay_with_presence(app, sent.frame, presence).is_ok() {
             diagnostics::record("route.retry", format!("{} retried on the relay", sent.device));
             continue;
         }
@@ -1157,14 +1168,20 @@ mod tests {
     }
 
     #[test]
+    fn guarded_send_uses_the_relay_when_route_state_is_busy() {
+        let _routes = routes();
+        assert_eq!(try_send_with_presence("host", "frame".into(), None, 1), Err("frame".into()));
+    }
+
+    #[test]
     fn frames_prefer_a_healthy_link_and_fall_back_to_the_relay() {
         let now = Instant::now();
         let mut routes = Routes::default();
-        assert_eq!(routes.send("host", "f0".into(), None, now), Err("f0".into()), "no link: the relay");
+        assert_eq!(routes.send("host", "f0".into(), None, None, now), Err("f0".into()), "no link: the relay");
         let (id, mut rx) = link(&mut routes, "host", 2);
-        assert_eq!(routes.send("host", "f1".into(), Some(("r1", "task.messages")), now), Ok(()));
-        assert_eq!(routes.send("host", "f2".into(), Some(("r2", "task.send")), now), Ok(()));
-        assert_eq!(routes.send("host", "f3".into(), None, now), Err("f3".into()), "a full link spills to the relay");
+        assert_eq!(routes.send("host", "f1".into(), Some(("r1", "task.messages")), None, now), Ok(()));
+        assert_eq!(routes.send("host", "f2".into(), Some(("r2", "task.send")), None, now), Ok(()));
+        assert_eq!(routes.send("host", "f3".into(), None, None, now), Err("f3".into()), "a full link spills to the relay");
         assert_eq!((rx.try_recv().unwrap(), rx.try_recv().unwrap()), ("f1".to_owned(), "f2".to_owned()));
         assert_eq!(routes.views()[0]["route"], "direct");
         assert_eq!(routes.views()[0]["state"], "connected");
@@ -1177,16 +1194,17 @@ mod tests {
         assert_eq!(sent.iter().map(|(id, sent)| (id.as_str(), sent.frame.as_str(), sent.retry)).collect::<Vec<_>>(), [("r2", "f2", false)]);
         let view = &routes.views()[0];
         assert_eq!((view["route"].as_str(), view["state"].as_str(), view["lastError"].as_str(), view["since"].as_i64()), (Some("relay"), Some("fallback"), Some("The direct route stopped answering."), Some(2)));
-        assert_eq!(routes.send("host", "f4".into(), None, now), Err("f4".into()));
+        assert_eq!(routes.send("host", "f4".into(), None, None, now), Err("f4".into()));
 
         // A host that dedupes request ids: every request may be retried once.
         routes.announce("host", Announce { addrs: vec![ip("192.168.1.2")], port: 4000, route: "r".repeat(44), dedupe: true }, now);
         let (id, _rx) = link(&mut routes, "host", 4);
-        routes.send("host", "f5".into(), Some(("r5", "task.send")), now).unwrap();
+        routes.send("host", "f5".into(), Some(("r5", "task.send")), Some(7), now).unwrap();
         // A newer link replaces this one: still direct, but its unsent request is handed back.
         let (_newer, _rx2) = link(&mut routes, "host", 4);
         let (replaced, sent) = routes.ended("host", id, "The direct route was closed.", 3);
         assert!(replaced && sent.len() == 1 && sent[0].1.retry);
+        assert_eq!(sent[0].1.presence_epoch, Some(7));
         assert!(routes.inflight.is_empty(), "handed back once: a retry is never retried again");
         assert_eq!(routes.views()[0]["route"], "direct");
     }

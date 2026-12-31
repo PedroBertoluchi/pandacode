@@ -5,7 +5,7 @@ import type { RichContext } from './rich-markdown';
 import type { AgentInputResponse, AgentQuestion, Session } from './types';
 import { choiceRow, node, object, renderQuestion, text, type QuestionStep } from './agent-input-question';
 
-export interface AgentInput { element: HTMLFormElement; focus(): void; dispose(): void; }
+export interface AgentInput { element: HTMLFormElement; setOffline(offline: boolean): void; focus(): void; dispose(): void; }
 type ObjectValue = Record<string, unknown>;
 const UNSUPPORTED_QUESTION = 'This question format is not supported. Skip it to let the agent continue.';
 const BACK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg>';
@@ -42,7 +42,12 @@ export function createAgentInput(sessionId: string, requestId: string, data: unk
   const submit = node('button', 'ds-btn-primary', questions ? 'Submit' : 'Continue'); submit.type = 'submit';
   actions.append(cancel, hint); if (!questions) actions.append(decline); actions.append(submit);
   element.append(progress, head, fields, error, actions);
-  let disposed = false, pending = false, step = 0;
+  let disposed = false, pending = false, offline = false, step = 0;
+  const setOffline = (value: boolean) => {
+    offline = value;
+    submit.disabled = pending || (offline && (!questions || step >= steps.length - 1));
+    decline.disabled = cancel.disabled = pending || offline;
+  };
   let steps: QuestionStep[] = [];
   let response: () => AgentInputResponse;
   const fail = (message: string) => { error.textContent = message; error.hidden = false; };
@@ -64,6 +69,7 @@ export function createAgentInput(sessionId: string, requestId: string, data: unk
     progress.hidden = !many;
     [...progress.children].forEach((segment, at) => { (segment as HTMLElement).dataset.state = at < index ? 'done' : at === index ? 'current' : ''; });
     back.hidden = index === 0; submit.textContent = submitLabel(); error.hidden = true;
+    setOffline(offline);
     hint.textContent = `${current.hasOptions ? '1–9 choose · ' : ''}↵ ${index < steps.length - 1 ? 'next' : 'submit'} · esc back to prompt`;
   }
 
@@ -117,7 +123,7 @@ export function createAgentInput(sessionId: string, requestId: string, data: unk
   }
 
   async function send(value: AgentInputResponse): Promise<void> {
-    if (disposed || pending) return;
+    if (disposed || pending || offline) return;
     pending = true; fields.disabled = true;
     element.querySelectorAll<HTMLButtonElement>('.agent-input-head button,.agent-input-actions button').forEach(button => { button.disabled = true; });
     error.hidden = true; submit.textContent = 'Sending…'; submit.setAttribute('aria-busy', 'true');
@@ -129,14 +135,14 @@ export function createAgentInput(sessionId: string, requestId: string, data: unk
     } finally {
       pending = false;
       if (!disposed) {
-        fields.disabled = false; element.querySelectorAll<HTMLButtonElement>('.agent-input-head button,.agent-input-actions button').forEach(button => { button.disabled = false; });
+        fields.disabled = false; back.disabled = false; setOffline(offline);
         submit.textContent = submitLabel(); submit.removeAttribute('aria-busy');
       }
     }
   }
   element.addEventListener('submit', event => {
     event.preventDefault(); event.stopPropagation();
-    if (disposed || pending || submit.hidden) return;
+    if (disposed || pending || submit.disabled || submit.hidden) return;
     try {
       // Next validates only this step; the last step sends every answer.
       if (questions && step < steps.length - 1) { steps[step]!.read(); show(step + 1); steps[step]!.focus(); return; }
@@ -170,7 +176,7 @@ export function createAgentInput(sessionId: string, requestId: string, data: unk
       rows[Math.max(0, Math.min(rows.length - 1, at + (event.key === 'ArrowDown' ? 1 : -1)))]!.focus();
     }
   }
-  return { element,
+  return { element, setOffline,
     focus() { if (steps[step]) steps[step].focus(); else element.querySelector<HTMLElement>('input,select,.agent-input-fields button,.agent-input-actions button:not([hidden])')?.focus({ preventScroll: true }); },
     dispose() {
       disposed = true;

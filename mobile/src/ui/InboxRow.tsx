@@ -17,12 +17,14 @@ import { connect } from '../connect/client.ts';
 import { markOpen } from '../connect/perf.ts';
 import { approvalSummary, branchFits, elapsedLabel, offersSettle, offersUnarchive, pendingApproval, runClockStart, sameInboxTask, stalledFor, tomorrowMorning, type InboxRow as Row } from '../store/inbox.ts';
 import { taskKey, useConnect } from '../store/index.ts';
+import { phaseTone, timesAt } from '../store/run-timing.ts';
 import { workerActive } from '../store/team.ts';
 import { removeOutbox, retryOutbox, snooze, unsnooze } from '../store/local.ts';
 import { useColors } from './theme.ts';
-import { BranchChip, CHROME_FONT_SCALE, Chip, CrossFadeText, geometry, haptic, PressScale, springs, StatusDot, type, type Tone } from './ds/index.ts';
+import { BranchChip, CHROME_FONT_SCALE, Chip, CrossFadeText, geometry, haptic, PressScale, springs, type, type Tone } from './ds/index.ts';
 import { HarnessLogo } from './harness.tsx';
 import { Icon } from './Icon.tsx';
+import { ActivityIcon, TimingValues, timingLabel, useTimingNow } from './RunTiming.tsx';
 import { ROW_PRESS_DELAY_MS } from './InboxCard.tsx';
 import { Menu, showActions, type MenuItem } from './Menu.tsx';
 import { BLOCKED_TITLE, gatedPress, menuGate } from './menu-gate.ts';
@@ -95,7 +97,7 @@ function actions(row: Row, snoozed: boolean, caps: Caps, leave?: () => void): It
       { label: 'Delete message', ios: 'trash', android: 'delete', destructive: true, onPress: () => removeOutbox(id) },
     ];
   }
-  const answers: Item[] = row.badge === 'approval' && !seenActive(row)
+  const answers: Item[] = row.online && row.badge === 'approval'
     ? [
       ...gated(row, caps, 'approval.respond', { label: 'Approve', ios: 'checkmark.circle', android: 'check_circle', onPress: () => answerApproval(row, true) }),
       ...gated(row, caps, 'approval.respond', { label: 'Deny', ios: 'xmark.circle', android: 'cancel', destructive: true, onPress: () => answerApproval(row, false) }),
@@ -108,7 +110,7 @@ function actions(row: Row, snoozed: boolean, caps: Caps, leave?: () => void): It
       { label: 'Snooze until tomorrow', ios: 'sunrise', android: 'wb_twilight', onPress: tap(() => snooze(row.key, tomorrowMorning(Date.now()))) },
     ];
   items.push({ label: row.pinned ? 'Unpin' : 'Pin', ios: row.pinned ? 'pin.slash' : 'pin', android: 'push_pin', onPress: tap(() => pin(row)) });
-  if (row.badge === 'working' || row.badge === 'approval' || row.badge === 'question') {
+  if (row.online && (row.badge === 'working' || row.badge === 'approval' || row.badge === 'question')) {
     items.push(...gated(row, caps, 'task.stop', { label: 'Stop', ios: 'stop.circle', android: 'stop_circle', destructive: true, onPress: () => stop(row) }));
   }
   return [...answers, ...items, ...manage(row, caps, leave)];
@@ -121,6 +123,11 @@ function answerApproval(row: Row, approve: boolean) {
   const request = pendingApproval(useConnect.getState().live[row.key], row.task);
   if (!request) return void openTask(row);
   const send = () => {
+    const { connected, devices } = useConnect.getState();
+    if (!connected || !devices.some(device => device.id === row.deviceId && device.host && device.online)) {
+      Alert.alert('Could not send', 'Computer offline.');
+      return;
+    }
     connect.respondApproval(row.deviceId, row.task.sessionId, request.requestId, approve).then(
       () => haptic(approve ? 'success' : 'warning'),
       error => { haptic('error'); Alert.alert('Could not send', (error as Error).message); },
@@ -140,39 +147,48 @@ function stop(row: Row) {
 const clockTime = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 /** A row from the inbox cache that looked active: when it was last seen, never a live spinner. */
-const seenActive = (row: Row) => row.task.seenAt !== undefined && (row.badge === 'working' || row.badge === 'approval' || row.badge === 'question');
+const seenActive = (row: Row) => row.task.seenAt !== undefined && row.badge === 'offline';
 
 const lastSeen = (at: number) => { const when = ago(at); return when === 'now' ? 'Last seen just now' : `Last seen ${when} ago`; };
 
 const BADGES: Partial<Record<NonNullable<Row['badge']>, { ios: MenuItem['ios']; android: MenuItem['android']; tone?: Tone; text: string }>> = {
-  approval: { ios: 'hand.raised.fill', android: 'front_hand', tone: 'warning', text: 'Approval' },
-  question: { ios: 'questionmark.bubble.fill', android: 'help', tone: 'warning', text: 'Question' },
+  approval: { ios: 'hand.raised.fill', android: 'front_hand', tone: 'warning', text: 'Needs approval' },
+  question: { ios: 'questionmark.bubble.fill', android: 'help', tone: 'warning', text: 'Needs your answer' },
   failed: { ios: 'xmark.octagon.fill', android: 'error', tone: 'danger', text: 'Failed' },
+  waiting: { ios: 'hourglass', android: 'hourglass_empty', text: 'Waiting on agent' },
+  offline: { ios: 'wifi.slash', android: 'wifi_off', text: 'Computer offline' },
   stopped: { ios: 'stop.circle', android: 'stop_circle', text: 'Stopped' },
   limited: { ios: 'gauge.with.needle', android: 'speed', tone: 'warning', text: 'Limited' },
   unsent: { ios: 'clock.arrow.circlepath', android: 'schedule_send', tone: 'warning', text: 'Sends on reconnect' },
 };
 
-const badgeText = (row: Row) => (row.badge === 'limited' && row.run.limitedUntil ? `Limited until ${clockTime(row.run.limitedUntil)}` : BADGES[row.badge!]?.text ?? '');
+const badgeText = (row: Row) => (row.badge === 'limited' && row.run.limitedUntil ? `Limited until ${clockTime(row.run.limitedUntil)}` : BADGES[row.badge!]?.text ?? '') +
+  (!row.online && (row.badge === 'approval' || row.badge === 'question') ? ' · Offline' : '');
 
 function clockOf(row: Row, now: number) {
   const live = useConnect.getState().live[row.key];
   const stalled = stalledFor(live?.lastEventAt ?? row.task.lastEventAt, now);
-  return { stalled, text: stalled !== null ? `Stalled ${elapsedLabel(stalled)}` : `Working ${elapsedLabel(now - (runClockStart(live, row.task) ?? row.at))}` };
+  const elapsed = row.run.timing && row.run.timing.phase !== 'finished'
+    ? timesAt(row.run.timing, now, row.online).totalMs
+    : now - (runClockStart(live, row.task) ?? row.at);
+  return { stalled, text: stalled !== null ? `Stalled ${elapsedLabel(stalled)}` : `Working ${elapsedLabel(elapsed)}` };
 }
 
 /** What VoiceOver says for the row's status. */
-function spokenStatus(row: Row): string {
+function spokenStatus(row: Row, timingNow?: number): string {
   if (seenActive(row)) return lastSeen(row.task.seenAt!);
-  if (row.badge === 'working') return clockOf(row, Date.now()).text;
+  if (row.badge === 'working') return clockOf(row, timingNow ?? Date.now()).text;
   return row.badge ? badgeText(row) : `Updated ${ago(row.at)}${ago(row.at) === 'now' ? '' : ' ago'}`;
 }
 
-function Status({ row, colors }: { row: Row; colors: Colors }) {
+function Status({ row, colors, timingNow }: { row: Row; colors: Colors; timingNow?: number }) {
   if (seenActive(row)) return <Label ios="clock" android="schedule" color={colors.muted} text={lastSeen(row.task.seenAt!)} />;
-  if (row.badge === 'working') return <RunClock row={row} colors={colors} />;
+  if (row.badge === 'working') return <RunClock row={row} colors={colors} timingNow={timingNow} />;
   const badge = row.badge && BADGES[row.badge];
-  if (badge) return <Label ios={badge.ios} android={badge.android} color={badge.tone ? colors[badge.tone] : colors.muted} text={badgeText(row)} />;
+  if (badge) {
+    const disconnected = !row.online && (row.badge === 'approval' || row.badge === 'question');
+    return <Label ios={disconnected ? 'wifi.slash' : badge.ios} android={disconnected ? 'wifi_off' : badge.android} color={badge.tone ? colors[badge.tone] : colors.muted} text={badgeText(row)} />;
+  }
   return <CrossFadeText text={ago(row.at)} numberOfLines={1} style={[type.footnote, styles.time, { color: colors.muted }]} />;
 }
 
@@ -187,36 +203,26 @@ function Label({ ios, android, color, text }: { ios: MenuItem['ios']; android: M
 /** Labels that count time re-render on their own, at most this often. */
 const TICK_MS = 15_000;
 
-function useTick() {
+function useTick(ticking = true) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
+    if (!ticking) return;
     const timer = setInterval(() => setNow(Date.now()), TICK_MS);
     return () => clearInterval(timer);
-  }, []);
+  }, [ticking]);
   return now;
 }
 
 /** "Working 6m" beside a pulsing dot, or "Stalled 4m" once no event came for STALL_MS. Only this ticks;
  * it reads the run's newest event time when it does, so streamed events never re-render the list. */
-function RunClock({ row, colors }: { row: Row; colors: Colors }) {
-  const { stalled, text } = clockOf(row, useTick());
-  const dot = useGlyphSize(8);
+function RunClock({ row, colors, timingNow }: { row: Row; colors: Colors; timingNow?: number }) {
+  const fallback = useTick(timingNow === undefined);
+  const { stalled, text } = clockOf(row, timingNow ?? fallback);
+  const size = useGlyphSize(12);
   if (stalled !== null) return <Label ios="hourglass" android="hourglass_empty" color={colors.warning} text={text} />;
-  return <View style={styles.status}><StatusDot tone="running" pulse size={dot} /><CrossFadeText text={text} numberOfLines={1} style={[type.footnoteMedium, { color: colors.running }]} /></View>;
-}
-
-/** "Waiting 54m": only this text ticks. */
-function Elapsed({ prefix, since, color }: { prefix: string; since: number; color: ColorValue }) {
-  const now = useTick();
-  return <CrossFadeText text={`${prefix} ${elapsedLabel(now - since)}`} numberOfLines={1} style={[type.footnoteMedium, { color }]} />;
-}
-
-/** The sidebar's status: waiting time on approvals and questions, otherwise as in the inbox. */
-function SidebarStatus({ row, colors }: { row: Row; colors: Colors }) {
-  if (!seenActive(row) && (row.badge === 'approval' || row.badge === 'question')) {
-    return <View style={styles.status}><Icon ios={row.badge === 'approval' ? 'hand.raised.fill' : 'questionmark.bubble.fill'} android={row.badge === 'approval' ? 'front_hand' : 'help'} size={12} color={colors.warning} /><Elapsed prefix="Waiting" since={row.at} color={colors.warning} /></View>;
-  }
-  return <Status row={row} colors={colors} />;
+  const phase = row.run.timing?.phase === 'finished' ? undefined : row.run.timing?.phase;
+  const color = colors[phaseTone(phase, row.run.activityTool)];
+  return <View style={styles.status}><ActivityIcon tool={row.run.activityTool} team={row.run.waitingOnTeam || row.run.agents > 0} size={size} color={color} /><CrossFadeText text={text} numberOfLines={1} style={[type.footnoteMedium, { color }]} /></View>;
 }
 
 /** The chip is 20 pt tall: this makes a 44 pt target inside a tappable row. */
@@ -227,35 +233,44 @@ const showAgents = (row: Row) => router.push({ pathname: '/agents', params: { de
 /** Beside the status: on a running row what the agent is doing and how many subagents and team
  * workers (once the task's team is known) are working (the count opens the Agents screen); else the
  * branch and project, and the computer once there is more than one to tell apart. */
-function Meta({ row, project, agents, showComputer, large, sidebar, colors }: { row: Row; project: string; agents: number; showComputer: boolean; large: boolean; sidebar?: boolean; colors: Colors }) {
+function Meta({ row, project, agents, showComputer, large, sidebar, colors }: { row: Row; project?: string; agents: number; showComputer: boolean; large: boolean; sidebar?: boolean; colors: Colors }) {
   const { width, fontScale } = useWindowDimensions();
   const activity = row.run.activity;
   const grow = large ? undefined : styles.grow;
   if (row.badge === 'working' && (activity || agents)) {
+    const compact = !large && (sidebar || width < 520);
+    const label = activity ? (
+      <Text style={[type.footnote, compact ? styles.activityLine : grow, { color: colors.muted }]} numberOfLines={large ? 3 : compact ? 2 : 1}>{activity}</Text>
+    ) : null;
     return (
       <>
-        <Text style={[type.footnote, grow, { color: colors.muted }]} numberOfLines={large ? 3 : 1}>{activity}</Text>
+        {!compact && label}
         {agents > 0 && (
           <PressScale onPress={() => showAgents(row)} hitSlop={CHIP_HIT_SLOP} accessibilityLabel={`${agents} agent${agents === 1 ? '' : 's'} working. Show agents`}>
             <Chip label={`+${agents} agent${agents === 1 ? '' : 's'}`} style={styles.compactChip} />
           </PressScale>
         )}
+        {compact && label}
       </>
     );
   }
   const branch = row.task.branch;
   const statusText = seenActive(row) ? lastSeen(row.task.seenAt!) : row.badge ? badgeText(row) : ago(row.at);
-  const fits = !!branch && !sidebar && (large || branchFits({ status: statusText, statusIcon: seenActive(row) || !!row.badge, branch, project, computer: showComputer ? row.computer : undefined }, width - ROW_CHROME, fontScale));
+  const fits = !!branch && !sidebar && (large || branchFits({ status: statusText, statusIcon: seenActive(row) || !!row.badge, branch, project: project ?? '', computer: showComputer ? row.computer : undefined }, width - ROW_CHROME, fontScale));
   return (
     <>
       {fits && <BranchChip branch={branch} style={styles.compactChip} />}
-      <Text style={[type.footnote, styles.project, { color: colors.faint }]} numberOfLines={large ? 2 : 1}>{project}</Text>
+      {!!project && <Text style={[type.footnote, styles.project, { color: colors.faint }]} numberOfLines={large ? 2 : 1}>{project}</Text>}
       {showComputer && <><View style={grow} /><Text style={[type.footnote, styles.computer, { color: colors.faint }]} numberOfLines={large ? 2 : 1} ellipsizeMode="middle">{row.computer}</Text></>}
     </>
   );
 }
 
-const sameRun = (a: Row['run'], b: Row['run']) => a === b || (a.activity === b.activity && a.agents === b.agents && a.startedAt === b.startedAt && a.limitedUntil === b.limitedUntil);
+const sameRun = (a: Row['run'], b: Row['run']) => a === b || (a.activity === b.activity && a.activityTool === b.activityTool && a.waitingOnTeam === b.waitingOnTeam &&
+  a.agents === b.agents && a.startedAt === b.startedAt && a.limitedUntil === b.limitedUntil &&
+  (a.timing === b.timing || (!!a.timing && !!b.timing && a.timing.startedAt === b.timing.startedAt &&
+    a.timing.receivedAt === b.timing.receivedAt && a.timing.totalMs === b.timing.totalMs && a.timing.phase === b.timing.phase &&
+    a.timing.toolMs === b.timing.toolMs && a.timing.modelMs === b.timing.modelMs && a.timing.decisionMs === b.timing.decisionMs)));
 
 /** Swipe actions stay right of the row's edge until all are out, so they never show under a row
  * mid-swipe; the row's release spring carries them. */
@@ -357,7 +372,7 @@ const TITLE_LINES = 2;
 /** `sidebar` is the iPhone Duo's list: a rounded fill on the `selected` row, and `how` (sidebar-nav.ts)
  * opens without stacking: replacing the open task, or back to the root first over a feature screen.
  * Left out (the inbox tab) a row pushes. `showComputer`: more than one computer is listed. */
-export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sidebar, selected, how }: { row: Row; snoozed: boolean; showComputer: boolean; minute: number; sidebar?: boolean; selected?: boolean; how?: SidebarOpen }) {
+export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, grouped, sidebar, selected, how }: { row: Row; snoozed: boolean; showComputer: boolean; grouped?: boolean; minute: number; sidebar?: boolean; selected?: boolean; how?: SidebarOpen }) {
   const colors = useColors();
   const large = useWindowDimensions().fontScale >= LARGE_TEXT;
   const glyph = useGlyphSize(15);
@@ -367,6 +382,9 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sid
   const armed = useRef(false);
   const swipeRef = useRef<SwipeableMethods>(null);
   const { task } = row;
+  const sample = row.badge === 'unsent' ? undefined : row.run.timing;
+  const now = useTimingNow(row.online && !!sample && sample.phase !== 'finished');
+  const times = sample ? timesAt(sample, now, row.online) : undefined;
   const workers = useConnect(s => { const team = s.teams[row.key]; return team && team !== 'outdated' ? team.workers.filter(workerActive).length : 0; });
   const agents = row.run.agents + workers;
   const project = task.chat ? 'Chat' : task.projectName || 'Project';
@@ -391,10 +409,11 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sid
           {row.pinned && <Icon ios="pin.fill" android="push_pin" size={11} color={colors.faint} />}
           <HarnessLogo id={task.provider} size={glyph} />
         </View>
-        <View style={large ? styles.stack : styles.line}>
-          {sidebar ? <SidebarStatus row={row} colors={colors} /> : <Status row={row} colors={colors} />}
-          <Meta row={row} project={project} agents={agents} showComputer={showComputer} large={large} sidebar={sidebar} colors={colors} />
+        <View style={large ? styles.stack : [styles.line, row.badge === 'working' && styles.wrap]}>
+          <Status row={row} colors={colors} timingNow={sample?.phase !== 'finished' && sample ? now : undefined} />
+          <Meta row={row} project={grouped ? undefined : project} agents={agents} showComputer={showComputer} large={large} sidebar={sidebar} colors={colors} />
         </View>
+        {times && <TimingValues times={times} />}
       </View>
     </PressScale>
   );
@@ -425,9 +444,10 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sid
       </Link.Menu>
     </Link>
   ) : <Link href={href} asChild>{body}</Link>;
+  const timingText = times && timingLabel(times);
   const taskRow = (
     <View style={android && styles.grow} accessible accessibilityRole="button" accessibilityHint="Opens the task" accessibilityState={{ selected: !!selected }}
-      accessibilityLabel={[title, project, spokenStatus(row), task.branch, row.computer].filter(Boolean).join(', ')}
+      accessibilityLabel={[title, project, spokenStatus(row, sample?.phase !== 'finished' && sample ? now : undefined), row.badge === 'working' && row.run.activity, timingText, task.branch, row.computer].filter(Boolean).join(', ')}
       accessibilityActions={[{ name: 'activate' }, ...menu.map(item => ({ name: item.label, label: item.label })), ...(agents ? [{ name: 'Show agents', label: 'Show agents' }] : [])]}
       onAccessibilityAction={act} onAccessibilityTap={open}>
       {android ? link : (
@@ -448,8 +468,8 @@ export const InboxRow = memo(function InboxRow({ row, snoozed, showComputer, sid
       )}
     </View>
   ) : taskRow;
-}, (a, b) => sameInboxTask(a.row.task, b.row.task) && a.row.badge === b.row.badge && sameRun(a.row.run, b.row.run) && a.row.pinned === b.row.pinned && a.row.at === b.row.at
-  && a.row.computer === b.row.computer && a.row.outboxId === b.row.outboxId && a.row.text === b.row.text && a.snoozed === b.snoozed && a.showComputer === b.showComputer && a.minute === b.minute
+}, (a, b) => sameInboxTask(a.row.task, b.row.task) && a.row.badge === b.row.badge && a.row.online === b.row.online && sameRun(a.row.run, b.row.run) && a.row.pinned === b.row.pinned && a.row.at === b.row.at
+  && a.row.computer === b.row.computer && a.row.outboxId === b.row.outboxId && a.row.text === b.row.text && a.snoozed === b.snoozed && a.showComputer === b.showComputer && a.grouped === b.grouped && a.minute === b.minute
   && a.sidebar === b.sidebar && a.selected === b.selected && a.how === b.how);
 
 const styles = StyleSheet.create({
@@ -460,6 +480,8 @@ const styles = StyleSheet.create({
   selected: { borderRadius: 12, borderCurve: 'continuous' },
   text: { flex: 1, minWidth: 0, gap: 3 },
   line: { flexDirection: 'row', alignItems: 'center', gap: 7, minWidth: 0 },
+  wrap: { flexWrap: 'wrap', rowGap: 3 },
+  activityLine: { flexBasis: '100%' },
   stack: { alignItems: 'flex-start', gap: 3 },
   grow: { flex: 1, minWidth: 0 },
   status: { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 },

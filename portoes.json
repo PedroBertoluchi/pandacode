@@ -29,7 +29,7 @@
       "naoSeAplica": "O bloqueio de comandos desktop para aba web e testado em Rust (web_server.rs), que o portao nao le; o PR nao abre porta."
     },
     "backup": {
-      "naoSeAplica": "Aplicativo de desktop: esta mudanca nao altera esquema nem dado guardado em servidor."
+      "teste": "src-tauri/src/storage/backup_tests.rs::a_run_in_a_restored_copy_is_never_resumed"
     }
   },
   "telas": [
@@ -37,11 +37,17 @@
       "nome": "mobile-nova-tarefa-e-conversa",
       "arquivos": [
         "mobile/src/app/(tabs)/inbox/index.tsx",
+        "mobile/src/app/(tabs)/_layout.tsx",
         "mobile/src/app/_layout.tsx",
         "mobile/src/app/new-task.tsx",
         "mobile/src/app/task/[device]/[session].tsx",
         "mobile/src/ui/Composer.tsx",
         "mobile/src/ui/InboxRow.tsx",
+        "mobile/src/ui/requests.tsx",
+        "mobile/src/ui/InboxCard.tsx",
+        "mobile/src/ui/RunTiming.tsx",
+        "mobile/src/ui/Sidebar.tsx",
+        "mobile/src/ui/Trace.tsx",
         "mobile/src/ui/NewThread.tsx",
         "mobile/src/ui/RouteRecovery.tsx",
         "mobile/src/ui/transcript.tsx"
@@ -84,9 +90,65 @@
           "naoSeAplica": "A regra so vale para o indicador de tarefa rodando durante a resposta; nao ha estado de erro."
         }
       }
+    },
+    {
+      "nome": "tempos-no-pc",
+      "arquivos": ["src/inspector-bar.css"],
+      "estados": {
+        "sucesso": true,
+        "vazio": true,
+        "carregando": {
+          "naoSeAplica": "A aba usa os tempos já recebidos pelo aplicativo e abre sem carregar dados próprios."
+        },
+        "erro": {
+          "naoSeAplica": "A aba não consulta a rede. A perda de conexão preserva a última amostra e mostra o estado offline."
+        }
+      }
+    },
+    {
+      "nome": "mudancas-no-pc",
+      "arquivos": ["src/changes-rows.css", "src/changes-view.css"],
+      "estados": {
+        "sucesso": true,
+        "vazio": true,
+        "carregando": true,
+        "erro": true
+      }
+    },
+    {
+      "nome": "privacy",
+      "superficie": "web",
+      "arquivos": ["website/src/pages/privacy.astro"],
+      "estados": {
+        "sucesso": true,
+        "vazio": { "naoSeAplica": "Pagina estatica de texto; nao lista dados." },
+        "carregando": { "naoSeAplica": "Pagina estatica gerada no build; nao carrega dados." },
+        "erro": { "naoSeAplica": "Pagina estatica; nao faz pedido que possa falhar." }
+      }
     }
   ],
   "jornadas": [
+    {
+      "nome": "pendencias-no-computador-offline",
+      "arquivos": [
+        "src/main.ts",
+        "src/sidebar-sections.ts",
+        "src/central-board.ts",
+        "src/agent-input.ts",
+        "src/lazy-features.ts",
+        "src/preview.ts",
+        "src/preview-remote.ts",
+        "src/remote-target.ts"
+      ],
+      "comando": "node --test tests/central-board.test.mjs",
+      "teste": "tests/central-board.test.mjs::an offline mirror keeps its saved decision without counting a local team as pending"
+    },
+    {
+      "nome": "cancelar-envio-remoto-antes-do-despacho",
+      "arquivos": ["src/main.ts", "src/remote-progress.ts"],
+      "comando": "npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/central.spec.ts --grep \"Stop restores the remote draft before dispatch\" --workers=1 --retries=0",
+      "teste": "tests/central.spec.ts::Stop restores the remote draft before dispatch"
+    },
     {
       "nome": "retomada-segura-apos-queda",
       "arquivos": [
@@ -95,6 +157,10 @@
         "scripts/testes-ligados",
         "src-tauri/src/account_pool.rs",
         "src-tauri/src/auto_resume.rs",
+        "src-tauri/src/auto_resume/network.rs",
+        "src-tauri/src/message_queue.rs",
+        "src-tauri/src/providers/failure.rs",
+        "src-tauri/src/schedules/fallback.rs",
         "src-tauri/src/claude_reserve.rs",
         "src-tauri/src/lib.rs",
         "src-tauri/src/providers.rs",
@@ -113,8 +179,14 @@
         "src/main.ts",
         "playwright.config.ts"
       ],
-      "comando": "npx playwright test tests/turn-card/recovery-wait.spec.ts",
+      "comando": "npx playwright test --max-failures=1 tests/turn-card/recovery-wait.spec.ts",
       "teste": "tests/turn-card/recovery-wait.spec.ts::a failed turn waiting to resume keeps Stop and Esc, which cancel it"
+    },
+    {
+      "nome": "tempos-na-barra-lateral",
+      "arquivos": ["src/main.ts", "src/inspector-bar.css", "src/inspector-tabs.ts", "src/redesign/sidebar.css", "src/sidebar-tree.css", "src/run-timing-view.ts", "src/sidebar-sort.ts", "src/types.ts"],
+      "comando": "node --test tests/sidebar-sort.test.mjs && npx playwright test --max-failures=1 tests/sidebar-sections.spec.ts --grep \"group by project|New task reads in full|shows the live phase\" --workers=1 --retries=0",
+      "teste": "tests/sidebar-sections.spec.ts::shows the live phase and breaks down the same turn in the inspector"
     },
     {
       "nome": "atualizar-so-com-o-pedro-longe",
@@ -131,6 +203,7 @@
       "nome": "mobile-nova-tarefa-e-conversa",
       "arquivos": [
         "mobile/src/app/(tabs)/inbox/index.tsx",
+        "mobile/src/app/(tabs)/_layout.tsx",
         "mobile/src/app/_layout.tsx",
         "mobile/src/app/new-task.tsx",
         "mobile/src/app/task/[device]/[session].tsx",
@@ -144,6 +217,7 @@
         "mobile/src/store/local.ts",
         "mobile/src/ui/Composer.tsx",
         "mobile/src/ui/InboxRow.tsx",
+        "mobile/src/ui/requests.tsx",
         "mobile/src/ui/NewThread.tsx",
         "mobile/src/ui/RouteRecovery.tsx",
         "mobile/src/ui/transcript.tsx",
@@ -151,6 +225,29 @@
       ],
       "comando": "node --test mobile/tests/routes.test.ts mobile/tests/resume-send.test.ts mobile/tests/render-recovery.test.ts mobile/tests/inbox.test.ts mobile/tests/turns.test.ts mobile/tests/demo-host.test.ts mobile/tests/start-retry.test.ts mobile/tests/steer-label.test.ts",
       "teste": "mobile/tests/demo-host.test.ts::Plan starts once across double tap and lost response, Steer interrupts and Queue waits"
+    },
+    {
+      "nome": "mobile-tempos-e-decisoes",
+      "arquivos": [
+        "mobile/src/app/(tabs)/inbox/index.tsx",
+        "mobile/src/app/task/[device]/[session].tsx",
+        "mobile/src/connect/client.ts",
+        "mobile/src/connect/types.ts",
+        "mobile/src/demo-data.ts",
+        "mobile/src/live/summary.ts",
+        "mobile/src/store/inbox.ts",
+        "mobile/src/store/host-update.ts",
+        "mobile/src/store/reduce.ts",
+        "mobile/src/store/run-timing.ts",
+        "mobile/src/ui/InboxCard.tsx",
+        "mobile/src/ui/InboxRow.tsx",
+        "mobile/src/ui/RunTiming.tsx",
+        "mobile/src/ui/Sidebar.tsx",
+        "mobile/src/ui/Trace.tsx",
+        "mobile/src/ui/useInbox.ts"
+      ],
+      "comando": "node --test mobile/tests/run-timing.test.ts mobile/tests/inbox-filter.test.ts mobile/tests/reduce.test.ts mobile/src/live/summary.test.ts mobile/tests/host-update.test.ts",
+      "teste": "mobile/tests/run-timing.test.ts::only confirmed requests count as Needs you, even when the host disconnects"
     },
     {
       "nome": "recuperar-resposta-e-rascunho",
@@ -167,7 +264,7 @@
         "src/voice-pill-placement.ts",
         "src/voice-pill.ts"
       ],
-      "comando": "npx playwright test --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+      "comando": "npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test --max-failures=1 tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
       "teste": "tests/live-rehydrate.spec.ts::a gap in the live stream reads only the snapshot and applies the missing suffix once"
     },
     {
@@ -176,7 +273,7 @@
         "src/turn-card.ts",
         "src/main.ts"
       ],
-      "comando": "npx playwright test tests/turn-card/reply-stays-open.spec.ts",
+      "comando": "npx playwright test --max-failures=1 tests/turn-card/reply-stays-open.spec.ts",
       "teste": "tests/turn-card/reply-stays-open.spec.ts::an opened reply stays open after its turn key changes"
     },
     {
@@ -188,7 +285,7 @@
         "src/brand-mark.ts",
         "src/sidebar-tree.css"
       ],
-      "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
+      "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test --max-failures=1 tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
       "teste": "tests/transcript-perf.spec.ts::loading older turns leaves existing empty worker slots untouched"
     },
     {
@@ -199,8 +296,61 @@
         "src/types.ts",
         "src/worktrees.ts"
       ],
-      "comando": "npx playwright test tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
+      "comando": "npx playwright test --max-failures=1 tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
       "teste": "tests/worktrees.spec.ts::a worktree that cannot be removed never stops the task from settling, and Retry removes it"
+    },
+    {
+      "nome": "mudancas-em-linhas-leves",
+      "arquivos": [
+        "src/changes-rows.ts",
+        "src/changes-rows.css",
+        "src/changes-view.ts",
+        "src/changes-view.css",
+        "src/diff-highlights.ts",
+        "src/diff-viewer.ts",
+        "src/diff-prefetch.ts",
+        "playwright.webkit.config.ts"
+      ],
+      "comando": "node --test tests/changes-rows.test.mjs && npx playwright test --config playwright.webkit.config.ts --list --grep \"long diff|light rows \" && npx playwright test --max-failures=1 tests/changes-view.spec.ts tests/diff-prefetch.spec.ts --grep \"light rows show numbers|never starts a diff worker\" --workers=1 --retries=0",
+      "teste": "tests/changes-rows.test.mjs::the light rows bundle none of the diff engine"
+    },
+    {
+      "nome": "rascunhos-fila-e-ditado",
+      "arquivos": [
+        "src/attachments.ts",
+        "src/btw-panel.ts",
+        "src/launch-restore.ts",
+        "src/message-queue-ops.ts",
+        "src/message-queue.ts",
+        "src/voice-dictation.ts"
+      ],
+      "comando": "node --test --test-timeout=60000 tests/draft-attachments.test.mjs tests/launch-restore.test.mjs tests/queue-hold-undo.test.mjs && npx playwright test --max-failures=1 tests/message-queue.spec.ts tests/voice-input-sends.spec.ts --grep \"side queue edit survives redraws|plan resolving during\" --workers=1 --retries=0",
+      "teste": "tests/queue-hold-undo.test.mjs::Send now stops and sends when a run cannot steer unchanged text"
+    },
+    {
+      "nome": "resposta-recolhida-e-fila-de-workers",
+      "arquivos": [
+        "src/clamp-inert.ts",
+        "src/turn-card.css",
+        "src/worker-scheduling.ts"
+      ],
+      "comando": "node --test tests/clamp-inert.test.mjs tests/worker-scheduling.test.mjs && npx playwright test --max-failures=1 tests/turn-card/clamp-overflow.spec.ts --workers=1 --retries=0",
+      "teste": "tests/worker-scheduling.test.mjs::a queued worker held only by memory says so, whether it edits files or only reads"
+    },
+    {
+      "nome": "privacidade-e-memoria-esquecida",
+      "arquivos": ["src/preview-bots.ts", "website/src/pages/privacy.astro"],
+      "comando": "node --test tests/preview-bots.test.mjs tests/privacy-page.test.mjs",
+      "teste": "tests/preview-bots.test.mjs::forgetting a memory also takes its text out of the bot activity"
+    },
+    {
+      "nome": "conferir-a-release-publicada",
+      "arquivos": [
+        "scripts/release/ci-startup-smoke.mjs",
+        "scripts/release/verify-publish.mjs"
+      ],
+      "comando": "node --test scripts/release/ci-startup-smoke.test.mjs scripts/release/verify-publish.test.mjs",
+      "teste": "scripts/release/verify-publish.test.mjs::an unsigned fork release publishes without updater files and warns about a missing SBOM"
     }
   ],
   "preparo": "npm ci --no-audit --no-fund && npm --prefix mobile ci --no-audit --no-fund"

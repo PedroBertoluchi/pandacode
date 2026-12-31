@@ -119,3 +119,21 @@ html[data-theme] .workspace>.inspector .inspector-tabs:has(>.inspector-tab:not([
 #design-panel>.design-loading{display:flex;flex:1;align-items:center;justify-content:center;min-height:0;padding:24px;color:var(--muted);font-size:var(--type-meta);background:var(--panel-surface,var(--bg))}
 @media(prefers-contrast:more){#design-panel>.design-loading{color:var(--text)}}
 @media(forced-colors:active){#design-panel>.design-loading{color:CanvasText;background:Canvas}}
+
+.run-timing-panel{--timing-tool:var(--ds-warn);--timing-agent:var(--ds-info);--timing-decision:var(--ds-tone-team,var(--text));--timing-other:var(--muted);padding:16px;color:var(--text)}
+.run-timing-total{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.run-timing-total span{color:var(--muted)}
+.run-timing-total strong{font-size:1.5em;font-variant-numeric:tabular-nums}
+.run-timing-meter{display:flex;height:6px;margin:12px 0;overflow:hidden;border-radius:999px;background:var(--ds-card-inner);color:var(--timing-other)}
+.run-timing-meter span{min-width:0;flex-basis:0;background:currentColor}
+.run-timing-panel [data-timing-phase="tool"]{color:var(--timing-tool)}
+.run-timing-panel [data-timing-phase="model"]{color:var(--timing-agent)}
+.run-timing-panel [data-timing-phase="decision"]{color:var(--timing-decision)}
+.run-timing-panel [data-timing-phase="other"]{color:var(--timing-other)}
+.run-timing-panel dl{margin:0}
+.run-timing-panel dl>div{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)}
+.run-timing-panel dt{display:flex;align-items:center;gap:6px;min-width:0}
+.run-timing-panel dt svg{flex:none;width:13px;height:13px}
+.run-timing-panel dd{margin:0;white-space:nowrap;font-variant-numeric:tabular-nums}
+.run-timing-offline{margin-top:10px;color:var(--muted)}
+.run-timing-offline:not([hidden]){display:block}

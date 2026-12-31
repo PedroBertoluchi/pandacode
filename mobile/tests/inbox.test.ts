@@ -27,6 +27,7 @@ test('inbox memo keeps an unchanged host refresh but never hides new data or a p
   const before = task('a', { pending: [] });
   const refresh = task('a', { pending: [] });
   assert.ok(sameInboxTask(before, refresh));
+  assert.ok(sameInboxTask({ ...before, runTiming: { totalMs: 9 } }, { ...refresh, runTiming: { totalMs: 9 } }));
   for (const change of [{ title: 'renamed' }, { stage: 'completed' }, { pinned: true }, { seenAt: NOW }, { sessionId: 'b' }]) {
     assert.ok(!sameInboxTask(before, { ...refresh, ...change }));
   }
@@ -37,7 +38,7 @@ test('inbox memo keeps an unchanged host refresh but never hides new data or a p
   assert.ok(!sameInboxTask(task('a', { branch: 'main' }), task('a', { seenAt: NOW })));
 });
 
-test('tasks land in running, needs, recent and settled', () => {
+test('tasks distinguish decisions, running, other status, recent and settled', () => {
   const inbox = inboxSections(input([
     task('a', { status: 'waiting', pending: [{ kind: 'approval', requestId: 'r', text: 'ok?' }] }),
     task('q', { status: 'waiting', pending: [{ kind: 'input_request', requestId: 'r2', text: '?' }] }),
@@ -46,9 +47,9 @@ test('tasks land in running, needs, recent and settled', () => {
     task('old', { updatedAt: NOW - SETTLED_MS - 1 }),
     task('oldPinned', { updatedAt: NOW - SETTLED_MS - 1, pinned: true }),
   ]));
-  // Waiting on you first, then failures.
-  assert.deepEqual(ids(inbox.needs), ['a', 'q', 'f']);
-  assert.deepEqual(inbox.needs.map(r => r.badge), ['approval', 'question', 'failed']);
+  assert.deepEqual(ids(inbox.needs), ['a', 'q']);
+  assert.deepEqual(inbox.needs.map(r => r.badge), ['approval', 'question']);
+  assert.deepEqual(inbox.attention.map(r => [r.task.sessionId, r.badge]), [['f', 'failed']]);
   assert.deepEqual(ids(inbox.running), ['w']);
   assert.deepEqual(ids(inbox.recent), ['oldPinned']);
   assert.deepEqual(ids(inbox.settled), ['old']);
@@ -121,7 +122,7 @@ test('bot conversations leave the project sections and date their bot under Bots
   assert.equal(filterBots(rows, 'studio').length, 3);
 });
 
-test('needs you puts waiting first even when a failure is newer; limits and stops get their badges', () => {
+test('decisions appear separately from failures and limits, while stops keep their badge', () => {
   const live = { 'mac/l': { ...idleLive(), status: 'idle', limited: { text: 'Limit reached', resetsAt: NOW + 3600_000 } }, 'mac/old': { ...idleLive(), limited: { text: 'x', resetsAt: NOW - 1 } } };
   const inbox = inboxSections(input([
     task('f', { status: 'failed', updatedAt: NOW - 1000 }),
@@ -129,9 +130,10 @@ test('needs you puts waiting first even when a failure is newer; limits and stop
     task('l'), task('old'), task('s', { status: 'stopped' }),
     task('oldFail', { status: 'failed', updatedAt: NOW - SETTLED_MS - 1 }),
   ], { live }));
-  assert.deepEqual(ids(inbox.needs), ['a', 'f', 'l']);
-  assert.equal(inbox.needs[2].badge, 'limited');
-  assert.equal(inbox.needs[2].run.limitedUntil, NOW + 3600_000);
+  assert.deepEqual(ids(inbox.needs), ['a']);
+  assert.deepEqual(ids(inbox.attention), ['f', 'l']);
+  assert.equal(inbox.attention[1].badge, 'limited');
+  assert.equal(inbox.attention[1].run.limitedUntil, NOW + 3600_000);
   assert.deepEqual(inbox.recent.map(r => [r.task.sessionId, r.badge]), [['old', null], ['s', 'stopped']]);
   assert.deepEqual(ids(inbox.settled), ['oldFail']);
 });
@@ -141,7 +143,7 @@ test('a running row glances at its current tool, thinking and active subagents',
   const base = { ...idleLive(), status: 'running', startedAt: NOW - 360_000, lastEventAt: NOW - 1000 };
   const tool = { id: 't', name: 'Bash', status: 'running' as const, input: '{"command":"npm test -- upload"}', output: '' };
   const glance = glanceOf({ ...base, items: [{ kind: 'tool', tool }], subagents: [agent('x', 'running'), agent('y', 'completed'), agent('z', 'waiting')] as never });
-  assert.deepEqual(glance, { activity: 'Running npm test -- upload', agents: 2, startedAt: NOW - 360_000, lastEventAt: NOW - 1000, limitedUntil: undefined });
+  assert.deepEqual(glance, { activity: 'Running npm test -- upload', activityTool: 'Bash', agents: 2, startedAt: NOW - 360_000, lastEventAt: NOW - 1000, limitedUntil: undefined });
   assert.equal(glanceOf({ ...base, thinking: 'Thinking' }).activity, 'Thinking');
   // No tool of its own: a subagent's running tool.
   const child = agent('c', 'running', [{ id: 'r', name: 'Read', status: 'running', input: '{"file_path":"/a/b/auth.ts"}', output: '' }]);
@@ -158,10 +160,11 @@ test('a run stalls only after STALL_MS without events, and never with no known t
   assert.equal(stalledFor(null, NOW), null);
 });
 
-test('sections come in order: running, needs, recent', () => {
-  const inbox = inboxSections(input([task('r', { status: 'running' }), task('n', { status: 'waiting' }), task('d')]));
-  assert.deepEqual(Object.keys(inbox).slice(0, 3), ['running', 'needs', 'recent']);
-  assert.deepEqual([...inbox.running, ...inbox.needs, ...inbox.recent].map(r => r.task.sessionId), ['r', 'n', 'd']);
+test('confirmed decisions appear above running and other status in the inbox', () => {
+  const pending = [{ kind: 'approval', requestId: 'r', text: 'Continue?' }];
+  const inbox = inboxSections(input([task('r', { status: 'running' }), task('n', { status: 'waiting', pending }), task('f', { status: 'failed' }), task('d')]));
+  assert.deepEqual(Object.keys(inbox).slice(0, 4), ['needs', 'running', 'attention', 'recent']);
+  assert.deepEqual([...inbox.needs, ...inbox.running, ...inbox.attention, ...inbox.recent].map(r => r.task.sessionId), ['n', 'r', 'f', 'd']);
 });
 
 test('an approval comes from the live run, else the list; a stub or a question is not one', () => {
@@ -189,7 +192,7 @@ test('settled tasks go under Archived until something needs a look', () => {
     task('runningDone', { stage: 'completed', status: 'running' }),
     task('open', { stage: 'in_progress' }),
   ]));
-  const all = [...inbox.running, ...inbox.needs, ...inbox.recent, ...inbox.settled, ...inbox.snoozed];
+  const all = [...inbox.running, ...inbox.needs, ...inbox.attention, ...inbox.recent, ...inbox.settled, ...inbox.snoozed];
   assert.deepEqual(ids(all).sort(), ['failedDone', 'open', 'pinnedDone', 'runningDone']);
   assert.deepEqual(ids(inbox.archived).sort(), ['done', 'legacy']);
   assert.equal(isSettledTask({ stage: 'completed' }), true);
@@ -210,7 +213,7 @@ test('Archived folds last, newest first, and a snooze or phone pin does not pull
   assert.deepEqual(ids(inbox.recent), ['phonePinned', 'live']);
   assert.deepEqual(inbox.snoozed, []);
   const folded = inboxItems(inbox, [], {});
-  assert.deepEqual(folded.slice(-1), [{ type: 'head', key: 'h/archived', section: 'archived', count: 3, open: false, computer: undefined }]);
+  assert.deepEqual(folded.slice(-1), [{ type: 'head', key: 'h/archived', section: 'archived', group: 'archived', count: 3, open: false, computer: undefined }]);
   const opened = inboxItems(inbox, [], { archived: true });
   assert.deepEqual(opened.filter(i => i.type === 'row' && i.section === 'archived').map(i => i.key), ['mac/newer', 'mac/snoozedDone', 'mac/older']);
   // A search opens every section, Archived included.
@@ -279,5 +282,5 @@ test('Archive and Delete are offered only when the run neither works nor waits o
     task('q', { status: 'waiting', pending: [{ kind: 'input_request', requestId: 'r', text: '?' }] }),
     task('f', { status: 'failed' }),
   ]));
-  assert.deepEqual(inbox.needs.map(r => [r.task.sessionId, offersSettle({ badge: r.badge })]), [['q', false], ['f', true]]);
+  assert.deepEqual([...inbox.needs, ...inbox.attention].map(r => [r.task.sessionId, offersSettle({ badge: r.badge })]), [['q', false], ['f', true]]);
 });

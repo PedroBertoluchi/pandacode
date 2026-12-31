@@ -4,6 +4,7 @@ import { defineConfig } from '@playwright/test';
 // second checkout pick a free port: 1420 may be serving a different checkout's code. Output then
 // goes to a per-port folder so concurrent runs don't collide. PW_PROD=1 serves a fresh production build.
 const port = Number(process.env.PW_PORT ?? 1420);
+const slowdown = Number(process.env.PW_SLOWDOWN ?? 1);
 const prodDir = `node_modules/.cache/pandacode-perf-${port}`;
 // Outside test-results/, which every default run deletes; playwright-report/ is gitignored too.
 export const outputRoot = process.env.PW_PORT ? `playwright-report/port-${port}` : 'test-results';
@@ -17,8 +18,8 @@ export default defineConfig({
   globalSetup: './tests/warm-server.ts',
   fullyParallel: true,
   workers: Number(process.env.PW_WORKERS ?? 4),
-  timeout: 20_000,
-  expect: { timeout: 5_000 },
+  timeout: 20_000 * slowdown,
+  expect: { timeout: 5_000 * slowdown },
   reporter: 'list',
   outputDir: outputRoot,
   use: {

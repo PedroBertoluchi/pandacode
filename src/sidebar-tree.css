@@ -13,12 +13,12 @@
   .sidebar-projects>.icon-button{width:var(--control);height:var(--control)}
   .project-filter{min-height:var(--control);padding:0 6px 0 8px;gap:4px}
   .project-filter>.icon:last-child{position:static;color:var(--muted)}
-  @container sidebar (width < 235px) or (width < 17rem){
+  @container sidebar (width < 19rem){
     .sidebar-actions>button{padding:0;gap:2px}
-  }
-  @container sidebar (width < 220px) or (width < 15.7rem){
     .sidebar-actions{grid-template-columns:minmax(0,1fr) repeat(3,var(--control-lg))}
     .sidebar-actions .new-chat-button>span{position:absolute;width:1px;height:1px;clip-path:inset(50%)}
+  }
+  @container sidebar (width < 220px) or (width < 15.7rem){
     .sidebar-projects{gap:0}
     .sidebar-projects>.icon-button{width:var(--control-sm)}
     .project-filter{padding:0 4px}

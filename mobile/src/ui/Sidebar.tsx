@@ -18,6 +18,7 @@ import { Glass } from './Glass.tsx';
 import { Icon } from './Icon.tsx';
 import { CardSlice, ComputerFilter, InboxNotices, InboxSkeleton, SectionHead, TravelCell, useFolds } from './InboxCard.tsx';
 import { InboxRow } from './InboxRow.tsx';
+import { ProjectTiming } from './RunTiming.tsx';
 import { SearchResults, useThreadSearch } from './SearchResults.tsx';
 import { rootStack, sidebarOpen, sidebarSelection, type StackState } from './sidebar-nav.ts';
 import { sidebarWidth } from './sidebar-width.ts';
@@ -47,13 +48,15 @@ export function Sidebar() {
   // The client keeps lists fresh (presence, foreground, run ends, a timer); this covers a new host.
   useEffect(() => { void load(); }, [load]);
 
-  // Everything open but Archived, which can hold every settled task the computers list.
   const folds = useFolds();
-  const archivedOpen = !!folds.shown.archived;
-  const items = useMemo(() => {
+  const { items, projectRows } = useMemo(() => {
     const shown = filterInbox(inbox, bots, { query, computer });
-    return inboxItems(shown.inbox, shown.bots, query.trim() ? 'all' : { snoozed: true, settled: true, archived: archivedOpen });
-  }, [inbox, bots, query, computer, archivedOpen]);
+    const { unsent: _unsent, ...listed } = shown.inbox;
+    return {
+      items: inboxItems(shown.inbox, shown.bots, query.trim() ? 'all' : folds.shown),
+      projectRows: Object.values(listed).flat(),
+    };
+  }, [inbox, bots, query, computer, folds.shown]);
   // Conversation text from computers that search it, under the title matches (not repeating them), as the inbox.
   const titled = useMemo(() => new Set(items.flatMap(item => (item.type === 'row' ? [item.row.key] : []))), [items]);
   const conversations = useThreadSearch(query, computer, titled);
@@ -65,14 +68,14 @@ export function Sidebar() {
   const render = ({ item, index }: { item: InboxItem; index: number }) => {
     const entering = stagger(index);
     if (item.type === 'head') {
-      const folding = item.section === 'archived' && item.open !== undefined;
-      return <SectionHead section={item.section} count={item.count} open={folding ? item.open && !folds.closing(item.section) : undefined} computer={item.computer} entering={entering} onToggle={folding ? () => folds.toggle(item.section) : undefined} />;
+      const folding = item.open !== undefined;
+      return <SectionHead section={item.section} title={item.title} count={item.count} timed={item.timed} open={folding ? item.open && !folds.closing(item.group) : undefined} computer={item.computer} entering={entering} onToggle={folding ? () => folds.toggle(item.group) : undefined} />;
     }
     return (
-      <CardSlice first={item.first} last={item.last} attention={item.type === 'row' && item.section === 'needs'} leaving={item.type === 'row' && folds.closing(item.section)} entering={entering}>
+      <CardSlice first={item.first} last={item.last} attention={item.type === 'row' && item.section === 'needs'} leaving={item.type === 'row' && folds.closing(item.group)} entering={entering}>
         {item.type === 'bot'
           ? <BotRow row={item.row} showComputer={item.showComputer} minute={minute} sidebar selected={item.row.deviceId === device && item.row.bot.id === selectedBot} how={how} />
-          : <InboxRow row={item.row} snoozed={item.section === 'snoozed'} showComputer={item.showComputer} minute={minute} sidebar selected={item.row.key === selected} how={how} />}
+          : <InboxRow row={item.row} snoozed={item.section === 'snoozed'} showComputer={item.showComputer} grouped={item.group.startsWith('project/')} minute={minute} sidebar selected={item.row.key === selected} how={how} />}
       </CardSlice>
     );
   };
@@ -95,6 +98,7 @@ export function Sidebar() {
           <>
             {!!filterName && <ComputerFilter name={filterName} onClear={() => router.setParams({ computer: undefined })} />}
             <InboxNotices connected={connected} updating={updating} hasRows={items.length > 0} hosts={hosts} problems={problems} retry={() => void load()} style={styles.notices} />
+            <ProjectTiming rows={projectRows} />
           </>
         }
         ListFooterComponent={searched ? <SearchResults hits={conversations.hits} query={query} searching={conversations.searching} how={how} /> : undefined}

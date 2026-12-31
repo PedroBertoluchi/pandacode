@@ -43,6 +43,12 @@ html[data-theme=dark] .sidebar .task-row::before,html[data-theme=dark] .sidebar 
 .sidebar .task-worktree{color:var(--ds-tone-worktree)}
 .sidebar .task-cloud{color:var(--ds-tone-remote)}
 .sidebar .task-runtime,.sidebar .task-line>.task-indicator.running{color:var(--ds-info)}
+.sidebar .task-runtime{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
+.sidebar .task-runtime-icon,.sidebar .task-runtime-icon svg{display:block;width:11px;height:11px}
+.sidebar .task-runtime[data-timing-phase="tool"],
+.sidebar .task-line:has(>.task-runtime[data-timing-phase="tool"])>.task-indicator.running{color:var(--ds-warn)}
+.sidebar .task-runtime[data-timing-phase="decision"]{color:var(--ds-tone-team,var(--text))}
+.sidebar .task-runtime:is([data-timing-phase="other"],[data-timing-phase="finished"]){color:var(--muted)}
 .sidebar .task-line>.task-indicator.attention{--state-glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='11' width='14' height='9' rx='2'/%3E%3Cpath d='M8 11V8a4 4 0 0 1 8 0v3'/%3E%3C/svg%3E")}
 .sidebar .task-line>.task-indicator.attention[aria-label="Needs your answer"]{--state-glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M9.5 9.5a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1 1-1.1 1.8M12 17h.01'/%3E%3C/svg%3E")}
 .sidebar .task-line>.task-indicator.failed{--state-glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4 2.8 20h18.4zM12 10v4.5M12 17.5h.01'/%3E%3C/svg%3E")}

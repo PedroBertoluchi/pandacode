@@ -113,10 +113,18 @@ fn local_id(store: &Store, device: &str, session: &str) -> Option<String> {
     store.db.query_row("SELECT id FROM sessions WHERE remote_device=?1 AND remote_session=?2", [device, session], |r| r.get(0)).optional().ok().flatten()
 }
 
+/// Serialize admission with begin_install, then keep only the claim across the RPC.
+pub(super) fn claim_send(state: &AppState) -> Result<crate::app_updates::MirrorSend> {
+    let _agents = crate::run_requests::lock_agents(&state.agents).map_err(|e| e.to_string())?;
+    crate::app_updates::mirror_send().ok_or_else(|| crate::APP_INSTALL_ERROR.into())
+}
+
 /// Sends a mirror's command to its host, with the host's task id. None for a local task,
 /// which the caller then handles as always.
 pub(crate) async fn route(app: &tauri::AppHandle, state: &AppState, local: &str, method: &str, params: Value) -> Result<Option<Value>> {
     let Some(routed) = prepare(&*lock(state)?, local, method, params)? else { return Ok(None) };
+    // Answers can carry free text. Sends and steers already claim before preparing the route.
+    let _answer = (method == "input.respond").then(|| claim_send(state)).transpose()?;
     if routed.before.as_deref().is_some_and(|status| status != "running") {
         crate::agents_dock::notify_activity();
     }
@@ -791,10 +799,17 @@ pub(crate) fn finished(app: &tauri::AppHandle, from: &str, data: &Value) {
 fn run_ended(app: &tauri::AppHandle, from: &str, data: &Value) {
     let Some(session) = data["sessionId"].as_str() else { return };
     let Some(local) = app.state::<AppState>().store.lock().ok().and_then(|store| local_id(&store, from, session)) else { return };
+    if let Some(event) = timing_from_host(&local, data) {
+        let _ = app.emit("agent-event", event);
+    }
     let (successful, stopped) = (data["successful"].as_bool().unwrap_or(false), data["stopped"].as_bool().unwrap_or(false));
     let text: String = data["text"].as_str().unwrap_or("Turn complete").chars().take(200).collect();
     let app = app.clone();
     tauri::async_runtime::spawn(async move { end_turn(&app, &local, successful, stopped, &text).await });
+}
+
+fn timing_from_host(local: &str, data: &Value) -> Option<Value> {
+    data.get("runTiming").filter(|timing| timing.is_object()).map(|timing| super::host::timing_event(local, timing))
 }
 
 /// Copies the run's messages, always (a turn that ended here first, by Stop or an offline
@@ -811,7 +826,7 @@ fn active(state: &AppState, local: &str) -> bool {
 }
 
 /// Ends a running mirror's turn once: false (and nothing changes) when it already ended.
-pub(super) fn finish_once(store: &Store, local: &str, successful: bool, stopped: bool) -> Result<bool> {
+pub(crate) fn finish_once(store: &Store, local: &str, successful: bool, stopped: bool) -> Result<bool> {
     let running: bool = store.db.query_row("SELECT status IN ('running','waiting') FROM sessions WHERE id=?1", [local], |r| r.get(0)).map_err(|e| e.to_string())?;
     if running {
         store.finish_task_turn(local, successful, stopped)?;
@@ -1474,6 +1489,10 @@ fn show_held(app: &tauri::AppHandle, device: &str) {
     }
 }
 
+fn reconcile_snapshot(local: &str, current: &str, status: &str, task: &Value) -> (Option<Value>, Reconcile) {
+    (timing_from_host(local, task), reconcile(current, status))
+}
+
 /// Applies a subscribe's snapshot: gone tasks end, statuses and cards follow the host.
 /// Returns the mirrors still to finish (`Some(successful, stopped)`) or copy messages for.
 fn catch_up(app: &tauri::AppHandle, device: &str, reply: &Value, requested: &[String], tasks: &[Value]) -> Vec<(String, Option<(bool, bool)>)> {
@@ -1495,7 +1514,11 @@ fn catch_up(app: &tauri::AppHandle, device: &str, reply: &Value, requested: &[St
             store.db.prepare_cached("SELECT status,remote_synced_id,remote_backfill_base IS NOT NULL OR EXISTS(SELECT 1 FROM messages WHERE session_id=sessions.id AND remote_cut IS NOT NULL) FROM sessions WHERE id=?1").and_then(|mut statement| statement.query_row([&local], |r| Ok((local.clone(), r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?)))).ok()
         });
         let Some((local, current, synced, unfinished)) = row else { continue };
-        match reconcile(&current, status) {
+        let (timing, change) = reconcile_snapshot(&local, &current, status, task);
+        if let Some(event) = timing {
+            let _ = app.emit("agent-event", event);
+        }
+        match change {
             Reconcile::Ended { successful, stopped } => {
                 pending.push((local, Some((successful, stopped))));
                 continue;
@@ -1894,7 +1917,7 @@ pub async fn remote_start_task(
     start_id: Option<String>,
     image_ids: Option<Vec<String>>,
 ) -> Result<Value> {
-    let request = Launch { device: device_id, project_id, prompt, provider, model, mode, effort, worktree: worktree.unwrap_or(false), branch, draft: session_id, start_id, image_ids: image_ids.unwrap_or_default(), ..Default::default() };
+    let request = Launch { device: device_id, project_id, prompt, provider, model, mode, effort, worktree: worktree.unwrap_or(false), branch, draft: session_id, start_id, image_ids: image_ids.unwrap_or_default(), live_presence: true, ..Default::default() };
     let (local, note) = commit(&app, request).await?.start.await.map_err(|e| e.to_string())??;
     let mut session = serde_json::to_value(lock(&state)?.session(&local)?).map_err(|e| e.to_string())?;
     session["sessionId"] = json!(local);
@@ -1924,6 +1947,16 @@ pub(crate) struct Launch {
     pub image_ids: Vec<String>,
     pub parent: Option<String>,
     pub title: Option<String>,
+    pub live_presence: bool,
+}
+
+impl Launch {
+    fn check_presence(&self, inner: &super::Inner) -> Result<()> {
+        if self.live_presence && !inner.live_task_host(&self.device) {
+            return Err(super::socket::OFFLINE.into());
+        }
+        Ok(())
+    }
 }
 
 /// A mirror row made and running locally, its start on the host already under way.
@@ -1938,56 +1971,75 @@ pub(crate) struct Committed {
 /// Checks a launch, makes its mirror row and spawns its start in the same step.
 pub(crate) async fn commit(app: &tauri::AppHandle, mut request: Launch) -> Result<Committed> {
     let state = app.state::<AppState>();
-    let device_id = request.device.clone();
-    super::valid_device_id(&device_id)?;
-    {
-        let state = remote(app);
-        let inner = state.lock();
-        inner.callable(&device_id)?;
-        if !inner.devices.iter().any(|d| d.id == device_id && d.host) {
-            return Err(format!("{} does not allow remote control.", super::device_label(&device_id)));
+    commit_start(&state, async {
+        let device_id = request.device.clone();
+        super::valid_device_id(&device_id)?;
+        {
+            let state = remote(app);
+            let inner = state.lock();
+            inner.callable(&device_id)?;
+            if !inner.devices.iter().any(|d| d.id == device_id && d.host) {
+                return Err(format!("{} does not allow remote control.", super::device_label(&device_id)));
+            }
+            request.check_presence(&inner)?;
         }
-    }
-    // An agent never saw the model picker: a cold cache is filled first, so an unavailable
-    // model is refused here, not there.
-    if request.parent.is_some() && request.model != "default" {
-        super::catalog::models(app, Some(device_id.clone()), &request.provider, false).await?;
-    }
-    super::catalog::check(app, &device_id, &request.provider, &request.model)?;
-    request.prompt = request.prompt.trim().to_owned();
-    if request.prompt.is_empty() || request.prompt.len() > host::MAX_TEXT {
-        return Err("Send between 1 byte and 100 KB of text.".into());
-    }
-    let root = lock(&state)?.workspace_root(&request.project_id, None)?;
-    // `crate::blocking` carries a Connect dispatch's unattended scope onto the pool thread, so the
-    // checkout's Git runs isolated while computer use is on (a raw blocking spawn would drop it).
-    let (repo, current) = crate::blocking(move || Ok(start_target(&root))).await?;
-    let repo = repo.ok_or(NO_REPO)?;
-    let branch = request.branch.clone().filter(|b| !b.trim().is_empty()).or_else(|| Some(current).filter(|b| !b.is_empty()));
-    // Images go first, before any row exists: a failed upload leaves the New task as it was.
-    let image_ids = super::images::send(app, &device_id, &request.image_ids).await?;
-    let cancel = Arc::new(Notify::new());
-    // No await from here on: the row and its start are made together.
-    let (local, created, start_id) = {
-        // A machine thread's link and its parent's mode are read again at the commit point,
-        // under the remote lock: either may have changed during the awaits above.
-        let _mode_gate = crate::task_mode_gate::write();
-        let remote_state = remote(app);
-        let mut inner = remote_state.lock();
-        let store = lock(&state)?;
-        commit_row(&mut inner, &store, &mut request, &cancel)?
-    };
-    crate::agents_dock::notify_activity();
-    let _ = app.emit("sessions-changed", ());
-    let mode = request.mode.clone();
-    let body = start_body(request, &repo, branch.as_deref(), start_id.as_deref(), &image_ids);
-    let (start_app, start_local) = (app.clone(), local.clone());
-    let start = tauri::async_runtime::spawn(async move { start(start_app, start_local, created, device_id, repo, start_id, cancel, body).await });
+        // An agent never saw the model picker: a cold cache is filled first, so an unavailable
+        // model is refused here, not there.
+        if request.parent.is_some() && request.model != "default" {
+            super::catalog::models(app, Some(device_id.clone()), &request.provider, false).await?;
+        }
+        super::catalog::check(app, &device_id, &request.provider, &request.model)?;
+        request.prompt = request.prompt.trim().to_owned();
+        if request.prompt.is_empty() || request.prompt.len() > host::MAX_TEXT {
+            return Err("Send between 1 byte and 100 KB of text.".into());
+        }
+        let root = lock(&state)?.workspace_root(&request.project_id, None)?;
+        // `crate::blocking` carries a Connect dispatch's unattended scope onto the pool thread, so the
+        // checkout's Git runs isolated while computer use is on (a raw blocking spawn would drop it).
+        let (repo, current) = crate::blocking(move || Ok(start_target(&root))).await?;
+        let repo = repo.ok_or(NO_REPO)?;
+        let branch = request.branch.clone().filter(|b| !b.trim().is_empty()).or_else(|| Some(current).filter(|b| !b.is_empty()));
+        // Images go first, before any row exists: a failed upload leaves the New task as it was.
+        let image_ids = super::images::send(app, &device_id, &request.image_ids).await?;
+        let cancel = Arc::new(Notify::new());
+        // No await from here on: the row and its start are made together.
+        let (local, created, start_id, presence_epoch) = {
+            // A machine thread's link and its parent's mode are read again at the commit point,
+            // under the remote lock: either may have changed during the awaits above.
+            let _mode_gate = crate::task_mode_gate::write();
+            let remote_state = remote(app);
+            let mut inner = remote_state.lock();
+            let store = lock(&state)?;
+            let (local, created, start_id) = commit_row(&mut inner, &store, &mut request, &cancel)?;
+            (local, created, start_id, request.live_presence.then_some(inner.presence_epoch))
+        };
+        crate::agents_dock::notify_activity();
+        let _ = app.emit("sessions-changed", ());
+        let mode = request.mode.clone();
+        let body = start_body(request, &repo, branch.as_deref(), start_id.as_deref(), &image_ids);
+        let (start_app, start_local) = (app.clone(), local.clone());
+        Ok((local, mode, start(start_app, start_local, created, device_id, repo, start_id, cancel, presence_epoch, body)))
+    }).await
+}
+
+/// Claim before the first upload. Once committed, the spawned start owns the claim through
+/// linking or failure. A lost reply ends this attempt too; resume_start only polls by id.
+async fn commit_start<F>(state: &AppState, prepare: impl Future<Output = Result<(String, Option<String>, F)>>) -> Result<Committed>
+where
+    F: Future<Output = Result<(String, Option<String>)>> + Send + 'static,
+{
+    let claim = claim_send(state)?;
+    let (local, mode, start) = prepare.await?;
+    let start = tauri::async_runtime::spawn(async move {
+        let _claim = claim;
+        start.await
+    });
     Ok(Committed { local, mode, start })
 }
 
 /// Makes a launch's mirror row and registers its start, under both locks.
 pub(super) fn commit_row(inner: &mut super::Inner, store: &Store, request: &mut Launch, cancel: &Arc<Notify>) -> Result<(String, bool, Option<String>)> {
+    request.check_presence(inner)?;
     if let Some(parent) = request.parent.as_deref() {
         request.mode = Some(super::orchestrate::commit_mode(inner, store, parent, &request.device)?.to_owned());
     }
@@ -2038,10 +2090,10 @@ pub(super) fn after_start(viewer: &mut Viewer, local: &str, tracked: bool, start
 
 /// Sends `task.start` for a committed mirror row and links it to the host task.
 #[allow(clippy::too_many_arguments)]
-async fn start(app: tauri::AppHandle, local: String, created: bool, device_id: String, repo: String, start_id: Option<String>, cancel: Arc<Notify>, request: Value) -> Result<(String, Option<String>)> {
+async fn start(app: tauri::AppHandle, local: String, created: bool, device_id: String, repo: String, start_id: Option<String>, cancel: Arc<Notify>, presence_epoch: Option<u64>, request: Value) -> Result<(String, Option<String>)> {
     let state = app.state::<AppState>();
     let started = tokio::select! {
-        reply = client::call_within(&app, &device_id, "task.start", request, START_TIMEOUT) => reply,
+        reply = client::call_with_presence(&app, &device_id, "task.start", request, START_TIMEOUT, presence_epoch) => reply,
         _ = cancel.notified() => Err(super::start::CANCELLED.into()),
     }
     .and_then(|reply| Ok((started_session(&reply)?, start_note(&reply))));
@@ -2235,17 +2287,98 @@ fn local_event(event: &mut Value) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn update_blocks_launch_before_upload_or_row() {
+        let (state, project_id) = crate::concurrent_task_tests::test_state();
+        let _lock = crate::app_updates::test_install_lock();
+        let _install = crate::app_updates::test_begin_install(&state).unwrap();
+        let mut uploaded = false;
+        let result = commit_start(&state, async {
+            uploaded = true;
+            let request = Launch { project_id, device: "host".into(), provider: "codex".into(), model: "default".into(), ..Default::default() };
+            let (local, _) = mirror_row(&*lock(&state)?, &request)?;
+            Ok((local, None, async { Err("unexpected start".into()) }))
+        }).await;
+        assert!(!uploaded);
+        assert_eq!(result.err().as_deref(), Some(crate::APP_INSTALL_ERROR));
+        assert_eq!(lock(&state).unwrap().db.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn update_waits_for_spawned_launch_through_link() {
+        let (state, project_id) = crate::concurrent_task_tests::test_state();
+        let _lock = crate::app_updates::test_install_lock();
+        let (reply, wait) = tokio::sync::oneshot::channel();
+        let db = state.clone();
+        let committed = commit_start(&state, async {
+            let request = Launch { project_id, device: "host".into(), provider: "codex".into(), model: "default".into(), ..Default::default() };
+            let (local, _) = mirror_row(&*lock(&state)?, &request)?;
+            Ok((local.clone(), None, async move {
+                wait.await.unwrap();
+                link(&*lock(&db)?, &local, "remote")?;
+                Ok((local, None))
+            }))
+        }).await.unwrap();
+        let Committed { local, start, .. } = committed;
+        assert!(crate::app_updates::test_begin_install(&state).is_err());
+        reply.send(()).unwrap();
+        start.await.unwrap().unwrap();
+        assert_eq!(of(&lock(&state).unwrap(), &local).unwrap().unwrap().session, "remote");
+        drop(crate::app_updates::test_begin_install(&state).unwrap());
+    }
+
+    #[tokio::test]
+    async fn update_waits_for_upload_and_releases_on_drop_or_error() {
+        let (state, _) = crate::concurrent_task_tests::test_state();
+        let _lock = crate::app_updates::test_install_lock();
+        let mut upload = Box::pin(commit_start(&state, async {
+            std::future::pending::<()>().await;
+            Ok((String::new(), None, async { unreachable!() }))
+        }));
+        tokio::select! {
+            biased;
+            _ = &mut upload => unreachable!(),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(crate::app_updates::test_begin_install(&state).is_err());
+        drop(upload);
+        drop(crate::app_updates::test_begin_install(&state).unwrap());
+        for error in [super::super::start::CANCELLED, client::TIMED_OUT, "refused"] {
+            let committed = commit_start(&state, async {
+                Ok((String::new(), None, async move { Err(error.to_owned()) }))
+            }).await.unwrap();
+            assert_eq!(committed.start.await.unwrap().unwrap_err(), error);
+            drop(crate::app_updates::test_begin_install(&state).unwrap());
+        }
+    }
+
     /// A start's checkout read (`start_target`'s Git) runs on `crate::blocking`, which carries a
     /// Connect dispatch's unattended scope onto its thread, where `workspace::git_change` reads it.
     #[tokio::test]
     async fn a_start_reads_its_checkout_in_the_callers_unattended_scope() {
-        let source = include_str!("mirror.rs");
+        let source = include_str!("mirror.rs").replace("\r\n", "\n");
         let commit = &source[source.find("pub(crate) async fn commit(").unwrap()..];
         let commit = &commit[..commit.find("\n}\n").unwrap()];
         assert!(commit.contains("crate::blocking(move || Ok(start_target(&root)))"));
         assert!(!commit.contains("spawn_blocking"), "a raw spawn_blocking drops the scope");
         let carried = crate::disclaim::unattended(crate::blocking(|| Ok(crate::disclaim::scoped_unattended()))).await.unwrap();
         assert!(carried);
+    }
+
+    #[test]
+    fn subscribe_recovers_timing_for_running_and_ended_mirrors_without_events() {
+        for (status, phase, expected) in [
+            ("running", "tool", Reconcile::Set("running".into())),
+            ("idle", "finished", Reconcile::Ended { successful: true, stopped: false }),
+        ] {
+            let timing = json!({"phase": phase, "totalMs": 27, "toolMs": 20});
+            let task = json!({"sessionId": "host-task", "status": status, "events": [], "runTiming": timing});
+            let current = if status == "running" { "idle" } else { "running" };
+            let (event, change) = reconcile_snapshot("local-mirror", current, status, &task);
+            assert_eq!(event, Some(json!({"sessionId": "local-mirror", "kind": "run_timing", "text": "", "data": timing})));
+            assert_eq!(change, expected);
+        }
+        assert_eq!(reconcile_snapshot("local-mirror", "running", "running", &json!({})), (None, Reconcile::Same));
     }
 
     #[test]
@@ -2528,6 +2661,29 @@ mod tests {
         let plain = store.create_session(&task.project_id, "claude", "sonnet", "full").unwrap();
         assert_eq!(prepare(&store, &plain.id, "task.send", json!({"text": "hi"})).unwrap(), None);
         assert_eq!(store.session(&plain.id).unwrap().status, "idle");
+    }
+
+    #[test]
+    fn desktop_launch_keeps_the_draft_when_presence_expires_before_commit() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let project = store.add_project(&std::env::temp_dir()).unwrap();
+        let draft = store.create_session(&project.id, "claude", "sonnet", "full").unwrap();
+        store.mark_draft(&draft.id).unwrap();
+        let mut inner = super::super::Inner { connected: true, presence: true, ..Default::default() };
+        inner.devices = super::super::socket::parse_devices(&[json!({"id": "host", "host": true, "online": true})]);
+        let mut request = Launch { device: "host".into(), project_id: project.id, provider: "claude".into(), model: "sonnet".into(), draft: Some(draft.id.clone()), live_presence: true, ..Default::default() };
+        let cancel = Arc::new(Notify::new());
+        assert!(request.check_presence(&inner).is_ok());
+
+        inner.clear_socket();
+        inner.connected = true;
+        assert_eq!(commit_row(&mut inner, &store, &mut request, &cancel).unwrap_err(), super::super::socket::OFFLINE);
+        assert!(store.session(&draft.id).unwrap().draft);
+        assert!(inner.viewer.starts.is_empty());
+
+        inner.presence = true;
+        let (local, _, _) = commit_row(&mut inner, &store, &mut request, &cancel).unwrap();
+        assert_eq!(local, draft.id);
     }
 
     #[test]

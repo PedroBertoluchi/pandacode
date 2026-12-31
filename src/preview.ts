@@ -125,13 +125,17 @@ if (typeof location !== 'undefined' && (new URLSearchParams(location.search).has
 }
 // Central showcase: ?central adds projects with tasks that run, wait for you, finish and fail, next to the leader seeded above.
 if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('central')) {
+  const offlineMirror = new URLSearchParams(location.search).has('offline-mirror');
   for (const [id, name] of [['central-tibia', 'Tibia'], ['central-bam', 'BAMemory'], ['central-marcalle', 'Marcalle']]) projects.push({ id, name, path: `/Users/you/Projects/${name.toLowerCase()}` });
   const task = (id: string, projectId: string, title: string, status: string, extra: Partial<Session> = {}): Session => ({ ...sessions[0], id, projectId, title, status, pinned: false, sidebarOrder: null, taskStage: 'in_progress', lastPromptAt: now - 900000, lastResponseAt: null, issue: undefined, pullRequest: undefined, updatedAt: now - 60000, ...extra } as Session);
   sessions.unshift(
     task('central-t1', 'central-tibia', 'Talentos', 'idle', { lastResponseAt: now - 300000, taskStage: 'review' }), task('central-t2', 'central-tibia', 'Outfit craft', 'running'),
-    task('central-b1', 'central-bam', 'Posicionamento', 'waiting_approval'), task('central-b2', 'central-bam', 'Convites de 7 dias', 'idle', { lastResponseAt: now - 2400000, taskStage: 'review' }), task('central-b3', 'central-bam', 'Sentry sweep', 'error', { lastResponseAt: now - 5400000 }),
+    task('central-b1', 'central-bam', 'Posicionamento', offlineMirror ? 'waiting' : 'waiting_approval', offlineMirror ? { remoteDevice: { id: 'dev-studio', name: 'Studio iMac' } } : {}), task('central-b2', 'central-bam', 'Convites de 7 dias', 'idle', { lastResponseAt: now - 2400000, taskStage: 'review' }), task('central-b3', 'central-bam', 'Sentry sweep', 'error', { lastResponseAt: now - 5400000 }),
     task('central-m1', 'central-marcalle', 'Checkout flow', 'running'), task('central-m2', 'central-marcalle', 'Landing page', 'idle', { lastResponseAt: now - 10800000, taskStage: 'review' }),
   );
+  if (offlineMirror) sessions.unshift(task('central-idle-mirror', 'central-bam', 'Idle mirror', 'idle', {
+    remoteDevice: { id: 'dev-studio', name: 'Studio iMac' }, updatedAt: now, lastResponseAt: now,
+  }));
 }
 // Sidebar sections showcase: opt in with ?sections so default session counts stay unchanged.
 if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('sections')) {
@@ -939,9 +943,30 @@ installPandaOsHooks();
 // `__previewSetStatus(id, status)` changes one and announces it, as the native app does.
 for (const id of (window as any).__previewInterrupted ?? []) sessions = sessions.map(task => task.id === id ? { ...task, status: 'interrupted' } : task);
 (window as any).__previewSetStatus = (id: string, status: Session['status']) => { sessions = sessions.map(task => task.id === id ? { ...task, status } : task); emit('sessions-changed', null); };
+if (new URLSearchParams(location.search).has('offline-mirror')) {
+  (window as any).__previewOfflineDecisions = () => {
+    agent({ sessionId: 'central-b1', kind: 'approval', requestId: 'mirror-review', text: 'Review the test output' });
+    agent({ sessionId: 'central-b1', kind: 'input_request', requestId: 'mirror-choice', text: '', data: {
+      kind: 'questions', questions: [
+        { id: 'option', header: 'Option', question: 'Which option should I use?', options: [{ label: 'First' }, { label: 'Second' }] },
+        { id: 'part', header: 'Part', question: 'Which part should I review?', options: [{ label: 'Output' }, { label: 'Summary' }] },
+      ],
+    } });
+  };
+}
 // Tests: how many listeners an event has now, e.g. to check a view stops listening when it should.
 (window as any).__previewListenerCount = (name: string) => listeners.get(name)?.size ?? 0;
-export function listen(name: string, callback: (event: any) => void): () => void { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name)!.add(callback); return () => listeners.get(name)?.delete(callback); }
+export async function listen(name: string, callback: (event: any) => void): Promise<() => void> {
+  const w = window as any;
+  if (name === 'remote://start-progress' && w.__remoteStartListenManual) {
+    await new Promise<void>(resolve => {
+      w.__remoteStartListenRelease = () => { w.__remoteStartListenManual = false; resolve(); };
+    });
+  }
+  if (!listeners.has(name)) listeners.set(name, new Set());
+  listeners.get(name)!.add(callback);
+  return () => listeners.get(name)?.delete(callback);
+}
 /** What the native picker "returns" in the browser preview, so attach flows can be exercised. */
 export function samplePick(kind: 'files' | 'folder'): string[] {
   return kind === 'folder' ? ['/Users/you/Projects/orbit-design'] : ['/Users/you/Pictures/dashboard-mockup.png', '/Users/you/Documents/Product brief.pdf'];
@@ -1176,6 +1201,7 @@ function sampleDailyTokens(): { date: string; tokens: number }[] {
     return [{ date: key(date), tokens: Math.round((weekend ? 900 : 2400) * (0.3 + roll * roll * 3.2)) }];
   });
 }
+const previewSteering = new Set<string>();
 const previewQueueHolds = new Map<string, string>();
 let previewHoldSeq = 0;
 
@@ -2649,9 +2675,10 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
     }
     case 'queue_remove': case 'queue_take_steered': {
       const queue = previewQueue(), entry = queue.find(e => e.id === args.id);
+      if (command === 'queue_take_steered' && entry && entry.text !== args.text) { result = false; break; }
       savePreviewQueue(queue.filter(e => e.id !== args.id));
       if (entry) emit('queue-changed', { sessionId: entry.sessionId });
-      result = null; break;
+      result = command === 'queue_take_steered' ? true : null; break;
     }
     case 'queue_reorder': {
       const queue = previewQueue(), own = queue.filter(e => e.sessionId === args.sessionId);
@@ -2664,6 +2691,12 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
     case 'queue_take': {
       const queue = previewQueue(), entry = queue.find(e => e.id === args.id);
       if (!entry) throw new Error('This queued message was already sent or removed.');
+      if (previewSteering.has(entry.id) || (args.automatic && (previewQueueHolds.has(entry.sessionId)
+        || queue.some(e => e.sessionId === entry.sessionId && e.position <= entry.position && previewSteering.has(e.id))))) { result = null; break; }
+      const expected = args.expected as PreviewQueued | undefined;
+      if (expected && (expected.text !== entry.text || JSON.stringify(expected.attachments) !== JSON.stringify(entry.attachments))) {
+        throw new Error('This queued message was changed. Check it and try again.');
+      }
       (entry.unattended ? previewTakenUnattended : previewTakenAttended).add(entry.id);
       savePreviewQueue(queue.filter(e => e.id !== args.id));
       emit('queue-changed', { sessionId: entry.sessionId });
@@ -2690,6 +2723,11 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
       if (args.queueEntryId && !entry) throw new Error('This queued message was already sent or removed.');
       if (entry ? entry.unattended : args.attended !== true) {
         if ((w.__previewComputerRuns ?? []).includes(s.id)) throw new Error("Not delivered: this task can use computer tools, so unattended text can't be steered into it; use queue_message instead.");
+      }
+      if (entry) {
+        if (previewSteering.has(entry.id)) throw new Error('This message is already being steered.');
+        if (entry.text.trim() !== String(args.text).trim()) throw new Error('This queued message was changed. Check it and steer it again.');
+        if (s.remoteDevice) previewSteering.add(entry.id);
       }
       if (w.__remoteSteerHold && s.remoteDevice) await new Promise<void>(resolve => { w.__remoteSteerRelease = () => { w.__remoteSteerHold = false; resolve(); }; });
       // Claude-family, Codex, Pi, Muse and Devin take it live; others hold it for the next turn of the same run.
@@ -2718,6 +2756,12 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
         // A sample bot shown as working has no preview run to answer it, so it answers here.
         if (previewBotBusy(s.id)) agent({ sessionId: s.id, kind: 'text', text: 'Got it, I will fold that in. (browser preview)' });
       }, mode === 'live' ? 900 : 1500);
+      // Routed steers finish here, even if the tab goes away before queue_take_steered.
+      if (entry && s.remoteDevice) {
+        previewSteering.delete(entry.id);
+        savePreviewQueue(previewQueue().filter(e => e.id !== entry.id || e.text !== entry.text || e.attachments.length));
+        emit('queue-changed', { sessionId: entry.sessionId });
+      }
       result = { steered: true, id: steerId, mode }; break;
     }
     case 'list_importable_conversations': {
@@ -2806,7 +2850,7 @@ export async function invoke<T>(command: string, args: Record<string, any>): Pro
     case 'local_sign_app': break;
     case 'prepare_update_restart': break;
     case 'app_update_download': result = 1; break;
-    case 'app_update_install':
+    case 'app_update_install': result = { kind: 'installing' }; break;
     case 'app_update_install_supported': result = true; break;
     case 'support_details': result = { version: 'Preview', platform: 'Browser preview', architecture: 'Not reported' }; break;
     case 'browser_inspect':

@@ -350,7 +350,7 @@ sends, where it goes and what starts it.
 | Reserve model for Claude usage limits (off by default; Settings → Providers → Claude Code): the saved request and a bounded excerpt of the conversation are sent with the Codex setup you chose | The configured Codex account and model provider | Only after you save a reserve model and a Claude turn hits a usage limit before producing output, using tools or asking for approval. See [reserve model](docs/providers.md#reserve-model-for-claude-usage-limits) |
 | Connection check while a conversation waits for the internet to come back (an empty `HEAD` request, no account or conversation data) | `api.anthropic.com` for Claude, `chatgpt.com` for Codex, `github.com` for other agents | About every 15 seconds, only while a turn that failed for lack of connection waits to continue |
 | Public model price list (for cost estimates) | `raw.githubusercontent.com` | Daily |
-| PandaCode's own updates (`latest.json` on this repository's latest release) | `github.com` | At launch and about every 6 hours unless Settings → About → Updates is Off |
+| PandaCode's own updates (`latest.json` on this repository's latest release) | `github.com` | Once the window has loaded and about every 6 hours unless Settings → About → Updates is Off. If the window has been in view for two minutes without loading, the app itself checks once, asks before it installs anything, and asks for the release again when you accept. That check follows the same setting, with one exception: until the window has loaded once in 0.3.200 or later, or while your choice of Off could not be saved to disk, the app can't know the setting is Off and may check once per launch |
 | Jev decision model list (optional) | `openrouter.ai` | Only when you choose OpenRouter for Jev decisions and open the model menu or press Refresh; no key is sent |
 | Jev decisions on OpenRouter (optional) | `openrouter.ai` | Only when you choose OpenRouter in Settings → Tools → Add-ons → Jev and run a decision check; sends the selected evidence with your key |
 | Jev decisions on TypeSafe (optional, the default service): sends the selected evidence with your key | TypeSafe | Only when you save a TypeSafe key in Jev's setup and run a decision check |
@@ -574,6 +574,12 @@ Data lives in Tauri's per-user application data directory (on macOS,
 `~/Library/Application Support/ai.pandacode.desktop/`) in `kingcode.sqlite3`; the
 database keeps its legacy internal name. Project source stays in the folders you
 open, and removing a project from the app never deletes its files.
+
+PandaCode keeps up to two backup copies of this database in
+`kingcode.sqlite3.backups/` in the same directory, so it can offer to restore one if
+the database is damaged. They stay on your computer and are never sent. See
+[crash recovery](docs/crash-recovery.md#database-backups) for when copies are made
+and what happens to them when you delete something.
 
 ## License
 

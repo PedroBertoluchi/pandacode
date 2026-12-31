@@ -241,7 +241,10 @@ fn stage_network(db: &Store, sid: &str, turn: i64) -> crate::Result<Option<Ticke
             attempts=CASE WHEN turn=excluded.turn THEN attempts ELSE 0 END,turn=excluded.turn
         WHERE phase<>'held'",
         params![sid,turn,now(),account(sid,&provider)]).map_err(|e|e.to_string())?;
-    if pending(db,sid)?.is_none() { return Ok(None); }
+    if pending(db,sid)?.is_none() {
+        db.db.execute("DELETE FROM turn_recovery WHERE sid=?1 AND turn=?2 AND phase='network'",params![sid,turn]).map_err(|e|e.to_string())?;
+        return Ok(None);
+    }
     db.message(sid,"system",&format!("{}. This conversation continues by itself when the connection is back. Press Stop or Esc to cancel.",cause_text(NETWORK)))?;
     pending(db,sid)
 }

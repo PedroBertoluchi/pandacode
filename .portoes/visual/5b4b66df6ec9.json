@@ -1,0 +1,93 @@
+{
+ "tipo": "visual",
+ "quando": "2026-12-30T23:22:21.210Z",
+ "arquivos": {
+  "website/src/pages/privacy.astro": "git:b0e22cbfa9ef1b1220ab0a9b24e6c97552918357"
+ },
+ "commit": "5b4b66df6ec981dfb35ca85f64ac135199c69814",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "revisao-visual.md",
+  "sha256": "e62ac8fc0c18a337cf1f2a6ff212e3bda5f6974ac64d72ea7750566fd174b4fd"
+ },
+ "referencia": {
+  "arquivo": "privacy--sucesso--1366.png",
+  "sha256": "d9a98df518398379fd0335b691df834a74d13ab43146a858f4f000a6b72cb36f"
+ },
+ "abertos": {
+  "P0": 0,
+  "P1": 0
+ },
+ "itens": {
+  "hierarquia": "ok",
+  "espacamento": "ok",
+  "alinhamento": "ok",
+  "tipografia": "ok",
+  "cor-e-contraste": "ok",
+  "carregamento": "ok",
+  "textos": "ok",
+  "igual-a-referencia": "ok"
+ },
+ "aprovacao": {
+  "veredito": "APROVADO",
+  "sha256": "e7754dea8a2189e74693213b4b979333ad9d1b5fa632b48ab0cd6cd7476127b4",
+  "perguntas": {
+   "pedido": "ok",
+   "visitante": "ok",
+   "comparacao": "ok",
+   "condicao": "ok",
+   "lugar": "ok",
+   "sobra": "ok",
+   "verdade": "ok",
+   "aparencia": "ok"
+  }
+ },
+ "fotos": [
+  {
+   "tela": "privacy",
+   "estado": "sucesso",
+   "largura": "1024",
+   "sha256": "8f7486c9ebbfb0c46f08341412cfed33d7caa7379d311d688a95ea5428b5c43f"
+  },
+  {
+   "tela": "privacy",
+   "estado": "sucesso",
+   "largura": "1280",
+   "sha256": "98e0ec2636a8c8fb0ae41c25b0186c4fb0b5550edf36bdd828212ee8823e0dd3"
+  },
+  {
+   "tela": "privacy",
+   "estado": "sucesso",
+   "largura": "1366",
+   "sha256": "8157168d263b72c19f84d6a93a85f6536f442757128af8e5895be9fdae5328ab"
+  },
+  {
+   "tela": "privacy",
+   "estado": "sucesso",
+   "largura": "360",
+   "sha256": "425d672a9416ed66eca924e28426304fa8c70aca723b7e8557f2519bb91a631d"
+  },
+  {
+   "tela": "privacy",
+   "estado": "sucesso",
+   "largura": "390",
+   "sha256": "6ecd7d275691b54141952388a056a887980468c249ce99e156b5672dcb1ff303"
+  },
+  {
+   "tela": "privacy",
+   "estado": "sucesso",
+   "largura": "768",
+   "sha256": "74bfa8edfc2512773020cc14d7a98964ec03634d827e3fb201ff28f317719414"
+  },
+  {
+   "tela": "privacy",
+   "estado": "sucesso",
+   "largura": "900",
+   "sha256": "d1530b01f0142bb9b9abf6c41def7434e894e8c9b592adc5abaef0c1f9f55a87"
+  }
+ ],
+ "telas": [
+  "privacy"
+ ],
+ "estouros": 0
+}

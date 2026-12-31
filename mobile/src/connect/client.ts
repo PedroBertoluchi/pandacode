@@ -13,7 +13,7 @@ import { BUILD_DEMO, DEMO_FILE, demoAtStart } from '../demo.ts';
 import { demoCall, type DemoHost } from '../demo-host.ts';
 import { delivering, settled, unconfirm, unconfirmedVerdict, undeliver, unmatched, withoutSent, type Sent } from '../store/sent.ts';
 import { applyTeamEvent, decodeTeam, decodeTeamRun, teamBusy, teamRun, type CouncilConfig, type Team } from '../store/team.ts';
-import { applyEvent, ended, fromList, fromSubscribe, idleLive, lastId, mergeMessages, prependMessages, staleLists, withTeamRun } from '../store/reduce.ts';
+import { applyEvent, ended, fromList, fromSubscribe, idleLive, lastId, mergeMessages, prependMessages, staleLists, staleRunSnapshot, staleSubscription, withFinishedTiming, withTeamRun } from '../store/reduce.ts';
 import { cachedLastId, clearThreads, readThread, saveThread } from '../store/threads.ts';
 import { PrefetchQueue, prefetchOrder } from '../store/prefetch.ts';
 import { Cursors, encodeCursors, followReplay, parseCursors } from '../store/replay.ts';
@@ -46,6 +46,7 @@ import { attempt, configured, stopping, unanswered, unconfigured, unpaused, unst
 import { planPull, pullCurrent } from '../store/git.ts';
 import { newestPage, olderByAfterId, pageMessages, workerNewer, workerNewest, workerOlder, type Fetch, type WorkerPage } from './paging.ts';
 import type { Live } from '../store/reduce.ts';
+import { removeTaskDecision } from '../store/inbox.ts';
 import type { AgentEvent, Bot, Changes, ConfigureParams, Device, Diff, MergeMethod, Message, MessagePage, Provider, ProviderModel, PullDetail, RunFinished, StartParams, SubscribeReply, TaskSummary, TasksList } from './types.ts';
 
 const RENEW_MS = 9 * 60_000;
@@ -139,7 +140,7 @@ const socket = new RelaySocket({
     renewals.clear();
     batchUntil = 0;
     pending.failAll(LOST);
-    patch({ connected: false });
+    patch(s => ({ connected: false, devices: s.devices.map(device => device.online ? { ...device, online: false } : device) }));
   },
   onText: frame,
   onRefused: (used, revoked) => {
@@ -661,7 +662,10 @@ async function finished(host: string, data: RunFinished) {
     const listed = data.team !== undefined ? decodeTeamRun(data.team) : teamRun(s.teams[key]);
     const team = hold && !teamBusy(listed) ? { status: 'running', activeWorkers: listed?.activeWorkers ?? 0 } : listed;
     // The host's run ends with its process, background subagents included: only the team holds.
-    const live = { ...s.live, [key]: ended(s.live[key], status, team, []) };
+    const current = s.live[key] ?? idleLive();
+    const next = withFinishedTiming(current, data);
+    if (!next) return {};
+    const live = { ...s.live, [key]: ended(next, status, team, []) };
     return { live, sent: editSent(s.sent, key, settled), tasks: withStatuses(s, host, live) };
   });
 }
@@ -739,6 +743,7 @@ async function subscribeOnce(deviceId: string): Promise<void> {
   const background = !watched.get(deviceId)?.size;
   // After a reconnect the afterId copies of open threads go out with the subscribe instead of
   // after its reply: one round trip less. The reply's lastId check below runs once they land.
+  const requested = state().live;
   const early = catchUp.delete(deviceId) ? earlyCopies(deviceId, ids) : [];
   // Newer hosts replay what was missed after each `afterSeq` (or answer `gap`), in pages while `more`.
   const { reply, tasks, held } = await followReplay(cursors, deviceId, ids, params => call<SubscribeReply>(deviceId, 'subscribe', params, TIMEOUT_MS, background), (list, epoch) => events(deviceId, list, epoch, false));
@@ -761,6 +766,7 @@ async function subscribeOnce(deviceId: string): Promise<void> {
     const live = { ...s.live };
     for (const t of tasks) {
       const key = taskKey(deviceId, t.sessionId);
+      if (staleSubscription(requested[key], live[key], t)) continue;
       live[key] = fromSubscribe(live[key] ?? idleLive(), t.status, t.pending, t, teamRun(s.teams[key]));
     }
     return { live, tasks: withStatuses(s, deviceId, live) };
@@ -993,6 +999,7 @@ function listTasks(deviceId: string, limit?: number): Promise<TasksList> {
 
 /** A host's list; then (never before it) glances, icons, bots and prefetch, all background. */
 async function fetchList(deviceId: string, limit?: number): Promise<TasksList> {
+  const requested = state().live;
   const reply = await call<TasksList>(deviceId, 'tasks.list', limit === undefined ? {} : { limit });
   markStartup('list');
   const list = { tasks: Array.isArray(reply?.tasks) ? reply.tasks : [], projects: Array.isArray(reply?.projects) ? reply.projects : [] };
@@ -1000,14 +1007,22 @@ async function fetchList(deviceId: string, limit?: number): Promise<TasksList> {
     // A task already waiting can be answered as soon as it opens; a run that ended while the
     // phone wasn't listening stops showing as working.
     const live = { ...s.live };
-    for (const t of list.tasks) {
+    const tasks = list.tasks.map(t => {
       const key = taskKey(deviceId, t.sessionId);
-      const next = fromList(live[key], t.status, Array.isArray(t.pending) ? t.pending : undefined, t, teamRun(s.teams[key]));
+      const before = requested[key];
+      const current = live[key];
+      if (current && (staleRunSnapshot(current, t) || current.status !== before?.status || current.lastEventAt !== before?.lastEventAt ||
+        current.approvals !== before?.approvals || current.inputs !== before?.inputs ||
+        current.timing?.runtimeId !== before?.timing?.runtimeId)) {
+        return { ...t, status: current.status, pending: [...current.approvals, ...current.inputs], runTiming: current.timing };
+      }
+      const next = fromList(current, t.status, Array.isArray(t.pending) ? t.pending : undefined, t, teamRun(s.teams[key]));
       if (next) live[key] = next;
-    }
-    return { live, tasks: { ...s.tasks, [deviceId]: { ...list, loadedAt: Date.now() } } };
+      return t;
+    });
+    return { live, tasks: { ...s.tasks, [deviceId]: { ...list, tasks, loadedAt: Date.now() } } };
   });
-  glance(deviceId, list.tasks.filter(t => active(t.status)).map(t => t.sessionId));
+  glance(deviceId, (state().tasks[deviceId]?.tasks ?? list.tasks).filter(t => active(t.status)).map(t => t.sessionId));
   void projectIcons(deviceId, list.tasks.map(t => t.projectId));
   if (!state().outdated[deviceId]) void listBots(deviceId).catch(() => undefined);
   schedulePrefetch();
@@ -1332,13 +1347,22 @@ function configureTask(deviceId: string, params: ConfigureParams) {
 /** An answered request leaves the live view at once (the card collapses), as on the desktop; a
  * refused answer brings it back. */
 function answered(deviceId: string, sessionId: string, requestId: string, kind: 'approval_cancelled' | 'input_cancelled', send: () => Promise<object>) {
+  const { connected, devices, demo } = state();
+  if (!connected || (!presence && !demo) || !devices.some(device => device.id === deviceId && device.host && device.online)) {
+    return Promise.reject(new Error('Computer offline.'));
+  }
+  const requestKind = kind === 'approval_cancelled' ? 'approval' : 'input_request';
+  const retire = (live: Live) => applyEvent(live, { sessionId, kind, text: '', requestId });
   return attempt(() => {
     const before = state().live[taskKey(deviceId, sessionId)];
-    const request = before && [...before.approvals, ...before.inputs].find(r => r.requestId === requestId);
-    editLive(deviceId, sessionId, live => applyEvent(live, { sessionId, kind, text: '', requestId }));
+    const requests = requestKind === 'approval' ? before?.approvals : before?.inputs;
+    const request = requests?.find(r => r.requestId === requestId);
+    editLive(deviceId, sessionId, retire);
     return () => { if (before && request) editLive(deviceId, sessionId, live => unanswered(live, request, before)); };
   }, async () => {
     await send();
+    editLive(deviceId, sessionId, retire);
+    patch(s => ({ tasks: removeTaskDecision(s.tasks, deviceId, sessionId, requestKind, requestId) }));
     return {};
   });
 }
