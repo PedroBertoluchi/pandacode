@@ -1,0 +1,191 @@
+{
+ "tipo": "funcional",
+ "quando": "2026-12-31T02:15:25.054Z",
+ "arquivos": {
+  "mobile/src/app/(tabs)/_layout.tsx": "git:f3939e81f267d3f7f04faaa84b63b481768f0201",
+  "mobile/src/app/(tabs)/inbox/index.tsx": "git:bd75f46eaf4037b21379df87463457a4432db297",
+  "mobile/src/app/task/[device]/[session].tsx": "git:10b1c663b9d17ebc6fac1785dab7a7328c53b432",
+  "mobile/src/connect/client.ts": "git:8fc4ad9cd501e1d139cee948b04f1cd1f9b0441d",
+  "mobile/src/connect/types.ts": "git:4278c51cac30f5dcdcee1b92855edf7af8d719ee",
+  "mobile/src/demo-data.ts": "git:f2bf810373bfd2533c95220b5eda1f283dc5dfb7",
+  "mobile/src/live/summary.ts": "git:1b665d94516fdc7a149f49c9f63851f58d4f7251",
+  "mobile/src/store/host-update.ts": "git:83cf6cdea75ade803d36d68c37aa2856f3289136",
+  "mobile/src/store/inbox.ts": "git:58ec006d53ba8c51388ea958e8e5eaa120c3df4e",
+  "mobile/src/store/reduce.ts": "git:369d4b211bb702db741c368782fed24735977f8b",
+  "mobile/src/store/run-timing.ts": "git:c9b4b5b3a6aca829f7f39df0681380a281c63c59",
+  "mobile/src/ui/InboxCard.tsx": "git:5513cd499287185360737860a441d16975dbdac4",
+  "mobile/src/ui/InboxRow.tsx": "git:59d5325f644acb6b85b445ab3642ce93b82dfbb2",
+  "mobile/src/ui/RunTiming.tsx": "git:28db8d9787ef968ea84691b863386af7fcb07c62",
+  "mobile/src/ui/Sidebar.tsx": "git:7a6910b775819a126c847d68c8b0830331b71131",
+  "mobile/src/ui/Trace.tsx": "git:3a83acbfbada5d124dce43df0265023ba18b7272",
+  "mobile/src/ui/requests.tsx": "git:ee9d96fe633941bcbb91ea641c523f04c0656057",
+  "mobile/src/ui/useInbox.ts": "git:136a99c8d4ada2af4e9c6262d69bc915ab32f0c2",
+  "playwright.webkit.config.ts": "git:bf824aafe9039ba02e2413d0a317aae95ea6ef99",
+  "scripts/release/ci-startup-smoke.mjs": "git:256cd41288b707be8851f6715759f5ee829813be",
+  "scripts/release/verify-publish.mjs": "git:d7225d0aa4c4b2feb80fbc979253abdf9bf02ba6",
+  "src-tauri/src/auto_resume.rs": "git:8d21b81d757bbb6c52b9e179200fe10a42373e71",
+  "src-tauri/src/lib.rs": "git:74d715fe456477a377fea39a3332e7c01f2e0bbc",
+  "src-tauri/src/message_queue.rs": "git:61435bf40e85d2fc724c6d3f57b938df75ed4689",
+  "src-tauri/src/providers.rs": "git:38a4d264d02679ad083ed39e458419a759ccdd19",
+  "src-tauri/src/schedules/fallback.rs": "git:d5cf37dac5bf98d2967190a6d05146fc1c9a7057",
+  "src-tauri/src/storage/subagents.rs": "git:6f5c56237123b641c7111f0c8ed91fae12f8bb3b",
+  "src/agent-input.ts": "git:4a77b139868a9c15a06403310b496057e17abe7f",
+  "src/app-updates-policy.ts": "git:fb7e840f6077b151462665168cb477987fe2e7ec",
+  "src/app-updates.ts": "git:3085d73cb50716f469e614f1b58435105d88f655",
+  "src/attachments.ts": "git:602e921476e0376f32c2e6933df14d532f7738a9",
+  "src/btw-panel.ts": "git:7025f2626f027434d34fab5ca1c67f10ca706aa8",
+  "src/central-board.ts": "git:8701b5f8cb7e0928244576e98e58e5415e32578d",
+  "src/changes-rows.css": "git:21b549837170c8567ab50ab8e84f3bfce341de9f",
+  "src/changes-rows.ts": "git:c019d8dab382a107a77a95431a0fa99b152e17bf",
+  "src/changes-view.css": "git:56fd89f1b26e2595c3d4726fb62897cc0119ccbb",
+  "src/changes-view.ts": "git:df690e1520975022df73605d0cd358e59e4bf9a9",
+  "src/clamp-inert.ts": "git:0bdcf2dcf459ad3fe999e80b7f62090670263c8c",
+  "src/diff-highlights.ts": "git:aee9f7efd6f1da17e7bf69f1f1736e6c320a49b9",
+  "src/diff-prefetch.ts": "git:6fc204ea9eaa7095fc095f57d20fcb332ea1a0f6",
+  "src/diff-viewer.ts": "git:edf98f43f02fa6f2083afe6d1c7fe6ddba19b6df",
+  "src/inspector-bar.css": "git:db83eacc592dff7dbcc90843e203c18d6a18a759",
+  "src/inspector-tabs.ts": "git:7774abcb543f3e110ebda7682fa1061aab5f6645",
+  "src/launch-restore.ts": "git:76c10d0d9a1af76ee61f36b4f1fe7ddf62691106",
+  "src/lazy-features.ts": "git:75ddcc05af11cd91dcf13db708cb41787bb05766",
+  "src/main.ts": "git:011897df84b5284bcbe6a849244df68d9df8d47b",
+  "src/message-queue-ops.ts": "git:506406a2cd2a051073ca9335d4a65711e21ff783",
+  "src/message-queue.ts": "git:ce35b7f78e797f7d15311955028f22a0dd11b17d",
+  "src/preview-bots.ts": "git:8b0bb9e5a80b840eaa713928add3cba1be04500d",
+  "src/preview-remote.ts": "git:ee86828174c422d5a0f5b545a139c497ef6b8ca3",
+  "src/preview.ts": "git:2f2213d7478e6bb32e2acb9ad46c90e97ccf29ee",
+  "src/redesign/sidebar.css": "git:b004030419d0524116ccadf0ee7bcccc15fa9c31",
+  "src/remote-progress.ts": "git:53fa129b5d75956ace394caf80a2af0c19725ffd",
+  "src/remote-target.ts": "git:2e9e4846656c0575dd52cffbaa69ce99912a2117",
+  "src/run-timing-view.ts": "git:edca9f60b4ace6581cfc4b7ba5bc7c3449acc819",
+  "src/sidebar-sections.ts": "git:f70b423ef76e5856bfd5d04da231eabb5fc3ac0d",
+  "src/sidebar-sort.ts": "git:f43b1b64c09e0429f659ce821812765b41b351fe",
+  "src/sidebar-tree.css": "git:61c0ac21f1cddd3c3204fbf4ee34ed3c6f9ee8c5",
+  "src/turn-card.css": "git:c0b4945bdf3db39e02366de7c67e553361edb72c",
+  "src/types.ts": "git:2e41f0b12f838f990d900326eb198b9c0c81cdea",
+  "src/voice-dictation.ts": "git:7a3a88e73380ba6ccb87dd1fc8bc6f483771800b",
+  "src/worker-scheduling.ts": "git:d9ddff94cf6c915b65bda128309e7c6ab23a437d",
+  "website/src/pages/privacy.astro": "git:b0e22cbfa9ef1b1220ab0a9b24e6c97552918357"
+ },
+ "commit": "8f95613770eea004c45492ed7ece573bb9fccd44",
+ "jornadas": [
+  {
+   "nome": "pendencias-no-computador-offline",
+   "comando": "node --test tests/central-board.test.mjs",
+   "saida": 0,
+   "sha256": "89d17167d248c0f3cc4d3dc748011fceff62e4840091bd00eddb515f899eaa21",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "cancelar-envio-remoto-antes-do-despacho",
+   "comando": "npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/central.spec.ts --grep \"Stop restores the remote draft before dispatch\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "9095cd2362183fbe0fa23c3dc55703b71dde8917390d677f2ca8dd0f048b235c",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "retomada-segura-apos-queda",
+   "comando": "sh scripts/testes-ligados",
+   "saida": 0,
+   "sha256": "e8b91b577483e7182fd418c72c2a1ea12d7a181b84ee0b021be32d9f8afbd14b",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "parar-a-espera-da-retomada",
+   "comando": "npx playwright test --max-failures=1 tests/turn-card/recovery-wait.spec.ts",
+   "saida": 0,
+   "sha256": "769adf337dbb7946433a2cf2a8b8acd90b53538009a193115b6ae1c465dc2b49",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "tempos-na-barra-lateral",
+   "comando": "node --test tests/sidebar-sort.test.mjs && npx playwright test --max-failures=1 tests/sidebar-sections.spec.ts --grep \"group by project|New task reads in full|shows the live phase\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "03aca431a57a74f65d21e0e688e9a1c109c641bd8b654d9b2aea414212136b2c",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "atualizar-so-com-o-pedro-longe",
+   "comando": "node --test tests/app-updates.test.mjs",
+   "saida": 0,
+   "sha256": "cdb0c27474a0e34e80e29a7969e486824a97a76f98590fc3a63879475bcbe815",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "mobile-nova-tarefa-e-conversa",
+   "comando": "node --test mobile/tests/routes.test.ts mobile/tests/resume-send.test.ts mobile/tests/render-recovery.test.ts mobile/tests/inbox.test.ts mobile/tests/turns.test.ts mobile/tests/demo-host.test.ts mobile/tests/start-retry.test.ts mobile/tests/steer-label.test.ts",
+   "saida": 0,
+   "sha256": "4cf6df85255b0c2443b852d9208eb7b34781813f4b00031e0c1ac931a1f92d41",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "mobile-tempos-e-decisoes",
+   "comando": "node --test mobile/tests/run-timing.test.ts mobile/tests/inbox-filter.test.ts mobile/tests/reduce.test.ts mobile/src/live/summary.test.ts mobile/tests/host-update.test.ts",
+   "saida": 0,
+   "sha256": "ec769075e87e48925416db7e7f97619980be0ff450f4f43895fb5497eba4ace8",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "recuperar-resposta-e-rascunho",
+   "comando": "npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test --max-failures=1 tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "40349c7ab2bae252c93010941d646ac464e6f964f11221c6b8e0e10898a730db",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "read-more-fica-aberto",
+   "comando": "npx playwright test --max-failures=1 tests/turn-card/reply-stays-open.spec.ts",
+   "saida": 0,
+   "sha256": "a41e0e7bdd58331f961ecb138f7b7fe55c478cdee60f459c3360fac5c2bc22d4",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "rolagem-e-barra-lateral",
+   "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test --max-failures=1 tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
+   "saida": 0,
+   "sha256": "092a33635d557a8f3f15d43f74fbcafdb70debf239d31c33562a757b687cf886",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "encerrar-tarefa-com-worktree",
+   "comando": "npx playwright test --max-failures=1 tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "21c84ce278e53a5da6233604fa9443961ad710645f1df6dd80cc0dfa7f5813cf",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "mudancas-em-linhas-leves",
+   "comando": "node --test tests/changes-rows.test.mjs && npx playwright test --config playwright.webkit.config.ts --list --grep \"long diff|light rows \" && npx playwright test --max-failures=1 tests/changes-view.spec.ts tests/diff-prefetch.spec.ts --grep \"light rows show numbers|never starts a diff worker\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "8018843fca15970fbea3b451493aaf28d14b2022f40a99d1adcd1791d20ce757",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "rascunhos-fila-e-ditado",
+   "comando": "node --test --test-timeout=60000 tests/draft-attachments.test.mjs tests/launch-restore.test.mjs tests/queue-hold-undo.test.mjs && npx playwright test --max-failures=1 tests/message-queue.spec.ts tests/voice-input-sends.spec.ts --grep \"side queue edit survives redraws|plan resolving during\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "5a66164d7468eb19fc9e99c48a88249397697f965475caff57140d956fe15c23",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "resposta-recolhida-e-fila-de-workers",
+   "comando": "node --test tests/clamp-inert.test.mjs tests/worker-scheduling.test.mjs && npx playwright test --max-failures=1 tests/turn-card/clamp-overflow.spec.ts --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "b10e1b0a48b5fd1c64c8c894d9bd1de5f070a19cf726fe422bff14698cfe4f07",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "privacidade-e-memoria-esquecida",
+   "comando": "node --test tests/preview-bots.test.mjs tests/privacy-page.test.mjs",
+   "saida": 0,
+   "sha256": "87ec2c2222eb30d9c7f637efb7347a927a00e3f760e2a418ff2bac49ddc08603",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "conferir-a-release-publicada",
+   "comando": "node --test scripts/release/ci-startup-smoke.test.mjs scripts/release/verify-publish.test.mjs",
+   "saida": 0,
+   "sha256": "3fe18553358c4a400879c011f031e2deff1a2acc4c99a472f75ecae49368af08",
+   "reprovaSemMudanca": true
+  }
+ ]
+}
