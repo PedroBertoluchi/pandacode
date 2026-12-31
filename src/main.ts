@@ -190,7 +190,7 @@ import { setText } from './set-text';
 import { addToastClose, labelToastShortcut, wireToastKeys } from './toast-keys';
 import { keepToastClear, onTranscriptClearanceChange, setTranscriptRoom, transcriptRoom, transcriptTailSpacer } from './toast-clearance';
 import { createTailEase } from './tail-room';
-import { NEW_TASK_DRAFT, PersistedDrafts, browserDraftTimer, flushDraftsOnLeave, channelDraftKey, dropRemovedChannelDrafts, WINDOW_STABLE_AFTER, beginThreadRestore, dropDeletedDrafts, dropRemovedProjectDrafts, expireDraftsWhileRunning, finishThreadRestore, finishThreadRestoreAfterPaint, leavePage, rememberOpenThread, windowContentDied, windowStable } from './launch-restore';
+import { NEW_TASK_DRAFT, UI_DRAFT, queueEditDraftKey, PersistedDrafts, browserDraftTimer, flushDraftsOnLeave, channelDraftKey, dropRemovedChannelDrafts, WINDOW_STABLE_AFTER, beginThreadRestore, dropDeletedDrafts, dropRemovedProjectDrafts, expireDraftsWhileRunning, finishThreadRestore, finishThreadRestoreAfterPaint, leavePage, rememberOpenThread, windowContentDied, windowStable } from './launch-restore';
 import { mountTextUndo } from './text-undo';
 import { forgetProjectIcon, projectIconHtml } from './project-icons';
 import './token-saver.css';
@@ -1136,6 +1136,7 @@ const { loadGithub, github } = createLazyGithub({
   sessions: () => state.sessions,
   project: id => projectOf(id),
   fullDescription: id => fullTaskDescription?.id === id ? fullTaskDescription.value : undefined,
+  drafts: state.drafts,
   defaultHarness: () => {
     // Synchronous for github.ts: before the harness list is known (and while the last launch's may not be used yet) say
     // so instead of choosing from an empty or stale list or calling the agents missing.
@@ -1642,6 +1643,7 @@ async function openRecipes(s: Session, generation: number): Promise<void> {
   modal('Workflow recipes', '<div id="recipes-body"></div>', 'recipes-dialog');
   mountRecipes($('#recipes-body'), {
     call, projectId: s.projectId, provider: s.provider,
+    drafts: state.drafts,
     slashCommands: async () => (await call<{ commands: { name: string }[] }>('list_slash_commands', { attended: true, sessionId: s.id })).commands.map(c => c.name),
     enqueue: async text => { await addQueueEntry(s.id, text); },
     done: () => { closeModal(); if (s.id === state.sessionId) renderComposer(); void run(dispatchQueue(s.id)); },
@@ -6511,12 +6513,36 @@ async function editBoardTask(): Promise<void> {
   Object.assign(session()!, details);
   showBoardTaskForm(details);
 }
+const boardTaskDraftKey = (projectId: string, sessionId?: string): string => sessionId ? `${UI_DRAFT}board-task:${sessionId}` : `${UI_DRAFT}board-new:${projectId}`;
+function readBoardTaskDraft(key: string): { title?: string; description?: string } | undefined {
+  const raw = state.drafts.get(key);
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return parsed && typeof parsed === 'object' ? {
+      title: typeof parsed.title === 'string' ? parsed.title : undefined,
+      description: typeof parsed.description === 'string' ? parsed.description : undefined,
+    } : undefined;
+  } catch { state.drafts.delete(key); return undefined; }
+}
 function showBoardTaskForm(task?: Session): void {
   const p = task ? projectOf(task.projectId) : project() ?? state.projects[0];
   if (!p) { notify('Open a project to add a task.'); return; }
-  modal(task ? 'Task details' : 'Add task', `<form id="board-task-form" class="board-task-form" data-project-id="${escape(p.id)}" ${task ? `data-session-id="${escape(task.id)}"` : ''}><p class="board-task-project">${icon('folder')}${escape(projectTitle(p))}</p><label class="field-label" for="board-task-title">Task title</label><input id="board-task-title" name="title" maxlength="200" placeholder="What needs to be done?" value="${escape(task?.title ?? '')}" required><label class="field-label" for="board-task-description">Task description</label><textarea id="board-task-description" name="description" rows="5" maxlength="${MESSAGE_LIMIT}" placeholder="Describe the outcome, context, and anything the agent should know.">${escape(task?.taskDescription ?? '')}</textarea><div class="dialog-footer"><button type="button" class="secondary-button" data-action="close-dialog">Cancel</button><button class="primary-button">${task ? 'Save details' : 'Add to pending'}</button></div></form>`);
-  document.querySelector<HTMLInputElement>('#board-task-title')?.focus();
+  const draftKey = boardTaskDraftKey(p.id, task?.id);
+  const baseTitle = task?.title ?? '';
+  const baseDescription = task?.taskDescription ?? '';
+  const savedDraft = readBoardTaskDraft(draftKey);
+  const initialTitle = savedDraft?.title ?? baseTitle;
+  const initialDescription = savedDraft?.description ?? baseDescription;
+  modal(task ? 'Task details' : 'Add task', `<form id="board-task-form" class="board-task-form" data-project-id="${escape(p.id)}" ${task ? `data-session-id="${escape(task.id)}"` : ''}><p class="board-task-project">${icon('folder')}${escape(projectTitle(p))}</p><label class="field-label" for="board-task-title">Task title</label><input id="board-task-title" name="title" maxlength="200" placeholder="What needs to be done?" value="${escape(initialTitle)}" required><label class="field-label" for="board-task-description">Task description</label><textarea id="board-task-description" name="description" rows="5" maxlength="${MESSAGE_LIMIT}" placeholder="Describe the outcome, context, and anything the agent should know.">${escape(initialDescription)}</textarea><div class="dialog-footer"><button type="button" class="secondary-button" data-action="close-dialog">Cancel</button><button class="primary-button">${task ? 'Save details' : 'Add to pending'}</button></div></form>`);
+  const form = document.querySelector<HTMLFormElement>('#board-task-form')!;
+  const titleInput = document.querySelector<HTMLInputElement>('#board-task-title')!;
   const description = document.querySelector<HTMLTextAreaElement>('#board-task-description')!;
+  form.addEventListener('input', () => {
+    if (titleInput.value === baseTitle && description.value === baseDescription) state.drafts.delete(draftKey);
+    else state.drafts.set(draftKey, JSON.stringify({ title: titleInput.value, description: description.value }));
+  });
+  titleInput.focus();
   const apps = !task || localTask(task);
   description.setAttribute('aria-description', apps && appsAvailable() ? 'Type @ to mention a project file, or a running app.' : 'Type @ to mention a project file.');
   boardMentionPicker = mountFileMentions(description, {
@@ -6546,6 +6572,7 @@ async function saveBoardTaskForm(form: HTMLFormElement, data: FormData): Promise
   }
   const index = state.sessions.findIndex(s => s.id === saved.id);
   if (index < 0) state.sessions.unshift(saved); else state.sessions[index] = saved;
+  state.drafts.delete(boardTaskDraftKey(form.dataset.projectId ?? saved.projectId, id));
   checkProvisionalTasks();
   if (saved.id === state.sessionId) {
     fullTaskDescription = { id: saved.id, value: saved.taskDescription ?? '', updatedAt: saved.updatedAt };
@@ -11390,8 +11417,19 @@ async function showSettings(section?: import('./settings').SettingsSection, inte
   closeMenus();
   const host = $('#settings-page');
   // A schedules intent needs a fresh mount; the page reads it once.
-  if (settingsView && intent) closeSettings();
-  if (settingsView) { if (section) settingsView.show(section); return; }
+  if (settingsView && intent) {
+    const reopen = () => { closeSettings(); void showSettings(section, intent); };
+    if (settingsView.canLeave && !settingsView.canLeave(reopen)) return;
+    closeSettings();
+  }
+  if (settingsView) {
+    if (section) {
+      const go = () => settingsView?.show(section);
+      if (settingsView.canLeave && !settingsView.canLeave(go)) return;
+      go();
+    }
+    return;
+  }
   if (settingsOpening) { await settingsOpening; if (section) (settingsView as import("./settings").SettingsView | undefined)?.show(section); return; }
   settingsReturnFocus = document.activeElement as HTMLElement | null;
   host.hidden = false;
@@ -11589,7 +11627,12 @@ function toggleTheme(): void {
   if (vsix) palette.setVsix(null);
   setTheme(next); renderThemeToggle();
   if (vsix) notify(`${vsix.name} turned off · PandaCode ${next}`);
-  if (settingsView) { closeSettings(); void showSettings('appearance'); }
+  if (settingsView) {
+    const reopen = () => { closeSettings(); void showSettings('appearance'); };
+    if (settingsView.canLeave && !settingsView.canLeave(reopen)) return;
+    closeSettings();
+    void showSettings('appearance');
+  }
 }
 let colorsSettingsCleanup: (() => void) | undefined;
 async function showColorsSettings(): Promise<void> {
@@ -11764,6 +11807,7 @@ async function showConversationImport(): Promise<void> {
 function botsOptions(providers: Provider[]): import('./bots').BotsOptions {
   return {
     call, providers, notify, notifyError, loadModels,
+    drafts: state.drafts,
     defaultModel: provider => rememberedModel(provider),
     running: id => isRunning(id),
     openTask: id => run(takeTurn(async request => {
@@ -13133,7 +13177,10 @@ document.addEventListener('input', event => {
   const input = event.target as HTMLInputElement;
   if (input.dataset.queueSession) {
     const edit = state.queueEditing.get(input.dataset.queueSession);
-    if (edit && edit.id === input.closest<HTMLElement>('[data-queue-id]')?.dataset.queueId) edit.text = input.value;
+    if (edit && edit.id === input.closest<HTMLElement>('[data-queue-id]')?.dataset.queueId) {
+      edit.text = input.value;
+      state.drafts.set(queueEditDraftKey(input.dataset.queueSession), JSON.stringify(edit));
+    }
   }
   if (input.id === 'command-query') renderCommands(input.value);
   if (input.id === 'prompt') {
@@ -13239,7 +13286,7 @@ document.addEventListener('keydown', event => {
   else if (event.key === 'Enter' && (event.target as HTMLElement).classList.contains('queue-edit') && (event.metaKey || event.ctrlKey) && !isImeKey(event)) { event.preventDefault(); run(saveQueueEdit(actionTask(event.target as HTMLElement))); }
   // A toast the reader is in, or an urgent one (danger, Undo) that just appeared, takes Escape before Settings, the board panel and Stop do.
   else if (event.key === 'Escape' && toastVisible($('#toast')) && escapeClosesToast({ visible: true, focusInToast: $('#toast').contains(document.activeElement), urgent: $('#toast').hasAttribute('data-danger') || Boolean(toastUndo), shownAt: toastShownAt, now: Date.now(), blocked: escapeTaken(event) })) { event.preventDefault(); dismissToast(); }
-  else if (event.key === 'Escape' && settingsView && !event.defaultPrevented && !dialogEl().open && !document.querySelector('.floating-menu')) { event.preventDefault(); closeSettings(); }
+  else if (event.key === 'Escape' && settingsView && !event.defaultPrevented && !dialogEl().open && !document.querySelector('.floating-menu')) { event.preventDefault(); if (!settingsView.canLeave || settingsView.canLeave(() => closeSettings())) closeSettings(); }
   else if (event.key === 'Escape' && state.view !== 'conversation' && state.boardPanel && !event.defaultPrevented) { event.preventDefault(); closeMenus(); state.boardPanel = false; renderBoardView(); }
   else if (event.key === 'Escape' && (event.target as Element).closest?.('.composer-steer-bar, #approval-bar') && !event.defaultPrevented) { event.preventDefault(); promptField()?.focus({ preventScroll: true }); }
   else if (event.key === 'Escape' && (isRunning() || recovering.has(state.sessionId)) && !terminalPanel.open && !event.defaultPrevented) { event.preventDefault(); if (session()) run(stopTask(session()!)); }

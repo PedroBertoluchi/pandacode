@@ -6,9 +6,11 @@ import { create } from 'zustand';
 type Drafts = { text: Record<string, string>; focus: Record<string, number>; submitting: boolean };
 
 export const draftKey = (deviceId: string, sessionId: string) => `${deviceId}\u0000${sessionId}`;
+export const roomDraftKey = (deviceId: string, roomId: string) => `room\u0000${deviceId}\u0000${roomId}`;
 
 /** The New task sheet's prompt, so swiping the sheet away never loses it. */
 export const NEW_TASK_DRAFT = 'new-task';
+export const MAX_STORED_DRAFT_CHARS = 250_000;
 
 export const useDrafts = create<Drafts>(() => ({ text: {}, focus: {}, submitting: false }));
 
@@ -18,10 +20,50 @@ export async function submitNewTask(submit: () => Promise<void>) {
   try { await submit(); } finally { useDrafts.setState({ submitting: false }); }
 }
 
-export function clearSubmittedDraft(prompt: string) {
-  if ((useDrafts.getState().text[NEW_TASK_DRAFT] ?? '') !== prompt) return false;
-  setDraft(NEW_TASK_DRAFT, '');
+export function clearMatchingDraft(key: string, prompt: string) {
+  if ((useDrafts.getState().text[key] ?? '') !== prompt) return false;
+  setDraft(key, '');
   return true;
+}
+
+export function clearSubmittedDraft(prompt: string) {
+  return clearMatchingDraft(NEW_TASK_DRAFT, prompt);
+}
+
+export function encodeDrafts(text: Readonly<Record<string, string>>, maxChars = MAX_STORED_DRAFT_CHARS): string {
+  const kept: Record<string, string> = {};
+  let used = 0;
+  for (const [key, value] of Object.entries(text)) {
+    if (!key || typeof value !== 'string' || !value.trim()) continue;
+    const cost = key.length + value.length;
+    if (used + cost > maxChars) continue;
+    kept[key] = value;
+    used += cost;
+  }
+  return JSON.stringify(kept);
+}
+
+export function decodeDrafts(raw: string | null): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (key && typeof value === 'string' && value.trim()) out[key] = value;
+    }
+    return out;
+  } catch { return {}; }
+}
+
+/** Merges persisted drafts without overwriting anything already typed in this launch. */
+export function hydrateDrafts(stored: Readonly<Record<string, string>>): void {
+  if (!Object.keys(stored).length) return;
+  useDrafts.setState(s => {
+    const next: Record<string, string> = { ...stored };
+    for (const [key, value] of Object.entries(s.text)) next[key] = value;
+    return { text: next };
+  });
 }
 
 export type SendMode = 'queue' | 'steer';

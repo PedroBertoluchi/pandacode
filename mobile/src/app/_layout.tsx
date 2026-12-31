@@ -9,6 +9,7 @@ import { LiveActivityHost } from '../live/LiveActivityHost.tsx';
 import { HOME, SIGN_IN } from '../routes.ts';
 import { useStatus } from '../store/index.ts';
 import { loadSendMode, useOutboxFlusher } from '../store/local.ts';
+import { loadDrafts, useDraftPersistence } from '../store/draft-persist.ts';
 import { usePushNotifications } from '../ui/push.ts';
 import { loadAppearance } from '../ui/appearance.ts';
 import { hasGlass } from '../ui/Glass.tsx';
@@ -92,8 +93,10 @@ export default function RootLayout() {
   useEffect(() => {
     void loadAppearance();
     void loadSendMode();
+    void loadDrafts();
     void connect.init(); // or demo mode (src/demo.ts)
   }, []);
+  useDraftPersistence();
   useOutboxFlusher();
   usePushNotifications(signedIn);
   // The intro covers the launch while the app initialises underneath.

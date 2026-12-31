@@ -13,6 +13,7 @@ import { withDeleted } from './gone.ts';
 import { steerKey, type SendMode } from './draft.ts';
 import { storedImages, type SendImage } from './attach.ts';
 import { activeSnoozes } from './inbox.ts';
+import { clearDrafts } from './draft-persist.ts';
 import { useConnect } from './index.ts';
 import { applyFlush, flush, isUnsent, parseOutbox, type OutboxEntry } from './outbox.ts';
 
@@ -189,6 +190,7 @@ function clearExports(): void {
  * and any task export left in cache/exports. */
 export async function clearLocal(): Promise<void> {
   useLocal.setState({ ...empty(), loaded: true });
+  clearDrafts();
   clearExports();
   await Promise.all([remove(KEY), remove(OUTBOX_KEY)]);
 }

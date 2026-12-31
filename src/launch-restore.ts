@@ -54,8 +54,12 @@ export const OPEN_NEW_TASK_KEY = 'pandacode.openNewTask';
 export const NEW_TASK_DRAFT = 'new:';
 /** Drafts key prefix (after DRAFT_PREFIX) of a shared bot channel's composer text. */
 export const CHANNEL_DRAFT = 'channel:';
+/** Drafts key prefix (after DRAFT_PREFIX) of dialog and editor drafts (board tasks, PRs, bots, recipes, queue edits). */
+export const UI_DRAFT = 'ui:';
 /** The drafts key of a shared channel's composer text. */
 export const channelDraftKey = (channelId: string): string => CHANNEL_DRAFT + channelId;
+/** The drafts key of an in-progress queued message edit. */
+export const queueEditDraftKey = (sessionId: string): string => `${UI_DRAFT}queue-edit:${sessionId}`;
 export const RESTORING_KEY = 'pandacode.restoringThread';
 /** The thread remembered as open when the marked one began to open (absent when it is the same),
  * kept and cleared with the mark: boot reopens it when the marked thread is held back. */
@@ -158,7 +162,7 @@ export class PersistedDrafts extends Map<string, string> {
     for (const key of storedKeys(store)) {
       if (!this.keeping) { safeRemove(store, key); continue; }
       const raw = safeRead(store, key), draft = decodeDraft(raw), id = key.slice(DRAFT_PREFIX.length);
-      if (!id || id === NEW_TASK_DRAFT || id === CHANNEL_DRAFT || !draft || this.expired(draft.t)) { safeRemove(store, key); continue; }
+      if (!id || id === NEW_TASK_DRAFT || id === CHANNEL_DRAFT || id === UI_DRAFT || !draft || this.expired(draft.t)) { safeRemove(store, key); continue; }
       const attachments = decodeDraftAttachments(raw);
       if (!keepsDraft(draft.text, attachments.length)) { safeRemove(store, key); continue; }
       super.set(id, draft.text); this.savedAt.set(id, draft.t);
@@ -419,7 +423,7 @@ export class PersistedDrafts extends Map<string, string> {
 
   /** `reclaim` for every thread draft: call after the session list (or a task's draft flag) changed. */
   reclaimAll(): void {
-    for (const id of [...this.keys()]) if (!id.startsWith(NEW_TASK_DRAFT) && !id.startsWith(CHANNEL_DRAFT)) this.reclaim(id);
+    for (const id of [...this.keys()]) if (!id.startsWith(NEW_TASK_DRAFT) && !id.startsWith(CHANNEL_DRAFT) && !id.startsWith(UI_DRAFT)) this.reclaim(id);
   }
 
   /** A New task typed in owns its project's key; one that owned it before keeps its text in memory
@@ -499,7 +503,7 @@ export const MISSING_BATCH = 2000, MAX_SESSION_ID = 128;
 /** The thread ids with a draft (not a project's New task text or a channel's), in batches for `sessions_missing`;
  * an id the command would refuse is left out rather than failing its whole batch. */
 export function draftThreadBatches(ids: Iterable<string>): string[][] {
-  const threads = [...ids].filter(id => id && id.length <= MAX_SESSION_ID && !id.startsWith(NEW_TASK_DRAFT) && !id.startsWith(CHANNEL_DRAFT));
+  const threads = [...ids].filter(id => id && id.length <= MAX_SESSION_ID && !id.startsWith(NEW_TASK_DRAFT) && !id.startsWith(CHANNEL_DRAFT) && !id.startsWith(UI_DRAFT));
   return Array.from({ length: Math.ceil(threads.length / MISSING_BATCH) }, (_, index) => threads.slice(index * MISSING_BATCH, (index + 1) * MISSING_BATCH));
 }
 

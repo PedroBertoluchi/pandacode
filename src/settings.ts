@@ -99,6 +99,8 @@ interface SettingsOptions {
 }
 export interface SettingsView {
   show(section: SettingsSection): void;
+  /** Runs `proceed` now unless an open Settings form has unsaved edits to confirm first. */
+  canLeave?(proceed: () => void): boolean;
   /** Agents rows follow a changed harness list (versions reported later) in place: open rows stay open. */
   providersChanged(providers: Provider[]): void;
   dispose(): void;
@@ -308,6 +310,8 @@ export function mountSettings(host: HTMLElement, options: SettingsOptions): Sett
   const pageTabs = subnavs.flatMap(subnav => [...subnav.querySelectorAll<HTMLButtonElement>('[role="tab"]')]);
   const panels = new Map(SECTIONS.flatMap(section => section.pages).map(page => [page.id, host.querySelector<HTMLElement>(`#settings-panel-${page.id}`)!]));
   const cleanups: (() => void)[] = [];
+  let leaveGuard: ((proceed: () => void) => boolean) | undefined;
+  const allowLeave = (proceed: () => void): boolean => !leaveGuard || leaveGuard(proceed);
   const mounted = new Set<SettingsPage>();
   let disposed = false;
 
@@ -598,7 +602,7 @@ export function mountSettings(host: HTMLElement, options: SettingsOptions): Sett
     if (id === 'github' && options.github) cleanups.push(options.github(panel.querySelector<HTMLElement>('#github-settings')!));
     if (id === 'routing' && options.teams) mountRouting();
     if (id === 'teams' && options.teams) mountTeams();
-    if (id === 'schedules') cleanups.push(mountSchedulesSettings(panel.querySelector<HTMLElement>('#schedules-settings')!, options.schedules ?? { openThread: () => {} }));
+    if (id === 'schedules') cleanups.push(mountSchedulesSettings(panel.querySelector<HTMLElement>('#schedules-settings')!, { ...(options.schedules ?? { openThread: () => {} }), registerLeaveGuard: guard => { leaveGuard = guard; } }));
     if (id === 'tools') {
       const slot = panel.querySelector<HTMLElement>('#capabilities-settings')!;
       slot.closest('details')!.addEventListener('toggle', () => cleanups.push(mountCapabilities(slot, call)), { once: true });
@@ -659,14 +663,20 @@ export function mountSettings(host: HTMLElement, options: SettingsOptions): Sett
   const click = (event: MouseEvent) => {
     const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-section], [data-settings-close]') : null;
     if (!target || !host.contains(target)) return;
-    if ('settingsClose' in target.dataset) { options.close(); return; }
+    if ('settingsClose' in target.dataset) { if (allowLeave(() => options.close())) options.close(); return; }
     // A recommendation's button goes away with its page, so focus moves to the page it opened.
-    show(target.dataset.section as SettingsSection, Boolean(target.closest('#recommended-settings')));
-    if (target.dataset.fold) {
-      const fold = [...panels.get(target.dataset.section as SettingsPage)!.querySelectorAll<HTMLDetailsElement>('details.settings-fold')].find(item => item.querySelector('summary')?.textContent?.trim() === target.dataset.fold);
-      if (fold) { fold.open = true; fold.scrollIntoView({ block: 'nearest' }); }
-    }
-    if (target.dataset.reveal) reveal(panels.get(target.dataset.section as SettingsPage)!, target.dataset.reveal, target.dataset.revealMissing);
+    const nextSection = target.dataset.section as SettingsSection;
+    const focusMoved = Boolean(target.closest('#recommended-settings'));
+    const go = () => {
+      show(nextSection, focusMoved);
+      if (target.dataset.fold) {
+        const fold = [...panels.get(nextSection as SettingsPage)!.querySelectorAll<HTMLDetailsElement>('details.settings-fold')].find(item => item.querySelector('summary')?.textContent?.trim() === target.dataset.fold);
+        if (fold) { fold.open = true; fold.scrollIntoView({ block: 'nearest' }); }
+      }
+      if (target.dataset.reveal) reveal(panels.get(nextSection as SettingsPage)!, target.dataset.reveal, target.dataset.revealMissing);
+    };
+    if (nextSection !== shown && !allowLeave(go)) return;
+    go();
   };
   /** Scrolls to and focuses `selector` on the page just shown, waiting up to 10 s for a page that draws it late. If it
    * never comes and the page is still shown, `missing` is said politely and focus goes to the page's heading. */
@@ -696,8 +706,10 @@ export function mountSettings(host: HTMLElement, options: SettingsOptions): Sett
     event.preventDefault();
     const index = group.indexOf(target);
     const next = group[event.key === 'Home' ? 0 : event.key === 'End' ? group.length - 1 : (index + (event.key === forward ? 1 : -1) + group.length) % group.length];
-    show(next.dataset.section as SettingsSection);
-    next.focus({ preventScroll: true });
+    const nextSection = next.dataset.section as SettingsSection;
+    const go = () => { show(nextSection); next.focus({ preventScroll: true }); };
+    if (nextSection !== shown && !allowLeave(go)) return;
+    go();
   };
   /** An update waiting shows on the About row and its status line. */
   const updates = appUpdates();
@@ -718,6 +730,7 @@ export function mountSettings(host: HTMLElement, options: SettingsOptions): Sett
   show(options.section ?? 'recommended', true);
   return {
     show: id => show(id, true),
+    canLeave: allowLeave,
     providersChanged: providers => {
       if (disposed) return;
       updateProviders(providers);

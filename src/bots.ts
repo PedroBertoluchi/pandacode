@@ -2,6 +2,7 @@ import './bots.css';
 import './bots-settings.css';
 import { escape, icon, isImeKey, morph } from './dom';
 import { errorText } from './error-text';
+import { UI_DRAFT } from './launch-restore';
 import { providerLogo } from './provider-logos';
 import { infoMark } from './tooltip';
 import type { Provider, ProviderId, ProviderModel, ReasoningEffort } from './types';
@@ -69,6 +70,8 @@ export interface BotsOptions {
   initialTab?: Section;
   /** Settings layout: the bot was deleted, so the modal should close. */
   onDeleted?(): void;
+  /** Optional persistent draft store for bot creation and failed profile saves. */
+  drafts?: { get(key: string): string | undefined; set(key: string, value: string): void; delete(key: string): boolean };
 }
 export interface BotsView { dispose(): void; refresh(): void; agent(sessionId: string, kind: string): void; }
 export type Section = Tab | 'profile';
@@ -115,6 +118,8 @@ export const SUGGESTIONS: { id: string; avatar: string; name: string; role: stri
   { id: 'writer', avatar: 'panda:3', name: 'Writer', role: 'Drafts and edits in my voice', purpose: 'Help me draft and edit posts, emails and docs. Match my tone, keep it tight, and offer one alternative for any line you change a lot.', heartbeatMinutes: 0 },
 ];
 interface Draft { name: string; purpose: string; role: string; avatar: string; color: string; heartbeatMinutes: number; suggestion: string; provider: ProviderId | ''; model: string; reasoningEffort: string; }
+const CREATE_DRAFT_KEY = `${UI_DRAFT}bot-new`;
+const profileDraftKey = (botId: string): string => `${UI_DRAFT}bot-profile:${botId}`;
 const newDraft = (): Draft => ({ name: '', purpose: '', role: '', avatar: 'panda:0', color: '', heartbeatMinutes: 0, suggestion: '', provider: '', model: '', reasoningEffort: '' });
 /** A soul.md is copied into the bot once; the file is never read again. */
 const MAX_SOUL = 64 * 1024;
@@ -133,7 +138,42 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
   let selected = options.initialBot ?? '';
   let section: Nav = navFor(options.initialTab ?? 'profile');
   let editing: 'new' | null = options.startNew ? 'new' : null;
-  let draft = newDraft();
+  const readCreateDraft = (): Draft | null => {
+    const raw = options.drafts?.get(CREATE_DRAFT_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<Draft>;
+      if (!parsed || typeof parsed !== 'object') return null;
+      return {
+        ...newDraft(),
+        name: typeof parsed.name === 'string' ? parsed.name : '',
+        purpose: typeof parsed.purpose === 'string' ? parsed.purpose : '',
+        role: typeof parsed.role === 'string' ? parsed.role : '',
+        avatar: typeof parsed.avatar === 'string' ? parsed.avatar : 'panda:0',
+        color: typeof parsed.color === 'string' ? parsed.color : '',
+        heartbeatMinutes: typeof parsed.heartbeatMinutes === 'number' ? parsed.heartbeatMinutes : 0,
+        suggestion: typeof parsed.suggestion === 'string' ? parsed.suggestion : '',
+        provider: typeof parsed.provider === 'string' ? parsed.provider as ProviderId | '' : '',
+        model: typeof parsed.model === 'string' ? parsed.model : '',
+        reasoningEffort: typeof parsed.reasoningEffort === 'string' ? parsed.reasoningEffort : '',
+      };
+    } catch { options.drafts?.delete(CREATE_DRAFT_KEY); return null; }
+  };
+  const saveCreateDraft = (): void => {
+    if (!options.drafts) return;
+    const empty = !draft.name && !draft.purpose && !draft.role && !draft.color && !draft.suggestion && draft.avatar === 'panda:0' && draft.heartbeatMinutes === 0 && !draft.reasoningEffort;
+    if (empty) options.drafts.delete(CREATE_DRAFT_KEY);
+    else options.drafts.set(CREATE_DRAFT_KEY, JSON.stringify(draft));
+  };
+  const readProfileDraft = (botId: string): Partial<BotInput> | null => {
+    const raw = options.drafts?.get(profileDraftKey(botId));
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<BotInput>;
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch { options.drafts?.delete(profileDraftKey(botId)); return null; }
+  };
+  let draft = readCreateDraft() ?? newDraft();
   let nameError = '', creating = false, avatarOpen = false, advancedOpen = false;
   let saveTimer = 0, saving = false;
   let pendingSave: { botId: string; input: BotInput } | null = null;
@@ -200,7 +240,18 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
       }
       const nextDetail = selected ? await options.call<BotDetail>('bot_detail', { botId: selected }) : null;
       if (disposed || id !== request) return;
-      detail = nextDetail;
+      if (nextDetail) {
+        const unsaved = readProfileDraft(nextDetail.bot.id);
+        if (unsaved) {
+          detail = { ...nextDetail, bot: { ...nextDetail.bot, ...unsaved } };
+          saveState = 'error';
+          error = 'Unsaved profile changes were restored.';
+        } else {
+          detail = nextDetail;
+        }
+      } else {
+        detail = null;
+      }
       if (!bots.length && !single) editing ??= 'new';
       // A background refresh keeps a message the user has not acted on yet; the next action clears it.
     } catch (cause) {
@@ -425,6 +476,7 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
     if (input.name) { nameField.removeAttribute('aria-invalid'); nameField.removeAttribute('aria-describedby'); }
     else { nameField.setAttribute('aria-invalid', 'true'); nameField.setAttribute('aria-describedby', 'bp-name-error'); return; }
     pendingSave = { botId: detail.bot.id, input };
+    options.drafts?.set(profileDraftKey(detail.bot.id), JSON.stringify(input));
     window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => void flushSave(), delay);
   }
@@ -438,13 +490,20 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
     if (!disposed) setSaved('saving');
     try {
       const saved = await options.call<Bot>('bot_update', { botId, input });
+      const latestPending = pendingSave as { botId: string; input: BotInput } | null;
+      if (!latestPending || latestPending.botId !== botId) options.drafts?.delete(profileDraftKey(botId));
       if (disposed) return;
       if (detail?.bot.id === saved.id) detail = { ...detail, bot: { ...detail.bot, ...saved } };
       bots = bots.map(item => item.id === saved.id ? { ...item, ...saved } : item);
       setSaved('saved');
       refreshHeader();
     } catch (cause) {
-      if (disposed) (options.notifyError ?? options.notify)(message(cause)); else { setSaved('error'); error = message(cause); render(); }
+      options.drafts?.set(profileDraftKey(botId), JSON.stringify(input));
+      if (disposed) (options.notifyError ?? options.notify)(`${message(cause)} Changes were kept as a draft.`);
+      else {
+        if (detail?.bot.id === botId) detail = { ...detail, bot: { ...detail.bot, ...input } };
+        setSaved('error'); error = message(cause); render();
+      }
     } finally {
       saving = false;
       if (pendingSave) void flushSave();
@@ -589,6 +648,7 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
     const next = { ...draft, name: text('name'), purpose: text('purpose'), avatar: text('avatar') || draft.avatar, color: text('color'), provider: text('provider') as ProviderId, model: text('model'), reasoningEffort: text('reasoningEffort') };
     const picked = SUGGESTIONS.find(item => item.id === next.suggestion);
     draft = picked && picked.name === next.name.trim() && picked.purpose === next.purpose.trim() ? next : { ...next, suggestion: '', role: '', heartbeatMinutes: 0 };
+    saveCreateDraft();
   }
   function previewDraft(form: HTMLFormElement): void {
     form.querySelector('.bc-preview')!.innerHTML = botAvatarHtml(draft.avatar, draft.name || 'Bot', 'bc-avatar', draft.color);
@@ -605,6 +665,7 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
     void work(async () => {
       try {
         const bot = await options.call<Bot>('bot_create', { input });
+        options.drafts?.delete(CREATE_DRAFT_KEY);
         selected = bot.id; editing = null; section = 'profile'; draft = newDraft();
         await load();
         options.openChat(bot.id);
@@ -627,6 +688,7 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
       const form = pane.querySelector<HTMLFormElement>('.bc-form');
       if (form) readDraft(form);
       draft = { ...draft, name: picked.name, purpose: picked.purpose, role: picked.role, avatar: picked.avatar, color: '', heartbeatMinutes: picked.heartbeatMinutes, suggestion: picked.id };
+      saveCreateDraft();
       nameError = ''; render(); pane.querySelector<HTMLElement>(`[data-suggestion="${picked.id}"]`)?.focus(); return;
     }
     const bot = detail?.bot;
@@ -648,7 +710,7 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
     if (bot && target.dataset.backupRemove) { patchBot({ backupModels: (bot.backupModels ?? []).filter((_, index) => index !== Number(target.dataset.backupRemove)) }); return; }
     const action = target.dataset.botsAction;
     if (moreOpen && action !== 'more') moreOpen = false;
-    if (action === 'new') { editing = 'new'; draft = newDraft(); nameError = ''; confirming = null; render(); pane.querySelector<HTMLInputElement>('input[name=name]')?.focus(); }
+    if (action === 'new') { editing = 'new'; draft = readCreateDraft() ?? newDraft(); nameError = ''; confirming = null; render(); pane.querySelector<HTMLInputElement>('input[name=name]')?.focus(); }
     else if (action === 'detail-retry') {
       if (!single || !selected || detail || loading) return;
       loading = true;

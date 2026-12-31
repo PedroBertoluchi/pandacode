@@ -14,6 +14,7 @@ import type { Project, Provider, ProviderModel, ProviderId, Session } from './ty
 export interface SchedulesSettingsOptions {
   intent?: { newForSession?: string; editScheduleId?: string };
   openThread(sessionId: string): void;
+  registerLeaveGuard?(guard: ((proceed: () => void) => boolean) | undefined): void;
 }
 
 type Filter = 'all' | 'agent' | 'user' | 'paused';
@@ -145,6 +146,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
       ${field('Stop after', '<span class="schedules-inline"><input type="number" class="schedules-max" min="1" step="1" aria-label="Stop after runs" placeholder="No limit"><span class="schedules-unit-label">runs</span></span>', 'schedules-stop')}
       <p class="schedules-preview" aria-live="polite"></p>
       <p class="schedules-form-error" role="alert" hidden></p>
+      <div class="schedules-discard" role="alertdialog" aria-label="Discard unsaved changes?" hidden><span>Discard unsaved changes?</span><button type="button" class="secondary-button" data-discard-yes>Discard changes</button><button type="button" class="primary-button" data-discard-no>Keep editing</button></div>
       <div class="schedules-actions"><button type="button" class="secondary-button" data-cancel>Cancel</button><button type="submit" class="primary-button">Save schedule</button></div>
     </form>
     <form class="schedules-workflow schedules-card" aria-label="Workflow" novalidate hidden>
@@ -159,6 +161,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
       ${field('Stop after', '<span class="schedules-inline"><input type="number" class="workflow-max" min="1" step="1" aria-label="Workflow stops after runs" placeholder="No limit"><span class="schedules-unit-label">passes</span></span>')}
       <p class="schedules-preview workflow-preview" aria-live="polite"></p>
       <p class="schedules-form-error" role="alert" hidden></p>
+      <div class="schedules-discard" role="alertdialog" aria-label="Discard unsaved changes?" hidden><span>Discard unsaved changes?</span><button type="button" class="secondary-button" data-discard-yes>Discard changes</button><button type="button" class="primary-button" data-discard-no>Keep editing</button></div>
       <div class="schedules-actions"><button type="button" class="secondary-button" data-cancel>Cancel</button><button type="submit" class="primary-button">Save workflow</button></div>
     </form>
     <p class="schedules-error" role="alert" hidden></p>
@@ -196,8 +199,73 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
   let editorFallbackMode: FallbackMode = 'inherit', editorFallbacks: AgentFallback[] = [];
   let defaultFallbacks: AgentFallback[] = [];
   let defaultSeed = '';
+  let editorSnapshot = '', flowSnapshot = '';
+  let pendingDiscard: { form: HTMLFormElement; run: () => void } | null = null;
   let loaded = false, disposed = false, busy = false, intent = options.intent, menu: (() => void) | undefined;
   const unsubscribes: (() => void)[] = [];
+
+  const snapshotEditor = (): string => JSON.stringify({
+    editing: editing?.id ?? null,
+    sessionId: thread.value,
+    title: title.value,
+    prompt: prompt.value,
+    kind,
+    every: every.value,
+    unit: unit.value,
+    time: time.value,
+    runAt: runAt.value,
+    days: [...days.querySelectorAll<HTMLElement>('[aria-pressed="true"]')].map(day => Number(day.dataset.day)),
+    watch: watch.value,
+    success: success.checked,
+    repeat,
+    maxRuns: maxRuns.value,
+    newTask: newTask.checked,
+    agent: agent.value,
+    agentModel: agentModel.value,
+    agentEffort: agentEffort.value,
+    fallbackMode: editorFallbackMode,
+    fallbacks: editorFallbacks,
+  });
+  const snapshotFlow = (): string => JSON.stringify({
+    name: flowName.value,
+    start,
+    time: flowTime.value,
+    at: flowAt.value,
+    watch: flowWatch.value,
+    success: flowSuccess.checked,
+    max: flowMax.value,
+    steps: readSteps(),
+  });
+  const editorDirty = (): boolean => !editor.hidden && snapshotEditor() !== editorSnapshot;
+  const flowDirty = (): boolean => !flow.hidden && snapshotFlow() !== flowSnapshot;
+  const clearDiscard = (form?: HTMLFormElement): void => {
+    if (form && pendingDiscard && pendingDiscard.form !== form) return;
+    const bar = (pendingDiscard?.form ?? editor).querySelector<HTMLElement>('.schedules-discard');
+    if (bar) bar.hidden = true;
+    flow.querySelector<HTMLElement>('.schedules-discard')!.hidden = true;
+    editor.querySelector<HTMLElement>('.schedules-discard')!.hidden = true;
+    pendingDiscard = null;
+  };
+  const askDiscard = (form: HTMLFormElement, run: () => void): void => {
+    clearDiscard();
+    pendingDiscard = { form, run };
+    const bar = form.querySelector<HTMLElement>('.schedules-discard')!;
+    bar.hidden = false;
+    bar.scrollIntoView({ block: 'nearest' });
+    bar.querySelector<HTMLButtonElement>('[data-discard-no]')?.focus();
+  };
+  const guardSwitch = (proceed: () => void): boolean => {
+    if (editorDirty()) { askDiscard(editor, proceed); return false; }
+    if (flowDirty()) { askDiscard(flow, proceed); return false; }
+    return true;
+  };
+  const onBeforeUnload = (event: BeforeUnloadEvent): void => {
+    if (!editorDirty() && !flowDirty()) return;
+    event.preventDefault();
+    event.returnValue = '';
+  };
+  window.addEventListener('beforeunload', onBeforeUnload);
+  options.registerLeaveGuard?.(guardSwitch);
 
   const showError = (cause: unknown) => { error.textContent = message(cause); error.hidden = false; };
   /** The harness a schedule is pinned to, by its display name; null when it keeps the thread's. */
@@ -547,14 +615,15 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     const fbNote = fbChain.length ? ` · fallback: ${formatChain(fbChain)}` : '';
     preview.textContent = `${input.newTask ? `Starts a new task each time, from ${quote(name)},` : `Sends to ${quote(name)}`} ${phrase(input, input.watchSessionId ? threadName(input.watchSessionId) : null)}${by ? ` on ${by}${effortNote}` : ''}${fbNote}${next ? ` · next: ${when(next)}` : ''}${stop}`;
   }
-  function openEditor(schedule: TaskSchedule | null, seed: Partial<ScheduleInput> = {}): void {
-    menu?.(); closeWorkflow(false);
+  function openEditor(schedule: TaskSchedule | null, seed: Partial<ScheduleInput> = {}, force = false): void {
+    if (!force && !guardSwitch(() => openEditor(schedule, seed, true))) return;
+    clearDiscard();
+    menu?.(); closeWorkflow(false, true);
     editing = schedule;
     const source: Partial<ScheduleInput> = schedule ? { ...schedule, runAt: schedule.kind === 'once' ? schedule.nextRunAt : null } : seed;
     const sessionId = source.sessionId && sessions.some(s => s.id === source.sessionId) ? source.sessionId : sessions[0]?.id ?? '';
     thread.innerHTML = sessionOptions(sessionId);
     renderAgents(source.agentProvider ?? '');
-    void renderAgentModels(source.agentProvider ?? '', source.agentModel ?? null, source.agentEffort ?? null).then(updatePreview);
     if (source.fallbackChain === null || source.fallbackChain === undefined) {
       editorFallbackMode = 'inherit';
       editorFallbacks = [];
@@ -579,11 +648,24 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     formError.hidden = true; editor.hidden = false; renderList();
     newTask.checked = Boolean(source.newTask);
     setKind(source.kind ?? 'weekdays'); syncNewTask();
+    editorSnapshot = snapshotEditor();
+    const baseline = JSON.parse(editorSnapshot) as Record<string, unknown>;
+    void renderAgentModels(source.agentProvider ?? '', source.agentModel ?? null, source.agentEffort ?? null).then(() => {
+      updatePreview();
+      if (editing === schedule && !editor.hidden && !disposed) {
+        // Match the async model/effort hydration in the baseline without erasing other user edits.
+        baseline.agentModel = agentModel.value;
+        baseline.agentEffort = agentEffort.value;
+        editorSnapshot = JSON.stringify(baseline);
+      }
+    });
     (sessionId ? prompt : thread).focus();
   }
-  function closeEditor(focus = true): void {
+  function closeEditor(focus = true, force = false): void {
     if (editor.hidden) return;
-    editor.hidden = true; editing = null; renderList();
+    if (!force && editorDirty()) { askDiscard(editor, () => closeEditor(focus, true)); return; }
+    clearDiscard(editor);
+    editor.hidden = true; editing = null; editorSnapshot = ''; renderList();
     if (focus) (create.hidden ? host.querySelector<HTMLElement>('[data-empty-new]') : create)?.focus();
   }
   /** Best-effort: the field a native refusal is about, so focus lands where the fix is. */
@@ -611,7 +693,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     try {
       await (editing ? schedulesApi.update(editing.id, input) : schedulesApi.create(input));
       if (disposed) return;
-      closeEditor(); await load();
+      closeEditor(true, true); await load();
     } catch (cause) { if (!disposed) fail(fieldFor(message(cause)), formError, message(cause)); }
     finally { busy = false; }
   }
@@ -656,8 +738,10 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     const rest = steps.slice(1).map(step => `then ${name(step.sessionId)}`).join(', ');
     flowPreview.textContent = `Starts ${name(steps[0]?.sessionId ?? '')} ${begin}${rest ? `, ${rest}` : ''}${steps.length > 1 ? `, each ${flowSuccess.checked ? 'when the previous step succeeds' : 'when the previous step ends'}` : ''}.`;
   }
-  function openWorkflow(): void {
-    menu?.(); closeEditor(false);
+  function openWorkflow(force = false): void {
+    if (!force && !guardSwitch(() => openWorkflow(true))) return;
+    clearDiscard();
+    menu?.(); closeEditor(false, true);
     flowName.value = ''; flowMax.value = ''; flowSuccess.checked = true; flowTime.value = '09:00';
     flowAt.value = localInput(Date.now() + 60 * 60_000);
     flowWatch.innerHTML = '';
@@ -665,11 +749,14 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     const first = sessions[0], second = sessions.find(s => s.projectId === first?.projectId && s.id !== first?.id);
     renderSteps([{ sessionId: first?.id ?? '', prompt: '' }, { sessionId: second?.id ?? '', prompt: '' }]);
     setStart('now');
+    flowSnapshot = snapshotFlow();
     flowName.focus();
   }
-  function closeWorkflow(focus = true): void {
+  function closeWorkflow(focus = true, force = false): void {
     if (flow.hidden) return;
-    flow.hidden = true; renderList();
+    if (!force && flowDirty()) { askDiscard(flow, () => closeWorkflow(focus, true)); return; }
+    clearDiscard(flow);
+    flow.hidden = true; flowSnapshot = ''; renderList();
     if (focus) (createFlow.hidden ? host.querySelector<HTMLElement>('[data-empty-new]') : createFlow)?.focus();
   }
   async function saveWorkflow(): Promise<void> {
@@ -694,7 +781,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
         catch (cause) { throw Object.assign(new Error(`Step ${index + 1}: ${message(cause)}`), { step: index }); }
       }
       if (disposed) return;
-      closeWorkflow(); await load();
+      closeWorkflow(true, true); await load();
     } catch (cause) {
       // All or nothing: a half-built chain would fire steps nobody asked for.
       await Promise.allSettled(created.map(id => schedulesApi.remove(id)));
@@ -880,10 +967,27 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
     if (target.closest('.schedules-new-workflow')) { openWorkflow(); return; }
     if (target.closest('.workflow-add')) { renderSteps([...readSteps(), { sessionId: '', prompt: '' }]); stepList.querySelector<HTMLElement>('.workflow-step:last-child select')!.focus(); return; }
     if (data('remove-step')) { const at = Number(data('remove-step')); renderSteps(readSteps().filter((_, index) => index !== at)); addStep.focus(); return; }
+    if (target.closest('[data-discard-yes]')) {
+      const next = pendingDiscard?.run;
+      clearDiscard();
+      next?.();
+      return;
+    }
+    if (target.closest('[data-discard-no]')) {
+      const form = pendingDiscard?.form;
+      clearDiscard();
+      form?.querySelector<HTMLElement>('textarea, input, select')?.focus();
+      return;
+    }
     if (target.closest('[data-cancel]')) { if (editor.contains(target)) closeEditor(); else closeWorkflow(); return; }
     const template = TEMPLATES.find(t => t.id === data('template'));
     if (template) { if (template.input) openEditor(null, template.input); else openWorkflow(); return; }
-    if (data('thread')) { options.openThread(data('thread')!); return; }
+    if (data('thread')) {
+      const threadId = data('thread')!;
+      if (!guardSwitch(() => options.openThread(threadId))) return;
+      options.openThread(threadId);
+      return;
+    }
     const schedule = schedules.find(s => s.id === target.closest<HTMLElement>('.schedule-row')?.dataset.id);
     const more = target.closest<HTMLElement>('[data-more]');
     if (schedule && more) { openMenu(more, schedule); return; }
@@ -900,8 +1004,12 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
   for (const [form, close, submit] of [[editor, closeEditor, save], [flow, closeWorkflow, saveWorkflow]] as const) {
     form.addEventListener('keydown', event => {
       if (isImeKey(event)) return;
-      // Escape closes the form, not Settings; ⌘/Ctrl Enter saves from a message box.
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
+      // Escape closes the form (or dismisses its discard prompt first), not Settings; ⌘/Ctrl Enter saves from a message box.
+      if (event.key === 'Escape') {
+        event.preventDefault(); event.stopPropagation();
+        if (pendingDiscard?.form === form) { clearDiscard(); form.querySelector<HTMLElement>('textarea, input, select')?.focus(); }
+        else close();
+      }
       else if (event.key === 'Enter' && event.target instanceof HTMLTextAreaElement && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void submit(); }
     });
   }
@@ -912,6 +1020,8 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
   void load();
   return () => {
     disposed = true; clearInterval(timer); menu?.();
+    window.removeEventListener('beforeunload', onBeforeUnload);
+    options.registerLeaveGuard?.(undefined);
     unsubscribes.forEach(stop => stop());
     host.replaceChildren();
   };

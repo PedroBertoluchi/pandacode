@@ -2,6 +2,7 @@ import { call, webMode } from './bridge';
 import { readLinks, writeLink, type BtwLink } from './btw';
 import { errorText } from './error-text';
 import { onQueueReorder, type QueueEdit, type HoldReason, type QueuedMessage } from './message-queue';
+const queueEditDraftKey = (sessionId: string): string => `ui:queue-edit:${sessionId}`;
 import { remoteStart } from './remote-target';
 import { limitActive } from './usage-limit';
 import type { PromptAttachment } from './attachments';
@@ -29,7 +30,7 @@ export interface QueueState {
   queueHolds: Map<string, HoldReason>;
   queueBusy: Set<string>;
   queueEditing: Map<string, QueueEdit>;
-  drafts: { reclaim(id: string): void };
+  drafts: { reclaim(id: string): void; get?(key: string): string | undefined; set?(key: string, value: string): void; delete?(key: string): boolean };
 }
 
 /** What queue operations need from the workspace (src/main.ts). */
@@ -101,8 +102,25 @@ export function createQueueOps(d: QueueDeps) {
     }
     if (entries.length) state.queues.set(id, entries);
     else state.queues.delete(id);
-    const editing = state.queueEditing.get(id);
-    if (editing && !entries.some(item => item.id === editing.id)) state.queueEditing.delete(id);
+    let editing = state.queueEditing.get(id);
+    if (!editing && state.drafts.get) {
+      const raw = state.drafts.get(queueEditDraftKey(id));
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw) as Partial<QueueEdit>;
+          if (typeof parsed.id === 'string' && typeof parsed.text === 'string' && entries.some(item => item.id === parsed.id)) {
+            editing = { id: parsed.id, text: parsed.text };
+            state.queueEditing.set(id, editing);
+          } else {
+            state.drafts.delete?.(queueEditDraftKey(id));
+          }
+        } catch { state.drafts.delete?.(queueEditDraftKey(id)); }
+      }
+    }
+    if (editing && !entries.some(item => item.id === editing.id)) {
+      state.queueEditing.delete(id);
+      state.drafts.delete?.(queueEditDraftKey(id));
+    }
     reconcileRestartQueue(id, entries);
     d.btw().event(id, 'queue');
     // The mutation's result can omit an agent follow-up that the invalidated read was about to show.
@@ -392,7 +410,10 @@ export function createQueueOps(d: QueueDeps) {
     const original = edit.text, text = original.trim();
     await mutateQueue(s.id, () => call<QueuedMessage>('queue_update', { id: entry.id, text, attachments: entry.attachments, attended: true }),
       updated => queueOf(s.id).map(item => item.id === entry.id ? updated : item));
-    if (state.queueEditing.get(s.id) === edit && edit.text === original) state.queueEditing.delete(s.id);
+    if (state.queueEditing.get(s.id) === edit && edit.text === original) {
+      state.queueEditing.delete(s.id);
+      state.drafts.delete?.(queueEditDraftKey(s.id));
+    }
     refreshComposer(s);
   }
   /** Redraws the composer that shows `s`: the main one, or the By the way panel's. */
@@ -413,12 +434,28 @@ export function createQueueOps(d: QueueDeps) {
     if (action === 'queue-send-now') return sendQueuedNow(s, id);
     if (action === 'queue-edit') {
       const entry = queueOf(s.id).find(item => item.id === id); if (!entry) return;
-      state.queueEditing.set(s.id, { id, text: entry.text });
+      const existing = state.queueEditing.get(s.id);
+      if (existing && existing.id !== id) {
+        const previous = queueOf(s.id).find(item => item.id === existing.id);
+        if (previous && existing.text !== previous.text) {
+          d.notify('Save or cancel your current queue edit first.');
+          const active = s.id === state.sessionId
+            ? document.querySelector<HTMLTextAreaElement>('#composer .queue-edit')
+            : document.querySelector<HTMLTextAreaElement>(`.btw-above .queue-edit[data-queue-session="${CSS.escape(s.id)}"]`);
+          active?.focus();
+          return;
+        }
+      }
+      if (existing?.id !== id) {
+        const next = { id, text: entry.text };
+        state.queueEditing.set(s.id, next);
+        state.drafts.set?.(queueEditDraftKey(s.id), JSON.stringify(next));
+      }
       refreshComposer(s);
       if (s.id === state.sessionId) document.querySelector<HTMLTextAreaElement>('#composer .queue-edit')?.focus();
       return;
     }
-    if (action === 'queue-cancel') { state.queueEditing.delete(s.id); refreshComposer(s); return dispatchQueue(s.id); }
+    if (action === 'queue-cancel') { state.queueEditing.delete(s.id); state.drafts.delete?.(queueEditDraftKey(s.id)); refreshComposer(s); return dispatchQueue(s.id); }
     if (action === 'queue-save') return saveQueueEdit(s);
     if (action === 'queue-remove') {
       await mutateQueue(s.id, () => call('queue_remove', { id }), () => queueOf(s.id).filter(item => item.id !== id));

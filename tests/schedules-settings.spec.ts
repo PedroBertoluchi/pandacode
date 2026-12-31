@@ -128,6 +128,13 @@ test('schedules editor shows the interval hint, refuses two minutes and an empty
   await expect(editor(page).getByRole('alert')).toHaveText('Intervals are 5 minutes to 7 days.');
   await expect(every).toBeFocused();
   await editor(page).getByRole('textbox', { name: 'Message', exact: true }).press('Escape');
+  const confirm = editor(page).getByRole('alertdialog', { name: 'Discard unsaved changes?' });
+  await expect(confirm).toBeVisible();
+  await expect(confirm.getByRole('button', { name: 'Keep editing' })).toBeFocused();
+  await confirm.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(editor(page).getByRole('textbox', { name: 'Message', exact: true })).toHaveValue('Ping');
+  await editor(page).getByRole('textbox', { name: 'Message', exact: true }).press('Escape');
+  await confirm.getByRole('button', { name: 'Discard changes' }).click();
   await expect(editor(page)).toBeHidden();
   await expect(region(page)).toBeVisible();
   await expect(panel(page).getByRole('button', { name: 'New schedule', exact: true })).toBeFocused();
@@ -205,6 +212,7 @@ test('thread pickers for followed threads stay in the project and skip the threa
   await expect(editor(page).locator('.schedules-preview')).toHaveText('Pick a thread to follow.');
   await expect(editor(page).getByRole('button', { name: 'Only the next time', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await editor(page).getByRole('textbox', { name: 'Message', exact: true }).press('Escape');
+  await editor(page).getByRole('button', { name: 'Discard changes' }).click();
 
   await panel(page).getByRole('button', { name: 'New workflow', exact: true }).click();
   const flow = panel(page).getByRole('form', { name: 'Workflow', exact: true });
@@ -277,6 +285,8 @@ test('a refused workflow step shows inline and leaves no partial chain', async (
   await expect(flow.getByRole('alert')).toHaveText('Step 2: This would make a loop.');
   await expect(flow).toBeVisible();
   await flow.getByRole('textbox', { name: 'Step 1 message' }).press('Escape');
+  await expect(flow.getByRole('alertdialog', { name: 'Discard unsaved changes?' })).toBeVisible();
+  await flow.getByRole('button', { name: 'Discard changes' }).click();
   await expect(panel(page).locator('.schedule-row')).toHaveCount(before);
 });
 
