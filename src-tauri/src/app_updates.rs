@@ -1,7 +1,7 @@
 //! PandaCode's own updates.
 //!
 //! The webview schedules updates and Rust owns installs for both desktop and phone. The page
-//! (`src/app-updates.ts`): it checks GitHub Releases at launch and every six hours, downloads a
+//! (`src/app-updates.ts`): it checks GitHub Releases at launch and every 15 minutes, downloads a
 //! newer version in the background and requests an install once nothing is running. Rust
 //! owns the half a paired phone needs (docs/remote-access.md, "Updates"): whether an update is
 //! waiting, whether this copy can install over itself, a restart in flight, and the last check's

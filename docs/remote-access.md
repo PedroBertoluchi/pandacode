@@ -1670,7 +1670,7 @@ A paired phone can see the computer's PandaCode version and ask it to update and
 computer left running does not stay a release behind because nobody is at its keyboard.
 `host.hello` already carries `appVersion`; `host.updateStatus` adds whether an update is waiting,
 whether this copy can install one, and the last check's failure. The automatic check stays where it
-was: `src/app-updates.ts` in the desktop window still checks at launch and every six hours and
+was: `src/app-updates.ts` in the desktop window still checks at launch and every 15 minutes and
 publishes what it found through `app_update_publish`, so a phone reads a check the desktop already
 made without a second request to GitHub. `host.checkUpdate` and `host.updateAndRestart` are the two
 calls that need the network or change the machine; both need **Full access for remote tasks** turned
