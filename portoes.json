@@ -351,6 +351,27 @@
       ],
       "comando": "node --test scripts/release/ci-startup-smoke.test.mjs scripts/release/verify-publish.test.mjs",
       "teste": "scripts/release/verify-publish.test.mjs::an unsigned fork release publishes without updater files and warns about a missing SBOM"
+    },
+    {
+      "nome": "texto-nao-se-perde",
+      "arquivos": [
+        "mobile/src/app/_layout.tsx",
+        "mobile/src/app/rooms.tsx",
+        "mobile/src/store/draft-persist.ts",
+        "mobile/src/store/draft.ts",
+        "mobile/src/store/local.ts",
+        "src/bots.ts",
+        "src/github.ts",
+        "src/launch-restore.ts",
+        "src/main.ts",
+        "src/message-queue-ops.ts",
+        "src/recipes.ts",
+        "src/schedules-settings.css",
+        "src/schedules-settings.ts",
+        "src/settings.ts"
+      ],
+      "comando": "node --test mobile/tests/draft-persist.test.ts && npx playwright test --max-failures=1 tests/texto-nao-se-perde.spec.ts -g \"P0-3\" --workers=1 --retries=0",
+      "teste": "tests/texto-nao-se-perde.spec.ts::P0-3: Schedules editor e workflow confirmam descarte em Escape, Cancel, trocar e sair de Settings"
     }
   ],
   "preparo": "npm ci --no-audit --no-fund && npm --prefix mobile ci --no-audit --no-fund"
