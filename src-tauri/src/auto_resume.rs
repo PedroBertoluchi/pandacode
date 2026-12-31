@@ -14,6 +14,7 @@ mod network;
 
 const NETWORK: &str = "network";
 const NETWORK_ATTEMPTS: u32 = 8;
+const NETWORK_TOTAL: u32 = 20;
 const PROMPT: &str = "PandaCode restarted in the middle of this turn (update or recovery). Continue where you left off. Check what is already done. Never repeat external actions. If an outcome is uncertain, stop and ask.";
 
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS turn_recovery(
@@ -124,7 +125,8 @@ fn pending(store: &Store, sid: &str) -> crate::Result<Option<Ticket>> {
         AND s.stop_requested=0 AND s.archived=0 AND s.draft=0 AND s.task_stage<>'completed'
         AND s.remote_device IS NULL AND s.cloud IS NULL AND s.goal_state IS NULL AND s.limited_at IS NULL
         AND s.pandaos_install_locked=0 AND r.stamp>=?2 AND s.status='error'
-        AND (r.phase IN ('memory','disconnect','exit') AND r.attempts<2 OR r.phase='network' AND r.attempts<?3)
+        AND (r.phase IN ('memory','disconnect','exit') AND r.attempts<2 OR r.phase='network' AND r.attempts<?3
+            AND (SELECT count(*) FROM messages WHERE session_id=?1 AND id>r.turn AND role='system' AND content LIKE ?4||'. Resuming %')<?5)
         AND EXISTS(SELECT 1 FROM messages WHERE session_id=?1 AND id=r.turn AND role='user')
         AND NOT EXISTS(SELECT 1 FROM messages WHERE session_id=?1 AND id>r.turn AND CASE r.phase WHEN 'network' THEN role='user' AND created_at>r.stamp
             ELSE role NOT IN ('assistant','thinking','changes','error','system') END)
@@ -137,7 +139,7 @@ fn pending(store: &Store, sid: &str) -> crate::Result<Option<Ticket>> {
         AND NOT EXISTS(SELECT 1 FROM architect_team_meta WHERE session_id=?1)
         AND NOT EXISTS(SELECT 1 FROM machine_threads WHERE session_id=?1)
         AND (r.phase='network' OR NOT EXISTS(SELECT 1 FROM task_schedule_runs WHERE session_id=?1 AND at>=(SELECT created_at FROM messages WHERE id=r.turn)))",
-        params![sid,now()-RECENT_MS,NETWORK_ATTEMPTS], |r| Ok(Ticket { turn:r.get(0)?,last:r.get(1)?,attempts:r.get(2)?,phase:r.get(3)?,stamp:r.get(4)?,provider:r.get(5)?,account:r.get(6)? }))
+        params![sid,now()-RECENT_MS,NETWORK_ATTEMPTS,cause_text(NETWORK),NETWORK_TOTAL], |r| Ok(Ticket { turn:r.get(0)?,last:r.get(1)?,attempts:r.get(2)?,phase:r.get(3)?,stamp:r.get(4)?,provider:r.get(5)?,account:r.get(6)? }))
         .optional().map_err(|e|e.to_string())
         .map(|ticket| ticket.filter(|ticket| ticket.account == account(sid,&ticket.provider)))
 }

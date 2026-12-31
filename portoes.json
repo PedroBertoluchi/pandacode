@@ -74,6 +74,26 @@
       }
     },
     {
+      "nome": "privacy",
+      "superficie": "web",
+      "arquivos": [
+        "website/src/pages/privacy.astro",
+        "website/src/style.css"
+      ],
+      "estados": {
+        "sucesso": true,
+        "carregando": {
+          "naoSeAplica": "Pagina de texto gerada em HTML pronto; nao busca nada depois de abrir."
+        },
+        "vazio": {
+          "naoSeAplica": "Pagina de texto fixo; nao ha lista nem dado que possa faltar."
+        },
+        "erro": {
+          "naoSeAplica": "Pagina de texto fixo; nao tem formulario nem pedido que possa falhar."
+        }
+      }
+    },
+    {
       "nome": "sidebar",
       "arquivos": [
         "src/redesign/sidebar.css"
@@ -181,6 +201,15 @@
       ],
       "comando": "npx playwright test --max-failures=1 tests/turn-card/recovery-wait.spec.ts",
       "teste": "tests/turn-card/recovery-wait.spec.ts::a failed turn waiting to resume keeps Stop and Esc, which cancel it"
+    },
+    {
+      "nome": "menu-do-site-sem-cobrir-a-marca",
+      "arquivos": [
+        "website/src/pages/privacy.astro",
+        "website/src/style.css"
+      ],
+      "comando": "npx playwright test tests/site-nav.spec.ts",
+      "teste": "tests/site-nav.spec.ts::the site header keeps its links clear of the logo and the download button"
     },
     {
       "nome": "tempos-na-barra-lateral",

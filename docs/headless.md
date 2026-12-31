@@ -28,7 +28,7 @@ would normally do are done natively in `src-tauri/src/headless.rs`:
 | Pull-request links | frontend after each run | native `github_detect_pull_request` after each run |
 | Usage-limit resumes | frontend timer | native 60 s check (`Store::due_limit_resumes`) |
 | App-action tools (`pandacode_run_project`, `pandacode_preview_file`, `open_*`) | open in the window | refused with "headless host" so agents fail fast |
-| Updates | checked every 6 h, may relaunch | never (no updater; update by reinstalling) |
+| Updates | checked every 15 minutes, may relaunch | never (no updater; update by reinstalling) |
 
 Turn checks are desktop-only (they are opt-in and off by default). Browser-dependent work
 (Jev, the built-in browser) is unavailable on a headless host.
