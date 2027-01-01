@@ -123,8 +123,8 @@ html[data-theme] .workspace>.inspector .inspector-tabs:has(>.inspector-tab:not([
 .run-timing-panel{--timing-tool:var(--ds-warn);--timing-agent:var(--ds-info);--timing-decision:var(--ds-tone-team,var(--text));--timing-other:var(--muted);padding:16px;color:var(--text)}
 .run-timing-total{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
 .run-timing-total span{color:var(--muted)}
-.run-timing-total strong{font-size:1.5em;font-variant-numeric:tabular-nums}
-.run-timing-meter{display:flex;height:6px;margin:12px 0;overflow:hidden;border-radius:999px;background:var(--ds-card-inner);color:var(--timing-other)}
+.run-timing-total .run-timing-sum{color:var(--text);font-size:var(--type-title);font-weight:var(--type-title-weight);line-height:var(--type-title-leading);letter-spacing:var(--tracking-tight);font-variant-numeric:tabular-nums}
+.run-timing-meter{display:flex;height:6px;margin:12px 0;overflow:hidden;border-radius:var(--radius-full);background:var(--ds-card-inner);color:var(--timing-other)}
 .run-timing-meter span{min-width:0;flex-basis:0;background:currentColor}
 .run-timing-panel [data-timing-phase="tool"]{color:var(--timing-tool)}
 .run-timing-panel [data-timing-phase="model"]{color:var(--timing-agent)}

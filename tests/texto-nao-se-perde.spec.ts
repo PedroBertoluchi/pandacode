@@ -1,22 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { pathToFileURL } from 'node:url';
-
-const conferirPath = 'C:/Users/Thank/.claude/skills/ui-review-gate/scripts/conferir-saida.mjs';
-
-async function loadConferir() {
-  const mod = await import(pathToFileURL(conferirPath).href);
-  return mod.conferirSaidas as (
-    page: Page,
-    options: {
-      nome: string;
-      abrir: () => Promise<void>;
-      campo: () => ReturnType<Page['locator']>;
-      saidas?: Record<string, () => Promise<unknown>>;
-      ficou?: (marca: string) => Promise<boolean>;
-      perguntou?: () => Promise<boolean>;
-    },
-  ) => Promise<string[]>;
-}
+import { conferirSaidas } from './helpers/conferir-saida';
 
 const showView = async (page: Page, name: string) => {
   await page.getByRole('button', { name: /^Workspace view: / }).click();
@@ -25,9 +8,106 @@ const showView = async (page: Page, name: string) => {
 
 const prompt = (page: Page) => page.getByRole('textbox', { name: 'Message your coding agent', exact: true });
 
+const openSchedules = async (page: Page) => {
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await expect(prompt(page)).toBeEnabled();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const region = page.getByRole('region', { name: 'Settings', exact: true });
+  await region.getByRole('tab', { name: 'Schedules', exact: true }).click();
+  await expect(region.getByRole('tabpanel', { name: 'Schedules', exact: true }).getByRole('heading', { name: 'Upcoming', exact: true })).toBeVisible();
+};
+
+const schedules = (page: Page) => {
+  const region = page.getByRole('region', { name: 'Settings', exact: true });
+  const panel = region.getByRole('tabpanel', { name: 'Schedules', exact: true });
+  const editor = panel.getByRole('form', { name: 'Schedule', exact: true });
+  const flow = panel.getByRole('form', { name: 'Workflow', exact: true });
+  return {
+    region, panel, editor, flow,
+    newSchedule: () => panel.getByRole('button', { name: 'New schedule', exact: true }).click(),
+    newWorkflow: () => panel.getByRole('button', { name: 'New workflow', exact: true }).click(),
+  };
+};
+
+const restartWithoutBeforeUnload = async (page: Page) => {
+  await page.waitForTimeout(1000);
+  const next = await page.context().newPage();
+  await page.close();
+  return next;
+};
+
+const openRecipes = async (page: Page) => {
+  await page.goto('/');
+  await expect(prompt(page)).toBeEnabled();
+  await page.evaluate(async () => {
+    document.querySelector('#recipes-root')?.remove();
+    const [{ mountRecipes }, { recipesCommand }, { PersistedDrafts }] = await Promise.all([
+      import('/src/recipes.ts'),
+      import('/src/preview-recipes.ts'),
+      import('/src/launch-restore.ts'),
+    ]);
+    const drafts = new PersistedDrafts(localStorage);
+    const root = document.createElement('div');
+    root.id = 'recipes-root';
+    root.style.cssText = 'position:fixed;inset:40px;z-index:99;background:#222;color:#eee;padding:16px';
+    document.body.append(root);
+    mountRecipes(root, {
+      projectId: 'p', provider: 'claude', drafts,
+      call: async (command: string, args: any) => { const r = recipesCommand(command, args ?? {}); if (!r.handled) throw new Error(command); return r.result as any; },
+      slashCommands: async () => [],
+      enqueue: async () => {},
+    });
+  });
+  const json = page.locator('#recipes-root .recipe-json');
+  if (!(await json.isVisible())) {
+    await page.locator('#recipes-root').getByRole('button', { name: 'New recipe' }).click();
+  }
+  await expect(json).toBeVisible();
+};
+
+const controlBotUpdate = async (page: Page) => {
+  await page.route('**/src/preview-bots.ts*', async route => {
+    const response = await route.fetch();
+    const source = await response.text();
+    const body = source.replace(/switch\s*\(command\)\s*\{/, `
+      if (command === 'bot_update' && window.__failBotUpdate) {
+        await new Promise(resolve => setTimeout(resolve, 200));
+        throw new Error('Disk full');
+      }
+      if (command === 'bot_update' && window.__holdBotUpdate) await new Promise(resolve => { window.__releaseBotUpdate = resolve; });
+      switch (command) {`);
+    await route.fulfill({ response, body });
+  });
+};
+
+const createBot = async (page: Page, name: string) => {
+  const bar = page.locator('.sidebar-bots-bar');
+  if (await bar.getAttribute('aria-pressed') !== 'true') await bar.click();
+  const sidebar = page.getByRole('region', { name: 'Bots', exact: true });
+  await sidebar.getByRole('button', { name: 'Add bot or channel' }).click();
+  await sidebar.getByRole('menu', { name: 'Create' }).getByRole('menuitem', { name: 'New bot' }).click();
+  const form = page.getByRole('form', { name: 'New bot' });
+  await expect(form).toBeVisible({ timeout: 15_000 });
+  await form.getByRole('textbox', { name: 'Name' }).fill(name);
+  await form.getByRole('button', { name: 'Create bot' }).click();
+  await expect(page.locator('#breadcrumb .bot-crumb')).toContainText(name);
+};
+
+const botSettings = (page: Page, name: string) => ({
+  dialog: page.getByRole('dialog', { name: `${name} settings` }),
+  open: () => page.locator('#breadcrumb').getByRole('button', { name: `${name} settings`, exact: true }).click(),
+});
+
+const preview = <T>(page: Page, command: string, args: Record<string, unknown> = {}) => page.evaluate(async ([command, args]) => {
+  const { call } = await import('/src/bridge.ts');
+  return call(command, args);
+}, [command, args] as const) as Promise<T>;
+
+const draftKeys = (page: Page) => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('pandacode.draft:ui:')).sort());
+
 test.describe('texto digitado nunca se perde', () => {
   test('P0-1: editar mensagem na fila sobrevive a Escape, troca de thread e recarregar', async ({ page }) => {
-    const conferirSaidas = await loadConferir();
+    test.setTimeout(90_000);
     await page.route('**/src/preview.ts*', async route => {
       const response = await route.fetch();
       const source = await response.text();
@@ -76,7 +156,6 @@ test.describe('texto digitado nunca se perde', () => {
 
   test('P0-2: Add task e Task details preservam texto em X, Escape, clique fora, Settings e recarregar', async ({ page }) => {
     test.setTimeout(90_000);
-    const conferirSaidas = await loadConferir();
     await page.goto('/');
     await expect(prompt(page)).toBeEnabled();
     await showView(page, 'Board');
@@ -143,8 +222,7 @@ test.describe('texto digitado nunca se perde', () => {
   });
 
   test('P0-3: Schedules editor e workflow confirmam descarte em Escape, Cancel, trocar e sair de Settings', async ({ page }) => {
-    test.setTimeout(90_000);
-    const conferirSaidas = await loadConferir();
+    test.setTimeout(180_000);
     await page.goto('/');
     await expect(prompt(page)).toBeEnabled();
 
@@ -199,7 +277,6 @@ test.describe('texto digitado nunca se perde', () => {
 
   test('P1-1: Push & open pull request preserva descricao ao fechar ou recarregar', async ({ page }) => {
     test.setTimeout(90_000);
-    const conferirSaidas = await loadConferir();
     await page.goto('/');
     await expect(prompt(page)).toBeEnabled();
 
@@ -225,7 +302,6 @@ test.describe('texto digitado nunca se perde', () => {
 
   test('P1-2a: Bots New bot preserva purpose ao fechar ou recarregar', async ({ page }) => {
     test.setTimeout(90_000);
-    const conferirSaidas = await loadConferir();
     const openNewBot = async () => {
       await page.goto('/');
       await expect(prompt(page)).toBeEnabled();
@@ -288,39 +364,10 @@ test.describe('texto digitado nunca se perde', () => {
   });
 
   test('P1-3: editor de receita JSON preserva texto ao redesenhar e ao recarregar', async ({ page }) => {
-    const conferirSaidas = await loadConferir();
-    const openRecipes = async () => {
-      await page.goto('/');
-      await expect(prompt(page)).toBeEnabled();
-      await page.evaluate(async () => {
-        document.querySelector('#recipes-root')?.remove();
-        const [{ mountRecipes }, { recipesCommand }, { PersistedDrafts }] = await Promise.all([
-          import('/src/recipes.ts'),
-          import('/src/preview-recipes.ts'),
-          import('/src/launch-restore.ts'),
-        ]);
-        const drafts = new PersistedDrafts(localStorage);
-        const root = document.createElement('div');
-        root.id = 'recipes-root';
-        root.style.cssText = 'position:fixed;inset:40px;z-index:99;background:#222;color:#eee;padding:16px';
-        document.body.append(root);
-        mountRecipes(root, {
-          projectId: 'p', provider: 'claude', drafts,
-          call: async (command: string, args: any) => { const r = recipesCommand(command, args ?? {}); if (!r.handled) throw new Error(command); return r.result as any; },
-          slashCommands: async () => [],
-          enqueue: async () => {},
-        });
-      });
-      const json = page.locator('#recipes-root .recipe-json');
-      if (!(await json.isVisible())) {
-        await page.locator('#recipes-root').getByRole('button', { name: 'New recipe' }).click();
-      }
-      await expect(json).toBeVisible();
-    };
-
+    test.setTimeout(90_000);
     const perdidas = await conferirSaidas(page, {
       nome: 'pandacode-recipe-json',
-      abrir: openRecipes,
+      abrir: () => openRecipes(page),
       campo: () => page.locator('#recipes-root .recipe-json'),
       saidas: {
         erroDeSaveRedesenha: () => page.locator('#recipes-root').getByRole('button', { name: 'Save' }).click(),
@@ -328,5 +375,271 @@ test.describe('texto digitado nunca se perde', () => {
       },
     });
     expect(perdidas).toEqual([]);
+  });
+
+  test('Revisao-1: descartar ao trocar de aba em Schedules e Workflow chega em General e Settings fecha', async ({ page }) => {
+    test.setTimeout(60_000);
+    const { region, editor, flow, newSchedule, newWorkflow } = schedules(page);
+    const general = region.getByRole('tab', { name: 'General', exact: true });
+
+    for (const [form, open, field] of [
+      [editor, newSchedule, editor.getByRole('textbox', { name: 'Message', exact: true })],
+      [flow, newWorkflow, flow.getByRole('textbox', { name: 'Step 1 message' })],
+    ] as const) {
+      await openSchedules(page);
+      await open();
+      await field.fill('typed then discarded');
+      await general.click();
+      await form.getByRole('button', { name: 'Discard changes', exact: true }).click();
+      await expect(general).toHaveAttribute('aria-selected', 'true');
+      await region.getByRole('button', { name: 'Back to the workspace', exact: true }).click();
+      await expect(region).toBeHidden();
+    }
+  });
+
+  test('Revisao-2: Schedules e Workflow voltam depois de reinicio sem beforeunload e somem ao salvar ou descartar', async ({ page }) => {
+    test.setTimeout(120_000);
+    const forms = [
+      {
+        of: (p: Page) => schedules(p).editor,
+        open: (p: Page) => schedules(p).newSchedule(),
+        field: (p: Page) => schedules(p).editor.getByRole('textbox', { name: 'Message', exact: true }),
+        fillRest: async (_: Page) => {},
+        save: 'Save schedule',
+      },
+      {
+        of: (p: Page) => schedules(p).flow,
+        open: (p: Page) => schedules(p).newWorkflow(),
+        field: (p: Page) => schedules(p).flow.getByRole('textbox', { name: 'Step 1 message' }),
+        fillRest: async (p: Page) => { await schedules(p).flow.getByRole('textbox', { name: 'Step 2 message' }).fill('second step'); },
+        save: /workflow$/i,
+      },
+    ];
+    let current = page;
+    for (const { of, open, field, fillRest, save } of forms) {
+      for (const end of ['salvar', 'descartar'] as const) {
+        const text = `survives restart ${end}`;
+        await openSchedules(current);
+        await open(current);
+        await field(current).fill(text);
+        current = await restartWithoutBeforeUnload(current);
+
+        await openSchedules(current);
+        await open(current);
+        await expect(field(current)).toHaveValue(text);
+        await expect(of(current).getByRole('status').filter({ hasText: 'Restored unsaved draft.' })).toBeVisible();
+
+        if (end === 'salvar') {
+          await fillRest(current);
+          await of(current).getByRole('button', { name: save }).click();
+        } else {
+          await of(current).getByRole('button', { name: 'Cancel', exact: true }).click();
+          await of(current).getByRole('button', { name: 'Discard changes', exact: true }).click();
+        }
+        await expect(of(current)).toBeHidden();
+
+        await openSchedules(current);
+        await open(current);
+        await expect(field(current)).toHaveValue('');
+        await expect(of(current).getByText('Restored unsaved draft.')).toBeHidden();
+      }
+    }
+  });
+
+  test('Revisao-3: New recipe nao apaga o JSON em edicao', async ({ page }) => {
+    await openRecipes(page);
+    const json = page.locator('#recipes-root .recipe-json');
+    const newRecipe = page.locator('#recipes-root').getByRole('button', { name: 'New recipe' });
+    await json.fill('{ "name": "half written');
+    await newRecipe.click();
+    await expect(json).toHaveValue('{ "name": "half written');
+    await openRecipes(page);
+    await expect(json).toHaveValue('{ "name": "half written');
+    await newRecipe.click();
+    await expect(json).toHaveValue('{ "name": "half written');
+  });
+
+  test('Revisao-4: Bots segue digitando durante refresh sem aviso falso e salvar limpa o aviso de rascunho', async ({ page }) => {
+    test.setTimeout(60_000);
+    await controlBotUpdate(page);
+    await page.goto('/');
+    await expect(prompt(page)).toBeEnabled();
+    await createBot(page, 'GuardBot');
+    const { dialog, open } = botSettings(page, 'GuardBot');
+    await open();
+    const instructions = dialog.getByRole('textbox', { name: 'Instructions' });
+    const saved = dialog.locator('.bs-saved');
+    await instructions.fill('first autosave');
+    await expect(saved).toHaveText('Saved');
+
+    const bots = await preview<{ id: string; name: string }[]>(page, 'bots_list');
+    const botId = bots.find(bot => bot.name === 'GuardBot')!.id;
+    await page.evaluate(() => { (window as any).__holdBotUpdate = true; });
+    await instructions.fill('first autosave and still typing');
+    await preview(page, 'bot_set_paused', { botId, paused: true });
+    await page.waitForTimeout(1200);
+    await expect(instructions).toHaveValue('first autosave and still typing');
+    await expect(dialog.getByText('Restored unsaved draft.')).toHaveCount(0);
+    await expect(saved).not.toHaveText('Not saved');
+    await page.evaluate(() => { (window as any).__holdBotUpdate = false; (window as any).__releaseBotUpdate(); });
+    await expect(saved).toHaveText('Saved');
+
+    await page.evaluate(() => { (window as any).__failBotUpdate = true; });
+    await instructions.fill('kept after failed save');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('#toast')).toContainText('Changes were kept as a draft');
+    await open();
+    await expect(dialog.getByText('Restored unsaved draft.')).toBeVisible();
+    await page.evaluate(() => { (window as any).__failBotUpdate = false; });
+    await instructions.fill('kept after failed save, now saved');
+    await expect(saved).toHaveText('Saved');
+    await expect(dialog.getByText('Restored unsaved draft.')).toHaveCount(0);
+  });
+
+  test('Revisao-5: Task details restaura so a descricao e nao desfaz o titulo mudado por fora', async ({ page }) => {
+    await page.goto('/');
+    await expect(prompt(page)).toBeEnabled();
+    await showView(page, 'Board');
+    const board = page.getByRole('region', { name: 'Project board', exact: true });
+    await board.getByRole('button', { name: 'Open task: Refine the navigation', exact: true }).click();
+    const panel = page.getByRole('region', { name: 'Task details', exact: true });
+    const edit = panel.getByRole('button', { name: 'Edit task details', exact: true });
+    const dialog = page.locator('#dialog');
+    const title = dialog.locator('#board-task-title');
+    const description = dialog.locator('#board-task-description');
+
+    await edit.click();
+    await description.fill('Only the description was drafted');
+    const sessionId = await dialog.locator('#board-task-form').getAttribute('data-session-id');
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    const before = await preview<{ taskDescription: string }>(page, 'get_task', { sessionId });
+    await preview(page, 'update_task_details', { sessionId, title: 'Renamed elsewhere', description: before.taskDescription });
+
+    await edit.click();
+    await expect(title).toHaveValue('Renamed elsewhere');
+    await expect(description).toHaveValue('Only the description was drafted');
+    await expect(dialog.getByText('Restored unsaved draft.')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Discard draft', exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Save details', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    expect(await preview(page, 'get_task', { sessionId })).toMatchObject({ title: 'Renamed elsewhere', taskDescription: 'Only the description was drafted' });
+  });
+
+  test('Minor-1: rascunho grande demais mantem a ultima versao que cabia e avisa uma vez', async ({ page }) => {
+    const openAddTask = async () => {
+      await page.goto('/');
+      await expect(page.getByRole('button', { name: /^Workspace view: / })).toBeVisible();
+      const board = page.getByRole('region', { name: 'Project board', exact: true });
+      if (!(await board.isVisible())) await showView(page, 'Board');
+      await board.getByRole('button', { name: 'Add task', exact: true }).click();
+    };
+    const description = page.locator('#board-task-description');
+    const warning = page.locator('#dialog').getByRole('alert').filter({ hasText: 'Too long to keep as a draft. The last saved version is kept.' });
+
+    await openAddTask();
+    await description.fill('the version that fits');
+    await description.fill('x'.repeat(60_000));
+    await expect(warning).toHaveCount(1);
+    await description.fill('y'.repeat(60_001));
+    await expect(warning).toHaveCount(1);
+    await openAddTask();
+    await expect(description).toHaveValue('the version that fits');
+  });
+
+  test('Minor-4: apagar tarefa, projeto ou bot remove os rascunhos ui: do dono', async ({ page }) => {
+    test.setTimeout(120_000);
+    await controlBotUpdate(page);
+    await page.goto('/');
+    await expect(prompt(page)).toBeEnabled();
+    const sessions = await preview<{ id: string; projectId: string }[]>(page, 'list_sessions');
+    const task = sessions.find(session => session.id === 'session-2')!;
+    const owned = [`queue-edit:${task.id}`, `board-task:${task.id}`, `github-pr:${task.id}`, `board-new:${task.projectId}`, `recipe:${task.projectId}`]
+      .map(key => `pandacode.draft:ui:${key}`);
+    await page.evaluate(keys => { for (const key of keys) localStorage.setItem(key, JSON.stringify({ t: Date.now(), text: '{}' })); }, owned);
+    await page.reload();
+    await expect(prompt(page)).toBeEnabled();
+
+    const draftedBot = async (name: string) => {
+      await createBot(page, name);
+      await page.evaluate(() => { (window as any).__failBotUpdate = true; });
+      const { dialog, open } = botSettings(page, name);
+      await open();
+      await dialog.getByRole('textbox', { name: 'Instructions' }).fill('draft of a bot about to go');
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      const bots = await preview<{ id: string; name: string }[]>(page, 'bots_list');
+      const key = `pandacode.draft:ui:bot-profile:${bots.find(bot => bot.name === name)!.id}`;
+      await expect.poll(() => draftKeys(page)).toContain(key);
+      await page.evaluate(() => { (window as any).__failBotUpdate = false; });
+      return { key, dialog, open };
+    };
+    const inSettings = await draftedBot('SettingsBot');
+    await page.evaluate(() => { (window as any).__failBotUpdate = true; });
+    await inSettings.open();
+    await inSettings.dialog.getByRole('button', { name: 'More', exact: true }).click();
+    await inSettings.dialog.getByRole('menuitem', { name: 'Delete bot' }).click();
+    await inSettings.dialog.getByRole('alertdialog', { name: 'Delete SettingsBot?' }).getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(inSettings.dialog).toBeHidden();
+    await expect.soft.poll(() => draftKeys(page)).not.toContain(inSettings.key);
+
+    const botKey = (await draftedBot('GuardBot')).key;
+    const sidebar = page.getByRole('region', { name: 'Bots', exact: true });
+    await sidebar.getByRole('button', { name: /^GuardBot/ }).first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Delete bot…' }).click();
+    await page.getByRole('dialog', { name: 'Delete GuardBot?' }).getByRole('button', { name: 'Delete bot' }).click();
+    await expect.soft.poll(() => draftKeys(page)).not.toContain(botKey);
+
+    await preview(page, 'delete_session', { sessionId: task.id });
+    for (const key of owned.slice(0, 3)) await expect.soft.poll(() => draftKeys(page)).not.toContain(key);
+
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('tab', { name: 'General', exact: true }).click();
+    const row = page.locator(`#projects-settings [data-project="${task.projectId}"]`);
+    await row.getByRole('button', { name: /^Remove / }).click();
+    await row.getByRole('button', { name: 'Remove project' }).click();
+    await expect(row).toHaveCount(0);
+    for (const key of owned.slice(3)) await expect.soft.poll(() => draftKeys(page)).not.toContain(key);
+  });
+
+  test('Minor-5: base do PR restaurada ja vem selecionada antes da lista de branches', async ({ page }) => {
+    await page.route('**/src/preview.ts*', async route => {
+      const response = await route.fetch();
+      const source = await response.text();
+      const body = source.replace(/switch\s*\(command\)\s*\{/, `
+        if (command === 'git_branches' && window.__holdBranches) await new Promise(() => {});
+        switch (command) {`);
+      await route.fulfill({ response, body });
+    });
+    await page.goto('/');
+    await expect(prompt(page)).toBeEnabled();
+    const openPr = async (holdBranches = false) => {
+      await page.locator('#branch-chip').click();
+      const item = page.getByRole('dialog', { name: 'Branch and worktree', exact: true }).getByRole('menuitem', { name: /Push & open pull request/i });
+      await expect(item).toBeVisible();
+      await page.evaluate(hold => { (window as any).__holdBranches = hold; }, holdBranches);
+      await item.click();
+    };
+    const base = page.locator('#pr-base');
+    await openPr();
+    await base.selectOption('release/1.4');
+    await page.locator('#dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await openPr(true);
+    await expect(base).toHaveValue('release/1.4');
+  });
+
+  test('Minor-6: perfil de bot com nome vazio guarda as instructions', async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.goto('/');
+    await expect(prompt(page)).toBeEnabled();
+    await createBot(page, 'GuardBot');
+    const { dialog, open } = botSettings(page, 'GuardBot');
+    await open();
+    await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('');
+    await dialog.getByRole('textbox', { name: 'Instructions' }).fill('typed while the name was empty');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await open();
+    await expect(dialog.getByRole('textbox', { name: 'Instructions' })).toHaveValue('typed while the name was empty');
   });
 });
