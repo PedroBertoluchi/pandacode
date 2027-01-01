@@ -79,13 +79,16 @@ export function mountRecipes(root: HTMLElement, host: RecipesHost): void {
       <div class="recipe-detail">${detail()}<p class="recipe-message" role="status">${escape(message)}</p></div></section>`;
   }
 
+  function holdsDraft(): boolean {
+    if (editing === null || editing === editingInitial) return false;
+    message = 'Save or cancel your recipe draft before switching.';
+    draw();
+    root.querySelector<HTMLTextAreaElement>('.recipe-json')?.focus();
+    return true;
+  }
+
   async function dryRun(recipe: Recipe, force = false): Promise<void> {
-    if (!force && editing !== null && editing !== editingInitial) {
-      message = 'Save or cancel your recipe draft before switching.';
-      draw();
-      root.querySelector<HTMLTextAreaElement>('.recipe-json')?.focus();
-      return;
-    }
+    if (!force && holdsDraft()) return;
     selected = recipe; plan = null; editing = null; editingInitial = null; host.drafts?.delete(draftKey); message = ''; draw();
     try {
       plan = await host.call<RecipePlan>('recipes_dry_run', { recipe, provider: host.provider, slash: await host.slashCommands() });
@@ -114,7 +117,7 @@ export function mountRecipes(root: HTMLElement, host: RecipesHost): void {
     const action = target.closest<HTMLElement>('[data-action]')?.dataset.action;
     if (!action) return;
     try {
-      if (action === 'recipe-new') { editing = JSON.stringify(NEW_RECIPE, null, 2); editingInitial = editing; editingScope = 'project'; selected = null; message = ''; saveDraft(); draw(); }
+      if (action === 'recipe-new') { if (holdsDraft()) return; editing = JSON.stringify(NEW_RECIPE, null, 2); editingInitial = editing; editingScope = 'project'; selected = null; message = ''; saveDraft(); draw(); }
       else if (action === 'recipe-edit' && selected) { editing = JSON.stringify({ name: selected.name, description: selected.description, steps: selected.steps }, null, 2); editingInitial = editing; editingScope = selected.scope ?? 'project'; message = ''; saveDraft(); draw(); }
       else if (action === 'recipe-cancel') { editing = null; editingInitial = null; host.drafts?.delete(draftKey); message = ''; draw(); }
       else if (action === 'recipe-save') {

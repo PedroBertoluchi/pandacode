@@ -71,7 +71,7 @@ export const PAGE_ALIVE_KEY = 'pandacode.pageAlive';
 export const WINDOW_DIED_KEY = 'pandacode.windowDied';
 /** A page that has lived this long is past the native reload budget (60 s, crash_guard/webview.rs). */
 export const WINDOW_STABLE_AFTER = 90_000;
-/** A larger draft stays for this launch only. */
+/** A larger draft stays for this launch only; a form's (`ui:`) keeps the last version that fit. */
 export const MAX_DRAFT_CHARS = 50_000;
 /** Drafts untouched this long are dropped (at launch, daily, and when the window shows again). */
 export const DRAFT_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
@@ -127,10 +127,59 @@ export function decodeDraftAttachments(raw: string | null): PromptAttachment[] {
   } catch { return []; }
 }
 
+export interface DraftStore { get(key: string): string | undefined; set(key: string, value: string): unknown; delete(key: string): boolean }
+/** A form draft: each changed field's value beside a fingerprint of the value it was changed from. */
+type FieldDraft = Record<string, [value: unknown, base: string]>;
+
+function fingerprint(value: unknown): string {
+  const text = JSON.stringify(value) ?? '';
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index++) hash = Math.imul(hash ^ text.charCodeAt(index), 16777619);
+  return `${text.length}:${hash >>> 0}`;
+}
+const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+function readFields(drafts: DraftStore, key: string): FieldDraft {
+  const raw = drafts.get(key);
+  if (!raw) return {};
+  try {
+    const value: unknown = JSON.parse(raw);
+    return value && typeof value === 'object' ? value as FieldDraft : {};
+  } catch (error) { console.warn('Could not read a form draft:', error); drafts.delete(key); return {}; }
+}
+
+/** Keeps only the fields of `now` that differ from `base`; none left removes the draft. */
+export function writeFieldDraft(drafts: DraftStore, key: string, base: object, now: object): void {
+  const before = readFields(drafts, key), from = base as Record<string, unknown>;
+  const changed = Object.entries(now).filter(([field, value]) => !sameValue(value, from[field]))
+    .map(([field, value]) => [field, [value, sameValue(before[field]?.[0], value) ? before[field][1] : fingerprint(from[field])]]);
+  if (changed.length) drafts.set(key, JSON.stringify(Object.fromEntries(changed)));
+  else drafts.delete(key);
+}
+
+/** The drafted fields that still differ from `current`; `stale` names those whose value changed since they were drafted. */
+export function readFieldDraft<T extends object>(drafts: DraftStore, key: string, current: T): { values: Partial<T>; stale: string[] } | undefined {
+  const values: Record<string, unknown> = {}, stale: string[] = [], now = current as Record<string, unknown>;
+  for (const [field, entry] of Object.entries(readFields(drafts, key))) {
+    if (!Array.isArray(entry) || !(field in now)) continue;
+    const [value, base] = entry, live = now[field];
+    if (typeof value !== typeof live || Array.isArray(value) !== Array.isArray(live) || sameValue(value, live)) continue;
+    values[field] = value;
+    if (base !== fingerprint(live)) stale.push(field);
+  }
+  return Object.keys(values).length ? { values: values as Partial<T>, stale } : undefined;
+}
+
+export const restoredDraftNotice = (stale: readonly string[] = []): string =>
+  stale.length ? `Restored unsaved draft. Changed since then: ${stale.join(', ')}.` : 'Restored unsaved draft.';
+
 /** The drafts map, written through to storage (see the file comment). `newTaskKey` names the
  * project key (`new:<project id>`) of a task that is a New task, undefined for any other task. */
 export class PersistedDrafts extends Map<string, string> {
   newTaskKey: (id: string) => string | undefined = () => undefined;
+  /** Told once per form draft that could not be stored; `earlierKept`: a version that fit is still stored. */
+  unkept: (earlierKept: boolean) => void = () => {};
+  private readonly warned = new Set<string>();
   private readonly savedAt = new Map<string, number>();
   /** The prompt attachments kept beside each draft's text. */
   private readonly attached = new Map<string, PromptAttachment[]>();
@@ -223,9 +272,12 @@ export class PersistedDrafts extends Map<string, string> {
       if (!this.pending.has(id) && !this.superseded(id, this.submissionOrder(id))) this.claim(id);
       return this;
     }
+    const oversized = id.startsWith(UI_DRAFT) && text.length > MAX_DRAFT_CHARS;
+    if (oversized && this.pending.has(id)) this.write(id);
     super.set(id, text);
     this.savedAt.set(id, this.now());
     if (edited) this.latestEdit.set(id, ++this.editOrder);
+    if (oversized) { this.warnUnkept(id); return this; }
     if (!edited && this.superseded(id, this.submissionOrder(id))) {
       // No project key to own. Remember the restore so claim writes it if native confirms publication.
       this.claimed.set(id, null);
@@ -243,6 +295,12 @@ export class PersistedDrafts extends Map<string, string> {
       this.openWindow();
     }
     return this;
+  }
+
+  private warnUnkept(id: string): void {
+    if (!this.keeping || this.warned.has(id)) return;
+    this.warned.add(id);
+    this.unkept(this.stored.has(id));
   }
 
   /** The prompt attachments kept beside the task's draft text; empty when there are none. */
@@ -328,6 +386,7 @@ export class PersistedDrafts extends Map<string, string> {
   }
 
   override delete(id: string): boolean {
+    this.warned.delete(id);
     this.pending.delete(id);
     this.latestEdit.delete(id);
     this.submitting.delete(id);
@@ -467,6 +526,7 @@ export class PersistedDrafts extends Map<string, string> {
     const storedAttachments = toStored(this.attached.get(id) ?? []);
     if (text === undefined || !keepsDraft(text, storedAttachments?.length ?? 0)) { this.unstore(id); return; }
     const attachments = storedAttachments ?? [], size = bytes(text) + attachmentsBytes(attachments);
+    const earlier = this.stored.get(id);
     this.stored.delete(id);
     this.evictOldest(DRAFTS_BYTE_BUDGET - size);
     const record: { t: number; text: string; a?: PromptAttachment[] } = { t: this.savedAt.get(id) ?? this.now(), text };
@@ -477,7 +537,13 @@ export class PersistedDrafts extends Map<string, string> {
       // Full: make room by dropping the older half of what is stored, then try once more.
       this.evictOldest(Math.floor(this.storedTotal() / 2));
       try { this.store.setItem(key, value); }
-      catch (error) { console.warn('Could not keep a composer draft:', error); safeRemove(this.store, key); return; }
+      catch (error) {
+        console.warn('Could not keep a composer draft:', error);
+        if (!id.startsWith(UI_DRAFT)) { safeRemove(this.store, key); return; }
+        if (earlier !== undefined) this.stored.set(id, earlier);
+        this.warnUnkept(id);
+        return;
+      }
     }
     this.stored.set(id, size);
   }

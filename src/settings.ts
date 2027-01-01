@@ -80,7 +80,7 @@ interface SettingsOptions {
   /** Named agent teams and the classic Team setup switch. */
   teams?: Omit<AgentTeamsOptions, 'providers'>;
   /** Settings → Schedules: an optional editor intent, and how a row opens its thread. */
-  schedules?: { intent?: { newForSession?: string; editScheduleId?: string }; openThread(sessionId: string): void };
+  schedules?: { intent?: { newForSession?: string; editScheduleId?: string }; drafts?: import('./launch-restore').DraftStore; openThread(sessionId: string): void };
   /** Cloud sandbox connections (Daytona, Cloudflare, AWS). */
   cloud?: CloudSettingsHost;
   /** Skills library and rules registry. */

@@ -317,18 +317,17 @@ export function createGithub(host: GithubHost) {
     const initialTitle = savedDraft?.title ?? defaultTitle;
     const initialBody = savedDraft?.body ?? defaultBody;
     const initialBase = savedDraft?.base ?? defaultBase;
-    const dialog = host.modal('Push & open pull request', `<form id="github-pr-form" data-session-id="${escape(session.id)}"><p class="dialog-description">Pushes <code>${escape(session.worktreeBranch || 'the current branch')}</code> to its remote and opens a pull request in <strong>${escape(value.repo.nameWithOwner)}</strong>. Uncommitted changes stop it; commit them in the Changes tab first.</p><label class="field-label" for="pr-title">Title</label><input id="pr-title" name="title" value="${escape(initialTitle)}" maxlength="256" required autocomplete="off"><label class="field-label" for="pr-body">Description</label><textarea id="pr-body" name="body" rows="6" maxlength="65536" placeholder="What changed and why.">${escape(initialBody)}</textarea><label class="field-label" for="pr-base">Base branch</label><select id="pr-base" name="base"><option value="${escape(defaultBase)}">${escape(defaultBase)}</option></select><p class="github-pr-error field-help" role="alert" hidden></p><div class="dialog-footer"><button type="button" class="secondary-button" data-action="close-dialog">Cancel</button><button class="primary-button">${icon('upload')}Push & open pull request</button></div></form>`, 'settings-dialog github-pr-dialog');
+    const dialog = host.modal('Push & open pull request', `<form id="github-pr-form" data-session-id="${escape(session.id)}"><p class="dialog-description">Pushes <code>${escape(session.worktreeBranch || 'the current branch')}</code> to its remote and opens a pull request in <strong>${escape(value.repo.nameWithOwner)}</strong>. Uncommitted changes stop it; commit them in the Changes tab first.</p><label class="field-label" for="pr-title">Title</label><input id="pr-title" name="title" value="${escape(initialTitle)}" maxlength="256" required autocomplete="off"><label class="field-label" for="pr-body">Description</label><textarea id="pr-body" name="body" rows="6" maxlength="65536" placeholder="What changed and why.">${escape(initialBody)}</textarea><label class="field-label" for="pr-base">Base branch</label><select id="pr-base" name="base">${[...new Set([defaultBase, initialBase])].map(name => `<option value="${escape(name)}" ${name === initialBase ? 'selected' : ''}>${escape(name)}</option>`).join('')}</select><p class="github-pr-error field-help" role="alert" hidden></p><div class="dialog-footer"><button type="button" class="secondary-button" data-action="close-dialog">Cancel</button><button class="primary-button">${icon('upload')}Push & open pull request</button></div></form>`, 'settings-dialog github-pr-dialog');
     const form = dialog.querySelector<HTMLFormElement>('#github-pr-form')!;
     const titleField = form.querySelector<HTMLInputElement>('#pr-title')!;
     const bodyField = form.querySelector<HTMLTextAreaElement>('#pr-body')!;
     const select = dialog.querySelector<HTMLSelectElement>('#pr-base')!;
-    let branchesLoaded = false;
     let bodyDirty = savedDraft?.body !== undefined;
     const needsHydration = cachedDescription === undefined && (session.taskDescription?.length ?? 0) >= TASK_DESCRIPTION_PREVIEW_LENGTH && savedDraft?.body === undefined;
     const syncDraft = () => {
       if (!host.drafts) return;
       const nextTitle = titleField.value;
-      const nextBase = branchesLoaded ? select.value : initialBase;
+      const nextBase = select.value;
       const includeBody = bodyDirty || (!needsHydration && bodyField.value !== defaultBody);
       const draft: { title?: string; body?: string; base?: string } = {};
       if (nextTitle !== defaultTitle) draft.title = nextTitle;
@@ -374,10 +373,8 @@ export function createGithub(host: GithubHost) {
     }
     void host.call<{ current: string; branches: string[] }>('git_branches', { projectId: session.projectId, sessionId: session.id, attended: true }).then(list => {
       if (!select.isConnected) return;
-      for (const name of list.branches) if (name !== value.repo!.defaultBranch && name !== list.current) { const option = document.createElement('option'); option.value = name; option.textContent = name; select.append(option); }
-      branchesLoaded = true;
-      if (initialBase && initialBase !== defaultBase && [...select.options].some(o => o.value === initialBase)) select.value = initialBase;
-    }).catch(() => { branchesLoaded = true; /* The default branch stays selected. */ });
+      for (const name of list.branches) if (name !== list.current && ![...select.options].some(option => option.value === name)) { const option = document.createElement('option'); option.value = name; option.textContent = name; select.append(option); }
+    }).catch(cause => { console.warn('Could not list branches:', cause); });
     titleField.focus();
   }
   async function submitPullRequest(form: HTMLFormElement): Promise<void> {

@@ -138,6 +138,7 @@ span.schedule-run-chip .schedule-chip-title{color:inherit}
 .schedule-row .schedule-confirm~.secondary-button{min-height:28px;padding:0 10px;font-size:var(--type-body)}
 .schedule-confirm-yes{color:var(--ds-danger)}
 .schedules-preview.is-hint{color:var(--muted)}
+.schedules-restored{margin:0;font-size:var(--type-meta);font-weight:var(--type-meta-weight);line-height:var(--type-meta-leading);color:var(--muted)}
 
 /* Workflow steps */
 .workflow-steps{display:flex;flex-direction:column;gap:10px;margin:0;padding:0;list-style:none;counter-reset:step}

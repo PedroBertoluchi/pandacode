@@ -30,40 +30,44 @@ export function clearSubmittedDraft(prompt: string) {
   return clearMatchingDraft(NEW_TASK_DRAFT, prompt);
 }
 
-export function encodeDrafts(text: Readonly<Record<string, string>>, maxChars = MAX_STORED_DRAFT_CHARS): string {
-  const kept: Record<string, string> = {};
+const put = (text: Readonly<Record<string, string>>, key: string, value: string): Record<string, string> => {
+  const { [key]: _was, ...rest } = text;
+  return { ...rest, [key]: value };
+};
+
+export function encodeDrafts(account: string, text: Readonly<Record<string, string>>, maxChars = MAX_STORED_DRAFT_CHARS): string | null {
+  const kept: [string, string][] = [];
   let used = 0;
-  for (const [key, value] of Object.entries(text)) {
+  for (const [key, value] of Object.entries(text).reverse()) {
     if (!key || typeof value !== 'string' || !value.trim()) continue;
     const cost = key.length + value.length;
     if (used + cost > maxChars) continue;
-    kept[key] = value;
+    kept.push([key, value]);
     used += cost;
   }
-  return JSON.stringify(kept);
+  return kept.length ? JSON.stringify({ account, drafts: Object.fromEntries(kept.reverse()) }) : null;
 }
 
-export function decodeDrafts(raw: string | null): Record<string, string> {
-  if (!raw) return {};
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: Record<string, string> = {};
-    for (const [key, value] of Object.entries(parsed)) {
-      if (key && typeof value === 'string' && value.trim()) out[key] = value;
-    }
-    return out;
-  } catch { return {}; }
+const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+export function decodeDrafts(raw: string, account: string): Record<string, string> | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch (error) {
+    console.warn('Discarding unreadable drafts', error);
+    return null;
+  }
+  if (!record(parsed) || parsed.account !== account || !record(parsed.drafts)) return null;
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed.drafts)) {
+    if (key && typeof value === 'string' && value.trim()) out[key] = value;
+  }
+  return out;
 }
 
 /** Merges persisted drafts without overwriting anything already typed in this launch. */
 export function hydrateDrafts(stored: Readonly<Record<string, string>>): void {
   if (!Object.keys(stored).length) return;
-  useDrafts.setState(s => {
-    const next: Record<string, string> = { ...stored };
-    for (const [key, value] of Object.entries(s.text)) next[key] = value;
-    return { text: next };
-  });
+  useDrafts.setState(s => ({ text: Object.entries(s.text).reduce((next, [key, value]) => put(next, key, value), { ...stored }) }));
 }
 
 export type SendMode = 'queue' | 'steer';
@@ -76,17 +80,17 @@ export function sendActions(choice: SendMode, canSteer: boolean) {
 export const appendDraft = (current: string, text: string) => (current.trimEnd() ? `${current.trimEnd()}\n\n${text}` : text);
 
 export function setDraft(key: string, text: string): void {
-  useDrafts.setState(s => ({ text: { ...s.text, [key]: text } }));
+  useDrafts.setState(s => ({ text: put(s.text, key, text) }));
 }
 
 /** Puts a prompt in the task's composer for the user to review, and focuses it. */
 export function fillDraft(key: string, text: string): void {
-  useDrafts.setState(s => ({ text: { ...s.text, [key]: appendDraft(s.text[key] ?? '', text) }, focus: { ...s.focus, [key]: (s.focus[key] ?? 0) + 1 } }));
+  useDrafts.setState(s => ({ text: put(s.text, key, appendDraft(s.text[key] ?? '', text)), focus: { ...s.focus, [key]: (s.focus[key] ?? 0) + 1 } }));
 }
 
 /** Puts back the text of a failed send, unless something was typed while it was in flight. */
 export function restoreDraft(key: string, text: string): void {
-  useDrafts.setState(s => (s.text[key]?.trim() ? s : { text: { ...s.text, [key]: text } }));
+  useDrafts.setState(s => (s.text[key]?.trim() ? s : { text: put(s.text, key, text) }));
 }
 
 export const steerKey = (taskKey: string, text: string) => `${taskKey}\u0000${text.trim()}`;

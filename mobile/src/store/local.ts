@@ -13,7 +13,7 @@ import { withDeleted } from './gone.ts';
 import { steerKey, type SendMode } from './draft.ts';
 import { storedImages, type SendImage } from './attach.ts';
 import { activeSnoozes } from './inbox.ts';
-import { clearDrafts } from './draft-persist.ts';
+import { clearDrafts, flushDrafts } from './draft-persist.ts';
 import { useConnect } from './index.ts';
 import { applyFlush, flush, isUnsent, parseOutbox, type OutboxEntry } from './outbox.ts';
 
@@ -189,8 +189,17 @@ function clearExports(): void {
 /** Sign-out and account deletion: snoozes, pins, archived threads and the outbox, in memory and stored,
  * and any task export left in cache/exports. */
 export async function clearLocal(): Promise<void> {
-  useLocal.setState({ ...empty(), loaded: true });
   clearDrafts();
+  await clearPhoneState();
+}
+
+export async function clearExpiredLocal(): Promise<void> {
+  flushDrafts();
+  await clearPhoneState();
+}
+
+async function clearPhoneState(): Promise<void> {
+  useLocal.setState({ ...empty(), loaded: true });
   clearExports();
   await Promise.all([remove(KEY), remove(OUTBOX_KEY)]);
 }

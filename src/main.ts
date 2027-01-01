@@ -190,7 +190,7 @@ import { setText } from './set-text';
 import { addToastClose, labelToastShortcut, wireToastKeys } from './toast-keys';
 import { keepToastClear, onTranscriptClearanceChange, setTranscriptRoom, transcriptRoom, transcriptTailSpacer } from './toast-clearance';
 import { createTailEase } from './tail-room';
-import { NEW_TASK_DRAFT, UI_DRAFT, queueEditDraftKey, PersistedDrafts, browserDraftTimer, flushDraftsOnLeave, channelDraftKey, dropRemovedChannelDrafts, WINDOW_STABLE_AFTER, beginThreadRestore, dropDeletedDrafts, dropRemovedProjectDrafts, expireDraftsWhileRunning, finishThreadRestore, finishThreadRestoreAfterPaint, leavePage, rememberOpenThread, windowContentDied, windowStable } from './launch-restore';
+import { NEW_TASK_DRAFT, UI_DRAFT, queueEditDraftKey, readFieldDraft, writeFieldDraft, restoredDraftNotice, PersistedDrafts, browserDraftTimer, flushDraftsOnLeave, channelDraftKey, dropRemovedChannelDrafts, WINDOW_STABLE_AFTER, beginThreadRestore, dropDeletedDrafts, dropRemovedProjectDrafts, expireDraftsWhileRunning, finishThreadRestore, finishThreadRestoreAfterPaint, leavePage, rememberOpenThread, windowContentDied, windowStable } from './launch-restore';
 import { mountTextUndo } from './text-undo';
 import { forgetProjectIcon, projectIconHtml } from './project-icons';
 import './token-saver.css';
@@ -6514,34 +6514,31 @@ async function editBoardTask(): Promise<void> {
   showBoardTaskForm(details);
 }
 const boardTaskDraftKey = (projectId: string, sessionId?: string): string => sessionId ? `${UI_DRAFT}board-task:${sessionId}` : `${UI_DRAFT}board-new:${projectId}`;
-function readBoardTaskDraft(key: string): { title?: string; description?: string } | undefined {
-  const raw = state.drafts.get(key);
-  if (!raw) return undefined;
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    return parsed && typeof parsed === 'object' ? {
-      title: typeof parsed.title === 'string' ? parsed.title : undefined,
-      description: typeof parsed.description === 'string' ? parsed.description : undefined,
-    } : undefined;
-  } catch { state.drafts.delete(key); return undefined; }
-}
 function showBoardTaskForm(task?: Session): void {
   const p = task ? projectOf(task.projectId) : project() ?? state.projects[0];
   if (!p) { notify('Open a project to add a task.'); return; }
   const draftKey = boardTaskDraftKey(p.id, task?.id);
   const baseTitle = task?.title ?? '';
   const baseDescription = task?.taskDescription ?? '';
-  const savedDraft = readBoardTaskDraft(draftKey);
-  const initialTitle = savedDraft?.title ?? baseTitle;
-  const initialDescription = savedDraft?.description ?? baseDescription;
-  modal(task ? 'Task details' : 'Add task', `<form id="board-task-form" class="board-task-form" data-project-id="${escape(p.id)}" ${task ? `data-session-id="${escape(task.id)}"` : ''}><p class="board-task-project">${icon('folder')}${escape(projectTitle(p))}</p><label class="field-label" for="board-task-title">Task title</label><input id="board-task-title" name="title" maxlength="200" placeholder="What needs to be done?" value="${escape(initialTitle)}" required><label class="field-label" for="board-task-description">Task description</label><textarea id="board-task-description" name="description" rows="5" maxlength="${MESSAGE_LIMIT}" placeholder="Describe the outcome, context, and anything the agent should know.">${escape(initialDescription)}</textarea><div class="dialog-footer"><button type="button" class="secondary-button" data-action="close-dialog">Cancel</button><button class="primary-button">${task ? 'Save details' : 'Add to pending'}</button></div></form>`);
+  modal(task ? 'Task details' : 'Add task', `<form id="board-task-form" class="board-task-form" data-project-id="${escape(p.id)}" ${task ? `data-session-id="${escape(task.id)}"` : ''}><p class="board-task-project">${icon('folder')}${escape(projectTitle(p))}</p><label class="field-label" for="board-task-title">Task title</label><input id="board-task-title" name="title" maxlength="200" placeholder="What needs to be done?" value="${escape(baseTitle)}" required><label class="field-label" for="board-task-description">Task description</label><textarea id="board-task-description" name="description" rows="5" maxlength="${MESSAGE_LIMIT}" placeholder="Describe the outcome, context, and anything the agent should know.">${escape(baseDescription)}</textarea><div class="dialog-footer"><button type="button" class="secondary-button" data-action="close-dialog">Cancel</button><button class="primary-button">${task ? 'Save details' : 'Add to pending'}</button></div></form>`);
   const form = document.querySelector<HTMLFormElement>('#board-task-form')!;
   const titleInput = document.querySelector<HTMLInputElement>('#board-task-title')!;
   const description = document.querySelector<HTMLTextAreaElement>('#board-task-description')!;
-  form.addEventListener('input', () => {
-    if (titleInput.value === baseTitle && description.value === baseDescription) state.drafts.delete(draftKey);
-    else state.drafts.set(draftKey, JSON.stringify({ title: titleInput.value, description: description.value }));
-  });
+  const base = { title: titleInput.value, description: description.value };
+  const restored = readFieldDraft(state.drafts, draftKey, base);
+  if (restored) {
+    titleInput.value = restored.values.title ?? base.title;
+    description.value = restored.values.description ?? base.description;
+    form.querySelector('.board-task-project')!.insertAdjacentHTML('afterend', `<p class="field-help board-task-draft"><span role="status">${escape(restoredDraftNotice(restored.stale))}</span> <button type="button" class="secondary-button">Discard draft</button></p>`);
+    const note = form.querySelector<HTMLElement>('.board-task-draft')!;
+    note.querySelector('button')!.addEventListener('click', () => {
+      state.drafts.delete(draftKey);
+      titleInput.value = base.title; description.value = base.description;
+      note.remove();
+      titleInput.focus();
+    });
+  }
+  form.addEventListener('input', () => writeFieldDraft(state.drafts, draftKey, base, { title: titleInput.value, description: description.value }));
   titleInput.focus();
   const apps = !task || localTask(task);
   description.setAttribute('aria-description', apps && appsAvailable() ? 'Type @ to mention a project file, or a running app.' : 'Type @ to mention a project file.');
@@ -7671,6 +7668,7 @@ function removeDeletedSessions(ids: string[]): void {
     setLiveStream(id); streamEventVersion.delete(id); responseHandoff.release(id); teams.delete(id);
     runEndings.delete(id); sendFirst.delete(id);
     state.drafts.delete(id); state.browserAttachments.delete(id); state.moodboardAttachments.delete(id);
+    for (const key of [queueEditDraftKey(id), boardTaskDraftKey('', id), `${UI_DRAFT}github-pr:${id}`]) state.drafts.delete(key);
     attachments.clear(id); pendingDrafts.parkedDraftFiles.delete(id); pendingPromptActivity.delete(id);
     btwPanel.forgetUnlinkedDraft(id);
     subagents.forget(id);
@@ -7716,6 +7714,7 @@ async function removeProject(id: string): Promise<void> {
     clearDraftAttachments(retry.id);
   }
   state.drafts.delete(NEW_TASK_DRAFT + id);
+  for (const key of [boardTaskDraftKey(id), `${UI_DRAFT}recipe:${id}`]) state.drafts.delete(key);
   state.projects = await call<Project[]>('list_projects');
   if (state.projectFilter === id) setProjectFilter('');
   if (state.projectId === id) activateProject(userProjects()[0]?.id ?? '');
@@ -11459,7 +11458,7 @@ async function showSettings(section?: import('./settings').SettingsSection, inte
         openSection: section => settingsView?.show(section),
         launchAgent: launchPandaOsAgent,
       },
-      schedules: { intent, openThread: id => { closeSettings(); run(selectSession(id, true)); } },
+      schedules: { intent, drafts: state.drafts, openThread: id => { closeSettings(); run(selectSession(id, true)); } },
       clearDrafts: clearSavedDrafts,
       keepDrafts: { get: () => state.drafts.keepsDrafts, set: on => state.drafts.setKeeping(on) },
       embed: {
@@ -12571,6 +12570,7 @@ async function deleteBot(bot: import('./bots').Bot): Promise<void> {
   try { await call('bot_delete', { botId: bot.id }); }
   catch (error) { notifyError(`Couldn’t delete ${bot.name}: ${errorText(error)}`); return; }
   setBotPinned(bot.id, false);
+  state.drafts.delete(`${UI_DRAFT}bot-profile:${bot.id}`);
   notify(`${bot.name} deleted`);
   await reloadBotProjects(); await reloadSessions();
   if (!session()) clearOpenSession();
@@ -13937,6 +13937,12 @@ window.addEventListener('pagehide', () => { clearTimeout(agentUpdateTimer); agen
 installReportButtons(path => call('open_report', { path }), report);
 // A New task's text is kept per project, since its draft session does not outlive the launch.
 state.drafts.newTaskKey = id => { const task = taskOf(id); return task?.draft ? NEW_TASK_DRAFT + task.projectId : undefined; };
+state.drafts.unkept = earlierKept => {
+  const text = `Too long to keep as a draft. ${earlierKept ? 'The last saved version is kept.' : 'It is only kept until PandaCode closes.'}`;
+  const dialog = dialogEl();
+  if (!dialog.open) { notify(text, undefined, { tone: 'warn' }); return; }
+  (dialog.querySelector('form') ?? dialog).insertAdjacentHTML('afterbegin', `<p class="field-help" role="alert">${escape(text)}</p>`);
+};
 expireDraftsWhileRunning(state.drafts);
 flushDraftsOnLeave(state.drafts);
 bootMark('pre-shell');
