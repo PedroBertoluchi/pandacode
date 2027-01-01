@@ -309,6 +309,10 @@ Voice dictation inserts a draft without sending it. Transcribe on your computer 
   PandaCode makes that folder readable only by your user at every start; on Windows and
   macOS it changes no permissions, so who can read drafts depends on what the web view
   and the parent folders allow.
+  Unsaved text in board tasks, pull request descriptions, bots, recipes, schedules,
+  workflows and queued message edits is saved the same way. The phone app also keeps drafts
+  as plain text on the device (an iPhone backup can include them) and deletes them when you
+  sign out.
 - **Your code stays on your machine.** Projects, conversations and settings are
   stored locally in SQLite. Prompts go only to the coding CLI or service you
   pick, under that provider's own terms.

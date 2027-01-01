@@ -117,12 +117,13 @@ test('an expired session keeps what was typed, shows it to nobody, and gives it 
   assert.equal(draft(), 'Not saved yet');
 });
 
-test('a session refused as revoked after it expired keeps the text too', async () => {
+test('a session refused as revoked deletes the drafts even after it expired', async () => {
   const token = await start('a');
-  setDraft(NEW_TASK_DRAFT, 'Keep');
+  setDraft(NEW_TASK_DRAFT, 'Gone');
   await refused(token, { expired: true, revoked: true });
+  assert.equal(files.has(FILE), false);
   await signIn('a');
-  assert.equal(draft(), 'Keep');
+  assert.equal(draft(), undefined);
 });
 
 test('another account signing in after an expired session sees nothing', async () => {

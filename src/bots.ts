@@ -121,6 +121,7 @@ interface Draft { name: string; purpose: string; role: string; avatar: string; c
 const CREATE_DRAFT_KEY = `${UI_DRAFT}bot-new`;
 const profileDraftKey = (botId: string): string => `${UI_DRAFT}bot-profile:${botId}`;
 const FIELD_LABELS: Record<string, string> = { name: 'name', role: 'title', instructions: 'instructions', goals: 'standing goals', soul: 'soul', provider: 'harness', model: 'model', mode: 'rules', heartbeatMinutes: 'check-ins', reasoningEffort: 'reasoning effort' };
+const withoutMode = ({ mode: _mode, ...input }: BotInput) => input;
 const newDraft = (): Draft => ({ name: '', purpose: '', role: '', avatar: 'panda:0', color: '', heartbeatMinutes: 0, suggestion: '', provider: '', model: '', reasoningEffort: '' });
 /** A soul.md is copied into the bot once; the file is never read again. */
 const MAX_SOUL = 64 * 1024;
@@ -238,7 +239,7 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
       if (disposed || id !== request) return;
       if (nextDetail) {
         const botId = nextDetail.bot.id;
-        const unsaved = options.drafts && readFieldDraft(options.drafts, profileDraftKey(botId), formInput(nextDetail.bot));
+        const unsaved = options.drafts && readFieldDraft(options.drafts, profileDraftKey(botId), withoutMode(formInput(nextDetail.bot)));
         serverBot = nextDetail.bot;
         detail = { ...nextDetail, bot: { ...nextDetail.bot, ...unsaved?.values } };
         if (unsaved && !loadedBots.has(botId) && pendingSave?.botId !== botId && !saving) {
@@ -483,7 +484,7 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
     const input = readForm(form);
     const base = formInput(serverBot?.id === detail.bot.id ? serverBot : detail.bot);
     const draftKey = profileDraftKey(detail.bot.id);
-    if (options.drafts) writeFieldDraft(options.drafts, draftKey, base, input);
+    if (options.drafts) writeFieldDraft(options.drafts, draftKey, withoutMode(base), withoutMode(input));
     const nameField = form.querySelector<HTMLInputElement>('input[name=name]')!;
     const nameNote = form.querySelector<HTMLElement>('#bp-name-error')!;
     nameNote.hidden = Boolean(input.name);
@@ -516,8 +517,8 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
       setSaved('saved');
       refreshHeader();
     } catch (cause) {
-      if (options.drafts && !pendingSave && options.drafts.get(draftKey) === draft) writeFieldDraft(options.drafts, draftKey, serverBot?.id === botId ? formInput(serverBot) : base, input);
-      if (disposed) (options.notifyError ?? options.notify)(`${message(cause)} Changes were kept as a draft.`);
+      if (options.drafts && !pendingSave && options.drafts.get(draftKey) === draft) writeFieldDraft(options.drafts, draftKey, withoutMode(serverBot?.id === botId ? formInput(serverBot) : base), withoutMode(input));
+      if (disposed) (options.notifyError ?? options.notify)(options.drafts?.get(draftKey) ? `${message(cause)} Changes were kept as a draft.` : message(cause));
       else {
         if (detail?.bot.id === botId) detail = { ...detail, bot: { ...detail.bot, ...input } };
         setSaved('error'); error = message(cause); render();

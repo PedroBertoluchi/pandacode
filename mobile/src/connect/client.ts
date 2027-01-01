@@ -144,7 +144,7 @@ const socket = new RelaySocket({
   },
   onText: frame,
   onRefused: (used, revoked) => {
-    if (revoked || auth.expired(used)) return signOutIf(used);
+    if (revoked || auth.expired(used)) return signOutIf(used, revoked);
     // A WebSocket upgrade hides its HTTP status; ask the API whether the token still works.
     if (Date.now() - probedAt < PROBE_MS) return;
     probedAt = Date.now();
@@ -311,9 +311,9 @@ async function signOut(keepDrafts = false): Promise<void> {
 }
 
 /** A refusal signs out only if it refused the token that is still current. */
-function signOutIf(used: string) {
+function signOutIf(used: string, revoked = false) {
   if (token !== used) return;
-  void signOut(auth.expired(used)).then(() => patch({ error: auth.SIGNED_OUT }));
+  void signOut(!revoked && auth.expired(used)).then(() => patch({ error: auth.SIGNED_OUT }));
 }
 
 async function refreshIfDue() {

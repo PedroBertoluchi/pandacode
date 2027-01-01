@@ -642,4 +642,214 @@ test.describe('texto digitado nunca se perde', () => {
     await open();
     await expect(dialog.getByRole('textbox', { name: 'Instructions' })).toHaveValue('typed while the name was empty');
   });
+
+  const patchPreview = (page: Page, file: string, from: string, to: string) => page.context().route(`**/src/${file}.ts*`, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace(from, to) });
+  });
+
+  const reorderThreads = (page: Page) => patchPreview(page, 'preview', 's.pinned = false', "s.pinned = s.id === 'session-3'");
+
+  const scheduleFields = (page: Page) => {
+    const { editor, panel } = schedules(page);
+    const box = (name: string) => editor.getByRole('textbox', { name, exact: true });
+    const select = (name: string) => editor.getByRole('combobox', { name, exact: true });
+    return {
+      editor, panel,
+      message: box('Message'), title: box('Title'), thread: select('Thread'), agent: select('Leader agent'), effort: select('Reasoning effort'),
+      notice: editor.locator('.schedules-restored'),
+      row: async (title: string, action: string) => {
+        await panel.getByRole('button', { name: `More for ${title}`, exact: true }).click();
+        await page.getByRole('menuitem', { name: action }).click();
+      },
+      cancel: () => editor.getByRole('button', { name: 'Cancel', exact: true }).click(),
+    };
+  };
+
+  const openFromThread = async (page: Page, thread: string) => {
+    await page.goto('/');
+    await expect(prompt(page)).toBeEnabled();
+    await page.getByRole('button', { name: new RegExp(`^${thread}`) }).first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Schedule a wake-up…' }).click();
+    await page.locator('[data-more]:visible').last().click();
+    await expect(scheduleFields(page).editor).toBeVisible();
+  };
+
+  test('Revisao2-A1: agendamento novo aberto pela thread volta com a mesma thread', async ({ page }) => {
+    test.setTimeout(90_000);
+    await openFromThread(page, 'Refine the navigation');
+    await expect(scheduleFields(page).thread).toHaveValue('session-2');
+    await scheduleFields(page).message.fill('deploy do X');
+    const next = await restartWithoutBeforeUnload(page);
+
+    await openSchedules(next);
+    const { message, thread, notice, editor, row, cancel } = scheduleFields(next);
+    await row('Morning summary', 'Duplicate');
+    await expect(editor).toBeVisible();
+    await expect(message).toHaveValue('Summarize what changed overnight.');
+    await expect(notice).toBeHidden();
+    await cancel();
+    await expect(editor).toBeHidden();
+
+    await schedules(next).newSchedule();
+    await expect(message).toHaveValue('deploy do X');
+    await expect(thread).toHaveValue('session-2');
+    await expect(notice).toHaveText('Restored unsaved draft.');
+  });
+
+  test('Revisao2-A2: New schedule em branco guarda a thread que mostrava', async ({ page }) => {
+    test.setTimeout(90_000);
+    await openSchedules(page);
+    await schedules(page).newSchedule();
+    const chosen = await scheduleFields(page).thread.inputValue();
+    await scheduleFields(page).message.fill('deploy do X');
+    const next = await restartWithoutBeforeUnload(page);
+    await reorderThreads(next);
+
+    await openSchedules(next);
+    await schedules(next).newSchedule();
+    await expect(scheduleFields(next).message).toHaveValue('deploy do X');
+    await expect(scheduleFields(next).thread).toHaveValue(chosen);
+  });
+
+  test('Revisao2-A3: copia alterada volta inteira e nao mistura com outra origem', async ({ page }) => {
+    test.setTimeout(90_000);
+    await openSchedules(page);
+    await scheduleFields(page).row('Morning summary', 'Duplicate');
+    const chosen = await scheduleFields(page).thread.inputValue();
+    await scheduleFields(page).message.fill('only the copy message changed');
+    const next = await restartWithoutBeforeUnload(page);
+
+    await openSchedules(next);
+    await schedules(next).newSchedule();
+    const { message, title, thread, agent, row, cancel, editor } = scheduleFields(next);
+    await expect(message).toHaveValue('only the copy message changed');
+    await expect(title).toHaveValue('Morning summary (copy)');
+    await expect(agent).toHaveValue('codex');
+    await expect(thread).toHaveValue(chosen);
+
+    await cancel();
+    await editor.getByRole('button', { name: 'Discard changes', exact: true }).click();
+    await expect(editor).toBeHidden();
+    await row('Morning summary', 'Duplicate');
+    await expect(message).toHaveValue('Summarize what changed overnight.');
+  });
+
+  test('Revisao2-A4: thread do rascunho que sumiu fica para a pessoa escolher', async ({ page }) => {
+    test.setTimeout(90_000);
+    await openSchedules(page);
+    await schedules(page).newSchedule();
+    await scheduleFields(page).message.fill('text of a removed thread');
+    await page.evaluate(() => {
+      const key = 'pandacode.draft:ui:schedule:new';
+      const stored = JSON.parse(localStorage.getItem(key)!);
+      stored.text = stored.text.replace(/"sessionId":"[^"]*"/, '"sessionId":"removed-thread"');
+      localStorage.setItem(key, JSON.stringify(stored));
+    });
+    const next = await page.context().newPage();
+    await page.close({ runBeforeUnload: false });
+
+    await openSchedules(next);
+    await schedules(next).newSchedule();
+    const { message, thread, notice, editor } = scheduleFields(next);
+    await expect(message).toHaveValue('text of a removed thread');
+    await expect(thread).toHaveValue('');
+    await expect(notice).toHaveText('Restored unsaved draft. A thread it used is no longer available: choose it again.');
+    await editor.getByRole('button', { name: 'Save schedule' }).click();
+    await expect(editor.getByRole('alert')).toHaveText('Pick a thread to send to.');
+  });
+
+  test('Revisao2-A5: Workflow novo volta com as mesmas threads nos passos', async ({ page }) => {
+    test.setTimeout(90_000);
+    const threads = async (on: Page) => {
+      const values: string[] = [];
+      for (const step of [1, 2]) values.push(await schedules(on).flow.getByRole('combobox', { name: `Step ${step} thread` }).inputValue());
+      return values;
+    };
+    await openSchedules(page);
+    await schedules(page).newWorkflow();
+    const chosen = await threads(page);
+    await schedules(page).flow.getByRole('textbox', { name: 'Workflow name' }).fill('Nightly');
+    const next = await restartWithoutBeforeUnload(page);
+    await reorderThreads(next);
+
+    await openSchedules(next);
+    await schedules(next).newWorkflow();
+    await expect(schedules(next).flow.getByRole('textbox', { name: 'Workflow name' })).toHaveValue('Nightly');
+    expect(await threads(next)).toEqual(chosen);
+  });
+
+  test('Revisao2-B: esforco Default escolhido no rascunho continua Default', async ({ page }) => {
+    test.setTimeout(90_000);
+    await patchPreview(page, 'preview-schedules', "agentModel: 'gpt-5.2-codex'", "agentModel: 'gpt-5.2-codex', agentEffort: 'high'");
+    await openSchedules(page);
+    await scheduleFields(page).row('Morning summary', 'Edit');
+    await expect(scheduleFields(page).effort).toHaveValue('high');
+    await scheduleFields(page).effort.selectOption('');
+    await scheduleFields(page).message.fill('default effort please');
+    const next = await restartWithoutBeforeUnload(page);
+
+    await openSchedules(next);
+    await scheduleFields(next).row('Morning summary', 'Edit');
+    await expect(scheduleFields(next).message).toHaveValue('default effort please');
+    await expect(scheduleFields(next).effort).toHaveValue('');
+  });
+
+  test('Revisao2-C: aviso diz que a mensagem do agendamento mudou depois do rascunho', async ({ page }) => {
+    test.setTimeout(90_000);
+    await openSchedules(page);
+    await scheduleFields(page).row('Morning summary', 'Edit');
+    await scheduleFields(page).message.fill('my unsaved message');
+    const next = await restartWithoutBeforeUnload(page);
+    await patchPreview(next, 'preview-schedules', 'Summarize what changed overnight.', 'Changed by another path.');
+
+    await openSchedules(next);
+    await scheduleFields(next).row('Morning summary', 'Edit');
+    await expect(scheduleFields(next).message).toHaveValue('my unsaved message');
+    await expect(scheduleFields(next).notice).toHaveText('Restored unsaved draft. Changed since then: message.');
+  });
+
+  test('Revisao2-D: permissao do bot nao entra no rascunho nem volta dele', async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.addInitScript(() => {
+      let count = 0;
+      crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++count).padStart(12, '0')}`;
+    });
+    await controlBotUpdate(page);
+    await page.goto('/');
+    await expect(prompt(page)).toBeEnabled();
+    await createBot(page, 'GuardBot');
+    const { dialog, open } = botSettings(page, 'GuardBot');
+    await open();
+    const rules = dialog.getByRole('radiogroup', { name: 'Rules' });
+    const before = await rules.getByRole('radio', { checked: true }).getAttribute('data-permission');
+    const other = before === 'ask' ? 'auto' : 'ask';
+    await page.evaluate(() => { (window as any).__failBotUpdate = true; });
+    await rules.locator(`[data-permission="${other}"]`).click();
+    await dialog.getByRole('textbox', { name: 'Instructions' }).fill('drafted with another rule');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    const bots = await preview<{ id: string; name: string }[]>(page, 'bots_list');
+    const key = `pandacode.draft:ui:bot-profile:${bots.find(bot => bot.name === 'GuardBot')!.id}`;
+    const stored = () => page.evaluate(key => JSON.parse(JSON.parse(localStorage.getItem(key)!).text) as Record<string, unknown>, key);
+    await expect.poll(async () => Object.keys(await stored())).toEqual(['instructions']);
+
+    await page.evaluate(([key, mode]) => {
+      const draft = JSON.parse(JSON.parse(localStorage.getItem(key)!).text);
+      localStorage.setItem(key, JSON.stringify({ t: Date.now(), text: JSON.stringify({ ...draft, mode: [mode, '0:0'] }) }));
+    }, [key, other]);
+    const next = await page.context().newPage();
+    await page.close({ runBeforeUnload: false });
+    await next.addInitScript(() => {
+      let count = 0;
+      crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++count).padStart(12, '0')}`;
+    });
+    await next.goto('/');
+    await expect(prompt(next)).toBeEnabled();
+    await createBot(next, 'GuardBot');
+    const again = botSettings(next, 'GuardBot');
+    await again.open();
+    await expect(again.dialog.getByRole('textbox', { name: 'Instructions' })).toHaveValue('drafted with another rule');
+    await expect(again.dialog.getByRole('radiogroup', { name: 'Rules' }).locator(`[data-permission="${before}"]`)).toHaveAttribute('aria-checked', 'true');
+  });
 });

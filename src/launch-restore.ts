@@ -127,7 +127,7 @@ export function decodeDraftAttachments(raw: string | null): PromptAttachment[] {
   } catch { return []; }
 }
 
-export interface DraftStore { get(key: string): string | undefined; set(key: string, value: string): unknown; delete(key: string): boolean }
+export interface DraftStore { get(key: string): string | undefined; set(key: string, value: string): unknown; delete(key: string): boolean; keys?(): Iterable<string> }
 /** A form draft: each changed field's value beside a fingerprint of the value it was changed from. */
 type FieldDraft = Record<string, [value: unknown, base: string]>;
 
@@ -168,6 +168,27 @@ export function readFieldDraft<T extends object>(drafts: DraftStore, key: string
     if (base !== fingerprint(live)) stale.push(field);
   }
   return Object.keys(values).length ? { values: values as Partial<T>, stale } : undefined;
+}
+
+function readStamped(drafts: DraftStore, key: string): { t: number; form: Record<string, unknown> } | undefined {
+  const value = readFields(drafts, key) as unknown as { t?: unknown; form?: unknown };
+  return typeof value.t === 'number' && value.form && typeof value.form === 'object' ? value as { t: number; form: Record<string, unknown> } : undefined;
+}
+
+export function writeFormDraft(drafts: DraftStore, key: string, base: object, now: object): void {
+  if (sameValue(base, now)) drafts.delete(key);
+  else if (!sameValue(readStamped(drafts, key)?.form, now)) drafts.set(key, JSON.stringify({ t: Date.now(), form: now }));
+}
+
+export function readFormDraft<T extends object>(drafts: DraftStore, key: string, current: T): T | undefined {
+  const form = readStamped(drafts, key)?.form;
+  if (!form) return undefined;
+  return Object.fromEntries(Object.entries(current).map(([field, live]) => [field, typeof form[field] === typeof live && Array.isArray(form[field]) === Array.isArray(live) ? form[field] : live])) as T;
+}
+
+export function latestFormDraft(drafts: DraftStore, prefix: string): string | undefined {
+  const saved = (key: string) => readStamped(drafts, key)?.t ?? 0;
+  return [...drafts.keys?.() ?? []].filter(key => key.startsWith(prefix)).sort((a, b) => saved(b) - saved(a))[0];
 }
 
 export const restoredDraftNotice = (stale: readonly string[] = []): string =>
