@@ -512,7 +512,7 @@ export function mountSchedulesSettings(host: HTMLElement, options: SchedulesSett
   }
   function renderList(): void {
     const empty = loaded && !schedules.length;
-    filterGroup.hidden = empty || !loaded; create.hidden = empty || !editor.hidden; createFlow.hidden = empty || !flow.hidden;
+    filterGroup.hidden = empty || !loaded; create.hidden = !loaded || empty || !editor.hidden; createFlow.hidden = !loaded || empty || !flow.hidden;
     if (!loaded) { list.innerHTML = '<p class="dialog-loading">Loading…</p>'; return; }
     choose(filterGroup, 'filter', filter);
     if (empty) {
