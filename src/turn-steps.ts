@@ -140,7 +140,10 @@ export function createTurnSteps(host: {
 
   return {
     shown(id: string): void { if (id !== sessionId || stale) void refresh(); },
-    reopened(): void { void refresh(); },
+    reopened(): void {
+      if (sessionId && host.target()?.sessionId === sessionId) void draw(epoch);
+      void refresh();
+    },
     changed(id: string): void {
       if (host.target()?.sessionId === id) timer ??= setTimeout(() => void refresh(), REFRESH_MS);
       else if (id === sessionId) stale = true;

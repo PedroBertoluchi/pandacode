@@ -108,6 +108,8 @@ test('a conversation with nothing yet says so instead of a blank panel', async (
   const { state, view } = panel(() => new Promise(resolve => { release = resolve; }));
   view.shown('a'); await settle();
   assert.match(state.html, /Loading steps/);
+  state.html = ''; view.reopened(); await settle();
+  assert.match(state.html, /Loading steps/);
   release({ messages: [], hasOlder: false }); await settle();
   assert.match(state.html, /Progress shows here once the agent starts/);
 });
