@@ -75,7 +75,7 @@ const controlBotUpdate = async (page: Page) => {
         throw new Error('Disk full');
       }
       if (command === 'bot_update' && window.__holdBotUpdate) await new Promise(resolve => { window.__releaseBotUpdate = resolve; });
-      switch (command) {`);
+      switch (command) {`).replaceAll('const id = crypto.randomUUID()', 'const id = window.__botId ?? crypto.randomUUID()');
     await route.fulfill({ response, body });
   });
 };
@@ -645,7 +645,11 @@ test.describe('texto digitado nunca se perde', () => {
 
   const patchPreview = (page: Page, file: string, from: string, to: string) => page.context().route(`**/src/${file}.ts*`, async route => {
     const response = await route.fetch();
-    await route.fulfill({ response, body: (await response.text()).replace(from, to) });
+    const source = await response.text();
+    const double = (text: string) => text.replace(/'/g, '"');
+    const found = [from, double(from)].find(text => source.includes(text));
+    if (!found) throw new Error(`${file}.ts no longer contains: ${from}`);
+    await route.fulfill({ response, body: source.replace(found, () => found === from ? to : double(to)) });
   });
 
   const reorderThreads = (page: Page) => patchPreview(page, 'preview', 's.pinned = false', "s.pinned = s.id === 'session-3'");
@@ -811,14 +815,14 @@ test.describe('texto digitado nunca se perde', () => {
 
   test('Revisao2-D: permissao do bot nao entra no rascunho nem volta dele', async ({ page }) => {
     test.setTimeout(90_000);
-    await page.addInitScript(() => {
-      let count = 0;
-      crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++count).padStart(12, '0')}`;
-    });
-    await controlBotUpdate(page);
-    await page.goto('/');
-    await expect(prompt(page)).toBeEnabled();
-    await createBot(page, 'GuardBot');
+    const sameBot = async (on: Page) => {
+      await controlBotUpdate(on);
+      await on.goto('/');
+      await expect(prompt(on)).toBeEnabled();
+      await on.evaluate(() => { (window as any).__botId = '00000000-0000-4000-8000-000000000001'; });
+      await createBot(on, 'GuardBot');
+    };
+    await sameBot(page);
     const { dialog, open } = botSettings(page, 'GuardBot');
     await open();
     const rules = dialog.getByRole('radiogroup', { name: 'Rules' });
@@ -829,24 +833,15 @@ test.describe('texto digitado nunca se perde', () => {
     await dialog.getByRole('textbox', { name: 'Instructions' }).fill('drafted with another rule');
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
-    const bots = await preview<{ id: string; name: string }[]>(page, 'bots_list');
-    const key = `pandacode.draft:ui:bot-profile:${bots.find(bot => bot.name === 'GuardBot')!.id}`;
+    const key = 'pandacode.draft:ui:bot-profile:00000000-0000-4000-8000-000000000001';
     const stored = () => page.evaluate(key => JSON.parse(JSON.parse(localStorage.getItem(key)!).text) as Record<string, unknown>, key);
     await expect.poll(async () => Object.keys(await stored())).toEqual(['instructions']);
 
-    await page.evaluate(([key, mode]) => {
-      const draft = JSON.parse(JSON.parse(localStorage.getItem(key)!).text);
-      localStorage.setItem(key, JSON.stringify({ t: Date.now(), text: JSON.stringify({ ...draft, mode: [mode, '0:0'] }) }));
-    }, [key, other]);
+    const draft = JSON.stringify({ ...await stored(), mode: [other, '0:0'] });
+    await page.evaluate(([key, text]) => localStorage.setItem(key, JSON.stringify({ t: Date.now(), text })), [key, draft]);
     const next = await page.context().newPage();
     await page.close({ runBeforeUnload: false });
-    await next.addInitScript(() => {
-      let count = 0;
-      crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++count).padStart(12, '0')}`;
-    });
-    await next.goto('/');
-    await expect(prompt(next)).toBeEnabled();
-    await createBot(next, 'GuardBot');
+    await sameBot(next);
     const again = botSettings(next, 'GuardBot');
     await again.open();
     await expect(again.dialog.getByRole('textbox', { name: 'Instructions' })).toHaveValue('drafted with another rule');
