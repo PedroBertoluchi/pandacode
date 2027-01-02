@@ -221,58 +221,45 @@ test.describe('texto digitado nunca se perde', () => {
     expect(perdidasDetails).toEqual([]);
   });
 
-  test('P0-3: Schedules editor e workflow confirmam descarte em Escape, Cancel, trocar e sair de Settings', async ({ page }) => {
+  test('P0-3: editor de Schedules confirma descarte em Escape, Cancel, trocar e sair de Settings', async ({ page }) => {
     test.setTimeout(180_000);
-    await page.goto('/');
-    await expect(prompt(page)).toBeEnabled();
-
-    const region = page.getByRole('region', { name: 'Settings', exact: true });
-    const panel = region.getByRole('tabpanel', { name: 'Schedules', exact: true });
-    const editor = panel.getByRole('form', { name: 'Schedule', exact: true });
-    const flow = panel.getByRole('form', { name: 'Workflow', exact: true });
-
-    const openSchedules = async () => {
-      await page.goto('/', { waitUntil: 'domcontentloaded' });
-      await expect(prompt(page)).toBeEnabled();
-      await page.getByRole('button', { name: 'Settings', exact: true }).click();
-      await region.getByRole('tab', { name: 'Schedules', exact: true }).click();
-      await expect(panel.getByRole('heading', { name: 'Upcoming', exact: true })).toBeVisible();
-    };
-
-    const perdidasEditor = await conferirSaidas(page, {
+    const { region, editor, newSchedule, newWorkflow } = schedules(page);
+    expect(await conferirSaidas(page, {
       nome: 'pandacode-schedules-editor',
       abrir: async () => {
-        await openSchedules();
-        await panel.getByRole('button', { name: 'New schedule', exact: true }).click();
+        await openSchedules(page);
+        await newSchedule();
         await expect(editor).toBeVisible();
       },
       campo: () => editor.getByRole('textbox', { name: 'Message', exact: true }),
       perguntou: () => editor.getByRole('alertdialog', { name: 'Discard unsaved changes?' }).isVisible(),
       saidas: {
         cancelar: () => editor.getByRole('button', { name: 'Cancel', exact: true }).click(),
-        abrirWorkflow: () => panel.getByRole('button', { name: 'New workflow', exact: true }).click(),
+        abrirWorkflow: newWorkflow,
         trocarAbaSettings: () => region.getByRole('tab', { name: 'General', exact: true }).click(),
         fecharSettings: () => region.getByRole('button', { name: 'Back to the workspace', exact: true }).click(),
       },
-    });
-    expect(perdidasEditor).toEqual([]);
+    })).toEqual([]);
+  });
 
-    const perdidasFlow = await conferirSaidas(page, {
+  test('P0-3: editor de Workflow confirma descarte em Escape, Cancel, trocar e sair de Settings', async ({ page }) => {
+    test.setTimeout(180_000);
+    const { region, flow, newSchedule, newWorkflow } = schedules(page);
+    expect(await conferirSaidas(page, {
       nome: 'pandacode-schedules-workflow',
       abrir: async () => {
-        await openSchedules();
-        await panel.getByRole('button', { name: 'New workflow', exact: true }).click();
+        await openSchedules(page);
+        await newWorkflow();
         await expect(flow).toBeVisible();
       },
       campo: () => flow.getByRole('textbox', { name: 'Step 1 message' }),
       perguntou: () => flow.getByRole('alertdialog', { name: 'Discard unsaved changes?' }).isVisible(),
       saidas: {
         cancelar: () => flow.getByRole('button', { name: 'Cancel', exact: true }).click(),
-        abrirSchedule: () => panel.getByRole('button', { name: 'New schedule', exact: true }).click(),
+        abrirSchedule: newSchedule,
         trocarAbaSettings: () => region.getByRole('tab', { name: 'General', exact: true }).click(),
       },
-    });
-    expect(perdidasFlow).toEqual([]);
+    })).toEqual([]);
   });
 
   test('P1-1: Push & open pull request preserva descricao ao fechar ou recarregar', async ({ page }) => {

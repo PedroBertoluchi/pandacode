@@ -449,7 +449,7 @@
         "src/settings.ts"
       ],
       "comando": "node --test mobile/tests/draft-persist.test.ts mobile/tests/draft-session.test.ts && npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/texto-nao-se-perde.spec.ts -g \"P0-3\" --workers=1 --retries=0",
-      "teste": "tests/texto-nao-se-perde.spec.ts::P0-3: Schedules editor e workflow confirmam descarte em Escape, Cancel, trocar e sair de Settings"
+      "teste": "tests/texto-nao-se-perde.spec.ts::P0-3: editor de Schedules confirma descarte em Escape, Cancel, trocar e sair de Settings"
     }
   ],
   "preparo": "npm ci --no-audit --no-fund && npm --prefix mobile ci --no-audit --no-fund"
