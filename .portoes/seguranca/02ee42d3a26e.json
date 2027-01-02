@@ -1,0 +1,41 @@
+{
+ "tipo": "seguranca",
+ "quando": "2027-01-02T04:15:09.936Z",
+ "arquivos": {
+  "mobile/src/connect/client.ts": "git:6498f1606ed63885aada1e2f90a43e5b7921e14d",
+  "mobile/src/store/draft-persist.ts": "git:60c48850781a1198474997ac4fcc2e2c18a64cc2",
+  "mobile/src/store/draft.ts": "git:ea1bbfdddc5841b0b58330b46bf3561f97b49568",
+  "mobile/src/store/local.ts": "git:252b8685c47994dfe6f5a70319f52eddecf717b8",
+  "playwright.fork.config.ts": "git:9f74c6fb4339a65acc52f87b0fa1661ddda30ba5",
+  "src/agent-ui-actions.ts": "git:c6a56e7f20b8e249b9f31d2541679388a5a59dd2",
+  "src/app-updates.ts": "git:4b4d39f35c29b8be1d40474af1f112a85f0f7444",
+  "src/bots.ts": "git:55da14b6c109e9c002d847527485bd9196e68236",
+  "src/github.ts": "git:033e544f42d3ae4e55fe8e4da7bb9c8718f388c8",
+  "src/launch-restore.ts": "git:1e5a8e091eb7f503fd13cd64f3586b5db20e2b0c",
+  "src/main.ts": "git:d448243184d64b2a102daadecb1fa6c335bd2d8d",
+  "src/message-queue-ops.ts": "git:f160e2fe86077be8aa8ee27fa75ef130ac394f2f",
+  "src/recipes.ts": "git:6e272f86a1915648aad0715cb14f53b6f72f3688",
+  "src/schedules-settings.ts": "git:9d7211e39c349f7c0dc1fa8f222606e465d997d9",
+  "src/settings.ts": "git:da0ebcfbefce771b40962ab46bb92c4e7f375635"
+ },
+ "commit": "1368d25fa707dc0fcd5c98205eb9dbc12abbc89f",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "seguranca-50.md",
+  "sha256": "64d0d318934e120d0d937ee49b8eee64ada96b762bc681b06ad7a37210a8bb70"
+ },
+ "abertos": {
+  "critico": 0,
+  "alto": 0
+ },
+ "controles": {
+  "autenticacao": "conferido",
+  "autorizacao-por-dono": "conferido",
+  "regra-no-servidor": "conferido",
+  "limite": "conferido",
+  "entrada": "conferido",
+  "segredos": "conferido",
+  "exposicao": "conferido",
+  "backup": "conferido"
+ }
+}
