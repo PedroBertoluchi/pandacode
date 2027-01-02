@@ -112,6 +112,26 @@
       }
     },
     {
+      "nome": "salas-do-celular",
+      "arquivos": ["mobile/src/app/rooms.tsx", "mobile/src/app/_layout.tsx"],
+      "estados": {
+        "sucesso": true,
+        "carregando": true,
+        "vazio": true,
+        "erro": true
+      }
+    },
+    {
+      "nome": "agendamentos-no-pc",
+      "arquivos": ["src/schedules-settings.css"],
+      "estados": {
+        "sucesso": true,
+        "vazio": true,
+        "carregando": true,
+        "erro": true
+      }
+    },
+    {
       "nome": "tempos-no-pc",
       "arquivos": ["src/inspector-bar.css"],
       "estados": {
