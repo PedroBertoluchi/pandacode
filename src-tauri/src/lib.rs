@@ -3007,6 +3007,13 @@ mod live_loom {
         assert_eq!(rows.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(), ["assistant", "tool"]);
         assert!(rows[0].created_at <= written, "{} > {written}", rows[0].created_at);
         assert!(rows[1].created_at >= written + 400);
+
+        LiveCursor::default().append(&mut tail.lock().unwrap(), "before the follow-up");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        store.message(sid, "user", "a follow-up sent meanwhile").unwrap();
+        flush_assistant(&store, sid, &tail).unwrap();
+        let rows = store.messages(sid, None).unwrap();
+        assert!(rows.windows(2).all(|pair| pair[0].created_at <= pair[1].created_at));
     }
 
     #[test]

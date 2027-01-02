@@ -240,9 +240,9 @@ pub(crate) fn save(store: &Store, sid: &str, part: &Part) -> Result<()> {
 /// Saves a finished reply and removes its checkpoint in one transaction.
 pub(crate) fn save_reply(store: &Store, sid: &str, generation: u64, reply: &str, written_at: i64) -> Result<()> {
     // Nothing claimed: this process has no checkpoints.
-    let Some(Some(owner)) = store.live_owner.get() else { return store.message_at(sid, "assistant", reply, written_at).map(drop) };
+    let Some(Some(owner)) = store.live_owner.get() else { return store.reply_written_at(sid, reply, written_at) };
     store.in_transaction_immediate(|| {
-        store.message_at(sid, "assistant", reply, written_at)?;
+        store.reply_written_at(sid, reply, written_at)?;
         store.db.prepare_cached("DELETE FROM live_replies WHERE session_id=?1 AND owner=?2 AND generation=?3")
             .and_then(|mut delete| delete.execute(params![sid, owner.id, generation as i64])).map_err(text)?;
         Ok(())

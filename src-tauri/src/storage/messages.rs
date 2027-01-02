@@ -491,14 +491,20 @@ impl Store {
     }
     /// `message`, returning the new row's id (an error event carries it so the window can dismiss that row).
     pub fn insert_message(&self, sid: &str, role: &str, content: &str) -> Result<i64> {
-        self.message_at(sid, role, content, now())
-    }
-    pub(crate) fn message_at(&self, sid: &str, role: &str, content: &str, created_at: i64) -> Result<i64> {
         self.db
             .prepare_cached("INSERT INTO messages(session_id,role,content,created_at) VALUES (?1,?2,?3,?4)")
-            .and_then(|mut statement| statement.execute(params![sid, role, content, created_at]))
+            .and_then(|mut statement| statement.execute(params![sid, role, content, now()]))
             .map_err(|e| e.to_string())?;
         Ok(self.db.last_insert_rowid())
+    }
+    /// A reply dated when its text arrived, never before the row above it: turn durations need rows in time order.
+    pub(crate) fn reply_written_at(&self, sid: &str, content: &str, written_at: i64) -> Result<()> {
+        self.db
+            .prepare_cached("INSERT INTO messages(session_id,role,content,created_at) VALUES (?1,'assistant',?2,
+                max(?3,coalesce((SELECT created_at FROM messages WHERE session_id=?1 ORDER BY id DESC LIMIT 1),?3)))")
+            .and_then(|mut statement| statement.execute(params![sid, content, written_at]))
+            .map(drop)
+            .map_err(|e| e.to_string())
     }
     /// Deletes only `role='error'` rows of `sid` whose id is listed; every other id is left alone.
     /// A plain delete stays consistent: the running-row trackers drop a deleted row's entry

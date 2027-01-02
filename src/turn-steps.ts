@@ -63,12 +63,14 @@ export function createTurnSteps(host: {
   live(sessionId: string): LiveText | undefined;
   running(sessionId: string): boolean;
   target(): { element: HTMLElement; sessionId: string } | undefined;
+  paint?(element: HTMLElement, html: string): void;
+  format?(text: string): Promise<string>;
 }) {
-  let sessionId = '', rows: Row[] = [], failed = false, loaded = false, reading = false, again = false;
+  let sessionId = '', rows: Row[] = [], failed = false, loaded = false, stale = false, epoch = 0, reading = -1, again = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  async function read(id: string): Promise<Row[]> {
-    const known = rows.at(-1)?.id;
+  async function read(id: string, saved: readonly Row[]): Promise<Row[]> {
+    const known = saved.at(-1)?.id;
     let page = await host.page(id), fresh: Row[] = page.messages;
     for (let pages = 1; pages < MAX_PAGES && page.hasOlder && fresh.length && !(known && fresh[0].id <= known) && !fresh.some(isTurnStart); pages++) {
       page = await host.page(id, fresh[0].id);
@@ -76,41 +78,50 @@ export function createTurnSteps(host: {
       fresh = [...page.messages, ...fresh];
     }
     const from = fresh[0]?.id ?? Infinity;
-    const all = [...rows.filter(row => row.id < from), ...fresh];
+    const all = [...saved.filter(row => row.id < from), ...fresh];
     return all.slice(Math.max(lastTurnStart(all), 0));
   }
 
-  async function draw(id: string): Promise<void> {
-    const running = host.running(id), html = await stepsHtml(turnSteps(rows, running ? host.live(id) : undefined), running, Date.now());
+  async function draw(turn: number): Promise<void> {
+    const id = sessionId, running = host.running(id), html = await stepsHtml(turnSteps(rows, running ? host.live(id) : undefined), running, Date.now(), host.format);
+    if (turn !== epoch) return;
     const target = host.target();
-    if (!target || target.sessionId !== id || sessionId !== id) return;
-    const empty = failed ? 'Could not load the steps. Trying again shortly.' : loaded ? 'No steps yet.' : 'Loading steps…';
-    morph(target.element, `<h3>Steps</h3>${html ? `<ol>${html}</ol>` : `<p class="turn-steps-empty"${failed ? ' role="alert"' : ''}>${empty}</p>`}`, 7);
+    if (target?.sessionId !== id) { stale = true; return; }
+    const note = failed ? 'Could not load the steps. Trying again shortly.' : html ? '' : loaded ? 'No steps yet.' : 'Loading steps…';
+    (host.paint ?? ((element, body) => morph(element, body, 7)))(target.element, `<h3>Steps</h3>${note ? `<p class="turn-steps-note"${failed ? ' role="alert"' : ''}>${note}</p>` : ''}${html ? `<ol>${html}</ol>` : ''}`);
   }
 
   async function refresh(): Promise<void> {
     clearTimeout(timer); timer = undefined;
     const id = host.target()?.sessionId;
-    if (!id) return;
-    if (id !== sessionId) { sessionId = id; rows = []; loaded = failed = false; void draw(id); }
-    if (reading) { again = true; return; }
-    reading = true;
+    if (!id) { stale = true; return; }
+    stale = false;
+    if (id !== sessionId) { sessionId = id; epoch++; rows = []; loaded = failed = again = false; void draw(epoch); }
+    const turn = epoch;
+    if (reading === turn) { again = true; return; }
+    reading = turn;
     try {
-      const next = await read(id);
-      if (sessionId === id) { rows = next; loaded = true; failed = false; }
+      const next = await read(id, rows);
+      if (turn !== epoch) return;
+      rows = next; loaded = true; failed = false;
     } catch (error) {
+      if (turn !== epoch) return;
       console.error('turn steps', error);
-      if (sessionId === id) failed = true;
-    } finally { reading = false; }
-    await draw(id);
-    if (failed && !timer) timer = setTimeout(() => void refresh(), RETRY_MS);
+      failed = true;
+    } finally { if (reading === turn) reading = -1; }
+    await draw(turn);
+    if (turn !== epoch) return;
     if (again) { again = false; void refresh(); }
+    else if (failed) timer ??= setTimeout(() => void refresh(), RETRY_MS);
   }
 
   return {
-    shown(id: string): void { if (id !== sessionId) void refresh(); },
+    shown(id: string): void { if (id !== sessionId || stale) void refresh(); },
     reopened(): void { void refresh(); },
-    changed(id: string): void { if (!timer && host.target()?.sessionId === id) timer = setTimeout(() => void refresh(), REFRESH_MS); },
+    changed(id: string): void {
+      if (host.target()?.sessionId === id) timer ??= setTimeout(() => void refresh(), REFRESH_MS);
+      else if (id === sessionId) stale = true;
+    },
     tick(now: number): void {
       const clock = host.target()?.element.querySelector<HTMLElement>('[data-step-since]');
       if (!clock) return;

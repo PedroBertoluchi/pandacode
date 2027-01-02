@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { shortText, stepsHtml, turnSteps } from '../src/turn-steps.ts';
+import { createTurnSteps, shortText, stepsHtml, turnSteps } from '../src/turn-steps.ts';
 
 const row = (id, role, content, minute) => ({ id, role, content, createdAt: Date.UTC(2027, 0, 1, 12, minute) });
 const tool = (id, minute, command, status = 'completed') => row(id, 'tool', JSON.stringify({ type: 'tool_activity', version: 1, id: 't' + id, name: 'Bash', status, input: JSON.stringify({ command }), output: '' }), minute);
@@ -38,4 +38,46 @@ test('newest first, each with what it ran and how long it took', async () => {
   assert.match(html, /Looking[^]*4m 0s/);
   assert.doesNotMatch(html, /0 calls/);
   assert.doesNotMatch(await stepsHtml(steps, false, 0, plain), /data-active|data-step-since/);
+});
+
+const settle = async () => { for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve)); };
+function panel(page) {
+  const state = { open: true, id: 'a', html: '', reads: 0 };
+  const view = createTurnSteps({ page: (...args) => { state.reads++; return page(...args); }, live: () => undefined, running: () => false, format: plain,
+    target: () => state.open ? { element: {}, sessionId: state.id } : undefined, paint: (_element, html) => { state.html = html; } });
+  return { state, view };
+}
+
+test('a run that ends while the view is hidden is read again when it comes back', async () => {
+  const saved = [row(1, 'user', 'go', 0), row(2, 'assistant', 'Looking', 1)];
+  const { state, view } = panel(async () => ({ messages: [...saved], hasOlder: false }));
+  view.shown('a'); await settle();
+  view.shown('a'); await settle();
+  assert.equal(state.reads, 1);
+  state.open = false; saved.push(row(3, 'assistant', 'Published', 2)); view.changed('a'); state.open = true;
+  view.shown('a'); await settle();
+  assert.match(state.html, /Published/);
+});
+
+test('a slow read from before switching tasks and back never replaces the newer one', async () => {
+  const waiting = [];
+  const { state, view } = panel(id => new Promise(resolve => waiting.push([id, resolve])));
+  view.shown('a'); state.id = 'b'; view.shown('b'); state.id = 'a'; view.shown('a');
+  assert.deepEqual(waiting.map(([id]) => id), ['a', 'b', 'a']);
+  waiting[2][1]({ messages: [row(1, 'user', 'go', 0), row(2, 'assistant', 'New', 1)], hasOlder: false }); await settle();
+  waiting[0][1]({ messages: [row(1, 'user', 'go', 0), row(2, 'assistant', 'Old', 1)], hasOlder: false }); await settle();
+  assert.match(state.html, /New/);
+  assert.doesNotMatch(state.html, /Old/);
+});
+
+test('a failed read says so, beside the steps already there', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(console, 'error', () => {});
+  let fail = false;
+  const { state, view } = panel(async () => { if (fail) throw new Error('offline'); return { messages: [row(1, 'user', 'go', 0), row(2, 'assistant', 'Looking', 1)], hasOlder: false }; });
+  view.shown('a'); await settle();
+  fail = true; view.reopened(); await settle();
+  assert.match(state.html, /role="alert"[^]*Looking/);
+  fail = false; t.mock.timers.tick(10_000); await settle();
+  assert.doesNotMatch(state.html, /role="alert"/);
 });

@@ -5535,6 +5535,7 @@ function paintTimeInspector(now: number): void {
   turnStepsView.shown(state.sessionId);
   turnStepsView.tick(now);
 }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshTimeInspector(); });
 const turnStepsView = createTurnSteps({
   page: (sessionId, beforeId) => call<MessagePage>('get_messages', { sessionId, beforeId }),
   live: sessionId => { const current = state.streams.get(sessionId); return current?.text ? { text: current.text, at: current.lastResponseAt ?? current.startedAt } : undefined; },
