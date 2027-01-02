@@ -227,7 +227,7 @@ import type { LocalMonitorPreferences } from './local-models-types';
 import type { ChangesView } from './changes-view';
 import { COMMIT_PROVIDERS, includeUnstaged, readChoice, supportsCommitMessages } from './commit-message';
 import { INSPECTOR_VIEWS, closeTab, closedViews, loadTabs, offerProgress, openTab, sameTabs, saveTabs, threadDefault, type InspectorView } from './inspector-tabs';
-import { createTurnSteps } from './turn-steps';
+import { createTurnSteps, NOTHING_YET } from './turn-steps';
 import { createTurnAgents } from './turn-agents';
 import type { SubagentActivity } from './types';
 import { paintRunTimingPanel, receiveRunTiming, runTiming, taskRunClock, updateTaskRunClock } from './run-timing-view';
@@ -5535,6 +5535,10 @@ function paintTimeInspector(now: number): void {
   }
   paintRunTimingPanel(times, state.sessionId, now, !remoteUnavailable(session()), isRunning());
   turnStepsView.shown(state.sessionId);
+  if (!state.sessionId) {
+    morph(target.querySelector<HTMLElement>(':scope>.turn-work')!, NOTHING_YET);
+    target.querySelector(':scope>.turn-steps')!.replaceChildren();
+  }
   turnStepsView.tick(now);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshTimeInspector(); });

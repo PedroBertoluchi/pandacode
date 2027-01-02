@@ -102,3 +102,12 @@ test('a pending update that fires, or a read that ends, while hidden is made up 
   state.open = true; view.shown('a'); await settle();
   assert.match(state.html, /Published/);
 });
+
+test('a conversation with nothing yet says so instead of a blank panel', async () => {
+  let release;
+  const { state, view } = panel(() => new Promise(resolve => { release = resolve; }));
+  view.shown('a'); await settle();
+  assert.match(state.html, /Loading steps/);
+  release({ messages: [], hasOlder: false }); await settle();
+  assert.match(state.html, /Progress shows here once the agent starts/);
+});

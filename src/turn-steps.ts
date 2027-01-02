@@ -15,6 +15,7 @@ const REFRESH_MS = 3000;
 const RETRY_MS = 10_000;
 const TEXT_LIMIT = 300;
 const RECENT_STEPS = 4;
+export const NOTHING_YET = '<p class="turn-steps-note">Progress shows here once the agent starts.</p>';
 const isTurnStart = (row: Row): boolean => row.role === 'user' || row.role === 'coordination';
 const lastTurnStart = (rows: readonly Row[]): number => rows.map(isTurnStart).lastIndexOf(true);
 
@@ -100,12 +101,11 @@ export function createTurnSteps(host: {
     drawn = now;
     const target = host.target();
     if (target?.sessionId !== id) { stale = true; return; }
-    const note = failed ? 'Could not load the steps. Trying again shortly.' : html || loaded ? '' : 'Loading steps…';
     const paint = host.paint ?? ((element, body) => morph(element, body, 7));
     const first = rows[0], tools = rows.flatMap(row => { const tool = row.role === 'tool' ? decodeToolActivity(row.content) : undefined; return tool ? [tool] : []; });
-    const alert = failed ? `<p class="turn-steps-note" role="alert">${note}</p>` : '';
-    paint(target.work, alert + (first ? workHtml(turnWork(agents, tools, first.createdAt), { request: first.role === 'user' ? first.content : '', ending: host.ending(id), latest, sessionId: id, now, running, needsYou: host.needsYou(id), allOpen: open(target.work, '.turn-work-more') }) : ''));
-    paint(target.element, `${html ? '<h3>Earlier updates</h3>' : ''}${note && !failed ? `<p class="turn-steps-note">${note}</p>` : ''}${html}`);
+    const note = failed ? '<p class="turn-steps-note" role="alert">Could not load the steps. Trying again shortly.</p>' : first ? '' : loaded ? NOTHING_YET : '<p class="turn-steps-note">Loading steps…</p>';
+    paint(target.work, note + (first ? workHtml(turnWork(agents, tools, first.createdAt), { request: first.role === 'user' ? first.content : '', ending: host.ending(id), latest, sessionId: id, now, running, needsYou: host.needsYou(id), allOpen: open(target.work, '.turn-work-more') }) : ''));
+    paint(target.element, `${html ? '<h3>Earlier updates</h3>' : ''}${html}`);
   }
 
   async function refresh(): Promise<void> {
