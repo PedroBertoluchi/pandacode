@@ -1,0 +1,163 @@
+{
+ "tipo": "funcional",
+ "quando": "2027-01-02T04:17:41.562Z",
+ "arquivos": {
+  "mobile/src/app/_layout.tsx": "git:b83888be8c4d62f8af929f691b04afceb1bc2b6a",
+  "mobile/src/app/rooms.tsx": "git:a58aa4e71fc71bd0b1d57040a442be8e0984c363",
+  "mobile/src/connect/client.ts": "git:6498f1606ed63885aada1e2f90a43e5b7921e14d",
+  "mobile/src/store/draft-persist.ts": "git:60c48850781a1198474997ac4fcc2e2c18a64cc2",
+  "mobile/src/store/draft.ts": "git:ea1bbfdddc5841b0b58330b46bf3561f97b49568",
+  "mobile/src/store/local.ts": "git:252b8685c47994dfe6f5a70319f52eddecf717b8",
+  "playwright.fork.config.ts": "git:9f74c6fb4339a65acc52f87b0fa1661ddda30ba5",
+  "src-tauri/src/app_updates.rs": "git:ec3cc443fafd55200b0cda5ce6ebe45d0995b83c",
+  "src-tauri/src/remote/methods/host_methods.rs": "git:4889ac32696c8b174957d9138a9d9dcf55853505",
+  "src/agent-ui-actions.ts": "git:c6a56e7f20b8e249b9f31d2541679388a5a59dd2",
+  "src/app-updates.ts": "git:4b4d39f35c29b8be1d40474af1f112a85f0f7444",
+  "src/bots.ts": "git:55da14b6c109e9c002d847527485bd9196e68236",
+  "src/github.ts": "git:033e544f42d3ae4e55fe8e4da7bb9c8718f388c8",
+  "src/launch-restore.ts": "git:1e5a8e091eb7f503fd13cd64f3586b5db20e2b0c",
+  "src/main.ts": "git:d8184674d4d8657cf009314ff0645d4042db7f69",
+  "src/message-queue-ops.ts": "git:f160e2fe86077be8aa8ee27fa75ef130ac394f2f",
+  "src/recipes.ts": "git:6e272f86a1915648aad0715cb14f53b6f72f3688",
+  "src/schedules-settings.css": "git:b64699b4814105f16d76d14ed95e1b3205a2b6c2",
+  "src/schedules-settings.ts": "git:9d7211e39c349f7c0dc1fa8f222606e465d997d9",
+  "src/settings.ts": "git:da0ebcfbefce771b40962ab46bb92c4e7f375635",
+  "website/src/pages/privacy.astro": "git:cb6df175ad91e327cea3b239e1dffce13df8cd6c"
+ },
+ "commit": "4f2e11f8dfd82415a9b51d8a192493fd6f443fdf",
+ "jornadas": [
+  {
+   "nome": "pendencias-no-computador-offline",
+   "comando": "node --test tests/central-board.test.mjs",
+   "saida": 0,
+   "sha256": "5f4212c69af3a0f3cedeb8142820a95a2d91ae787e3b9fb53325e514f967e394",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "cancelar-envio-remoto-antes-do-despacho",
+   "comando": "npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/central.spec.ts --grep \"Stop restores the remote draft before dispatch\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "b6f6be787312ecbea394d7c2b74b147039ce7fb4cfe6c31479c329149b0a6c08",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "retomada-segura-apos-queda",
+   "comando": "sh scripts/testes-ligados",
+   "saida": 0,
+   "sha256": "b706e7d315798e2c306bf58c1854f8031f365df57d195d262c0b679523896ffb",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "parar-a-espera-da-retomada",
+   "comando": "npx playwright test --max-failures=1 tests/turn-card/recovery-wait.spec.ts",
+   "saida": 0,
+   "sha256": "0b8338da59ff6eb4cfc74462b614a9e2dcf6b64b7b7f890e2df51c79328d1424",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "menu-do-site-sem-cobrir-a-marca",
+   "comando": "npx playwright test tests/site-nav.spec.ts",
+   "saida": 0,
+   "sha256": "4f042e3208435bf0587e4983a524d82eae4c789dd6b4e54ad9cfeab32167657e",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "tempos-na-barra-lateral",
+   "comando": "node --test tests/sidebar-sort.test.mjs && npx playwright test --max-failures=1 tests/sidebar-sections.spec.ts --grep \"group by project|New task reads in full|shows the live phase\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "a2d53ac6bed8bfe5287d602c9e550f2747217dfe02122800fa130d2a8358ff6a",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "passos-da-conversa",
+   "comando": "node --test tests/turn-steps.test.mjs tests/turn-work.test.mjs && npx playwright test --max-failures=1 tests/sidebar-sections.spec.ts --grep \"the Progress view\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "4c79fddd121247442a8e2e4cd616aa3825b8b6aa1c2fc5af033c24d7ed54d194",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "atualizar-so-com-o-pedro-longe",
+   "comando": "node --test tests/app-updates.test.mjs",
+   "saida": 0,
+   "sha256": "c11de427131e87264f3b730b14818a3a8b1499c8db529a86ff2c0beb0225019c",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "mobile-nova-tarefa-e-conversa",
+   "comando": "node --test mobile/tests/routes.test.ts mobile/tests/resume-send.test.ts mobile/tests/render-recovery.test.ts mobile/tests/inbox.test.ts mobile/tests/turns.test.ts mobile/tests/demo-host.test.ts mobile/tests/start-retry.test.ts mobile/tests/steer-label.test.ts",
+   "saida": 0,
+   "sha256": "b1820eec96e9b00c4d4c4f18e46ac37e405a9595344187623cf6fe0d6b265deb",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "mobile-tempos-e-decisoes",
+   "comando": "node --test mobile/tests/run-timing.test.ts mobile/tests/inbox-filter.test.ts mobile/tests/reduce.test.ts mobile/src/live/summary.test.ts mobile/tests/host-update.test.ts",
+   "saida": 0,
+   "sha256": "cd52fc7dafa677b8dca6414b5c20125e708c342b77c617ce6d125cb2830c26bf",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "recuperar-resposta-e-rascunho",
+   "comando": "npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test --max-failures=1 tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "a941177d9705884d23baa6a4750eaa1f1e6f9247ed0ae88907e2e00fd7710ed2",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "read-more-fica-aberto",
+   "comando": "npx playwright test --max-failures=1 tests/turn-card/reply-stays-open.spec.ts",
+   "saida": 0,
+   "sha256": "c81bd6c407b8c93550cc4c8482c2b5b24776cd34278bb053b7d3e529c07e7a84",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "rolagem-e-barra-lateral",
+   "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test --max-failures=1 tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
+   "saida": 0,
+   "sha256": "367ceec998ced439d1670fd5907887bdea08e02ca08cc0cf7d00d03a2f49091b",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "encerrar-tarefa-com-worktree",
+   "comando": "npx playwright test --max-failures=1 tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "6aed07d4e828e93beb7882d40fd499db3b5ccde15cc4209512b68d53849f9688",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "rascunhos-fila-e-ditado",
+   "comando": "node --test --test-timeout=60000 tests/draft-attachments.test.mjs tests/launch-restore.test.mjs tests/queue-hold-undo.test.mjs && npx playwright test --max-failures=1 tests/message-queue.spec.ts tests/voice-input-sends.spec.ts --grep \"side queue edit survives redraws|plan resolving during\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "784f2cdb7b22f673e7fd7bad30b723d0e1cb7fbebb5534b65c805bd028ae6a0f",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "privacidade-e-memoria-esquecida",
+   "comando": "node --test tests/preview-bots.test.mjs tests/privacy-page.test.mjs",
+   "saida": 0,
+   "sha256": "de8f9923afc91d8d3b48df748b4c28670f49a8427cd03d3365652a98d856dc73",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "tarefa-fora-de-foco-avisa-o-agente",
+   "comando": "node --test tests/agent-ui-actions.test.mjs",
+   "saida": 0,
+   "sha256": "59d804080cdc6327de9b73ac069847ebb39b146245b12d153ca64079343102bd",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "nota-da-atualizacao-diz-o-intervalo-certo",
+   "comando": "node --test tests/privacy-page.test.mjs",
+   "saida": 0,
+   "sha256": "97bbcccaccfd98137720167c0841460d302886cff99072d7122bba2c30931998",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "texto-nao-se-perde",
+   "comando": "node --test mobile/tests/draft-persist.test.ts mobile/tests/draft-session.test.ts && npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/texto-nao-se-perde.spec.ts -g \"P0-3\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "d7011738fe77b958f742d7d2979e6446f0f05d481fe920be9f054462c52d23d7",
+   "reprovaSemMudanca": true
+  }
+ ]
+}
