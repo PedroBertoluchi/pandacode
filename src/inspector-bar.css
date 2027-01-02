@@ -137,3 +137,16 @@ html[data-theme] .workspace>.inspector .inspector-tabs:has(>.inspector-tab:not([
 .run-timing-panel dd{margin:0;white-space:nowrap;font-variant-numeric:tabular-nums}
 .run-timing-offline{margin-top:10px;color:var(--muted)}
 .run-timing-offline:not([hidden]){display:block}
+.time-breakdown>.inspector-empty{padding:16px}
+.turn-steps{padding:0 16px 16px;color:var(--text)}
+.turn-steps h3{margin:0 0 8px;font-size:var(--type-subheading);font-weight:var(--type-subheading-weight);line-height:var(--type-subheading-leading)}
+.turn-steps ol{margin:0;padding:0;list-style:none}
+.turn-steps li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;padding:10px 0;border-bottom:1px solid var(--border)}
+.turn-steps li:last-child{border-bottom:0}
+.turn-steps time{color:var(--muted);font-variant-numeric:tabular-nums}
+.turn-steps li[data-active] time{color:var(--ds-info)}
+.turn-step-text{overflow-wrap:anywhere}
+.turn-step-text>:first-child{margin-top:0}
+.turn-step-text>:last-child{margin-bottom:0}
+.turn-steps small{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;margin-top:4px;color:var(--muted);font-variant-numeric:tabular-nums}
+.turn-steps-empty{margin:0;color:var(--muted)}

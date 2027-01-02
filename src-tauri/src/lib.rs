@@ -2991,6 +2991,25 @@ mod live_loom {
     }
 
     #[test]
+    fn commentary_keeps_the_time_it_was_written_not_the_time_of_the_next_tool() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let project = store.add_project(&std::env::temp_dir()).unwrap();
+        let session = store.create_session(&project.id, "claude", "default", "ask").unwrap();
+        let sid = &session.id;
+        let tail = Mutex::new(LiveAssistant::default());
+        LiveCursor::default().append(&mut tail.lock().unwrap(), "checking the totals");
+        let written = storage::now();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let mut tool = event(sid, "tool", "");
+        tool.tool = Some(read());
+        save_agent_activity(&store, &tail, &mut tool, None).unwrap();
+        let rows = store.messages(sid, None).unwrap();
+        assert_eq!(rows.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(), ["assistant", "tool"]);
+        assert!(rows[0].created_at <= written, "{} > {written}", rows[0].created_at);
+        assert!(rows[1].created_at >= written + 400);
+    }
+
+    #[test]
     fn lookup_failure_detaches_text_and_deferred_progress_preserves_the_next_reply() {
         let store = Store::open(Path::new(":memory:")).unwrap();
         let project = store.add_project(&std::env::temp_dir()).unwrap();
@@ -5926,7 +5945,7 @@ impl DeferredRecord {
 
     fn save(&self, db: &Store, sid: &str) -> Result<Option<i64>> {
         match self {
-            Self::Assistant(generation, text) => live_checkpoint::save_reply(db, sid, *generation, text).map(|_| None),
+            Self::Assistant(generation, text) => live_checkpoint::save_reply(db, sid, *generation, text, storage::now()).map(|_| None),
             Self::Tool { tool_id, content } => db.tool_message(sid, tool_id, content).map(|_| None),
             Self::Message { role, content } => db.insert_message(sid, role, content).map(Some),
             Self::Changes(changes) => changes.save(db, sid).map(Some),
@@ -5946,6 +5965,7 @@ struct LiveAssistant {
     // Bytes of the open reply received, and how many of them a checkpoint already saved.
     streamed: usize,
     checkpointed: usize,
+    last_text_at: i64,
     // On page denial, copy into one dense ring if the governor admits it.
     // The ring is the only copy of pending SQLite input, capped at 512 KiB.
     pending: VecDeque<u8>,
@@ -5979,6 +5999,7 @@ impl LiveAssistant {
             generation: 0,
             streamed: 0,
             checkpointed: 0,
+            last_text_at: 0,
             pending: Default::default(),
             pending_end: 0,
             pending_charge: 0,
@@ -6069,6 +6090,7 @@ impl LiveAssistant {
             return false;
         }
         self.streamed += delta.len();
+        self.last_text_at = storage::now();
         self.generation = generation;
         self.state = next;
         true
@@ -6342,10 +6364,10 @@ impl AssistantBuffer for LiveAssistant {
         if !seal_reply || self.is_empty() { return Ok(()); }
         let next = self.sealed_state()?;
         if self.pending.is_empty() {
-            live_checkpoint::save_reply(db, sid, self.generation, &self.pages.flatten(loom::state_machine::LIVETAIL_MAX_BYTES))?;
+            live_checkpoint::save_reply(db, sid, self.generation, &self.pages.flatten(loom::state_machine::LIVETAIL_MAX_BYTES), self.last_text_at)?;
         } else {
             let text = std::str::from_utf8(self.pending.make_contiguous()).map_err(|e| e.to_string())?;
-            live_checkpoint::save_reply(db, sid, self.generation, text)?;
+            live_checkpoint::save_reply(db, sid, self.generation, text, self.last_text_at)?;
         }
         // A plain flush can retry in place. Only a provider boundary detaches a failed reply.
         self.state = next;

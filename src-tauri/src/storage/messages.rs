@@ -491,9 +491,12 @@ impl Store {
     }
     /// `message`, returning the new row's id (an error event carries it so the window can dismiss that row).
     pub fn insert_message(&self, sid: &str, role: &str, content: &str) -> Result<i64> {
+        self.message_at(sid, role, content, now())
+    }
+    pub(crate) fn message_at(&self, sid: &str, role: &str, content: &str, created_at: i64) -> Result<i64> {
         self.db
             .prepare_cached("INSERT INTO messages(session_id,role,content,created_at) VALUES (?1,?2,?3,?4)")
-            .and_then(|mut statement| statement.execute(params![sid, role, content, now()]))
+            .and_then(|mut statement| statement.execute(params![sid, role, content, created_at]))
             .map_err(|e| e.to_string())?;
         Ok(self.db.last_insert_rowid())
     }
