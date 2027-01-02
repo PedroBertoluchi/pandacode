@@ -497,7 +497,6 @@ impl Store {
             .map_err(|e| e.to_string())?;
         Ok(self.db.last_insert_rowid())
     }
-    /// A reply dated when its text arrived, never before the row above it: turn durations need rows in time order.
     pub(crate) fn reply_written_at(&self, sid: &str, content: &str, written_at: i64) -> Result<()> {
         self.db
             .prepare_cached("INSERT INTO messages(session_id,role,content,created_at) VALUES (?1,'assistant',?2,

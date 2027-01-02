@@ -82,3 +82,23 @@ test('a failed read says so, beside the steps already there', async t => {
   fail = false; t.mock.timers.tick(10_000); await settle();
   assert.doesNotMatch(state.html, /role="alert"/);
 });
+
+test('a pending update that fires, or a read that ends, while hidden is made up for on return', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const saved = [row(1, 'user', 'go', 0), row(2, 'assistant', 'Looking', 1)];
+  let hold;
+  const { state, view } = panel(async () => { const messages = [...saved]; if (hold) await hold; return { messages, hasOlder: false }; });
+  view.shown('a'); await settle();
+  view.changed('a'); state.open = false; saved.push(row(3, 'assistant', 'Fixed', 2));
+  t.mock.timers.tick(3_000); await settle();
+  state.open = true; view.shown('a'); await settle();
+  assert.match(state.html, /Fixed/);
+
+  let release; hold = new Promise(resolve => { release = resolve; });
+  saved.push(row(4, 'assistant', 'Published', 3));
+  view.changed('a'); t.mock.timers.tick(3_000); await settle();
+  state.open = false; hold = undefined; release(); await settle();
+  assert.doesNotMatch(state.html, /Published/);
+  state.open = true; view.shown('a'); await settle();
+  assert.match(state.html, /Published/);
+});
