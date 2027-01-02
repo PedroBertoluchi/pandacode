@@ -36,6 +36,7 @@ test('newest first, each with what it ran and how long it took', async () => {
   assert.ok(html.indexOf('Fixing') < html.indexOf('Looking'));
   assert.match(html, /data-active[^]*Fixing[^]*data-step-since[^>]*>2m 0s/);
   assert.match(html, /Looking[^]*4m 0s/);
+  assert.equal(html.split('<span>Now</span>').length, 2);
   assert.doesNotMatch(html, /0 calls/);
   assert.doesNotMatch(await stepsHtml(steps, false, 0, plain), /data-active|data-step-since/);
 });

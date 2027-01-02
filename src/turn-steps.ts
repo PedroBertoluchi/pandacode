@@ -51,7 +51,7 @@ export async function stepsHtml(steps: readonly Step[], running: boolean, now: n
     const work = step.tools.length ? summarizeTools(step.tools, { live: active }) : '';
     const spent = next ? formatDuration(next.at - step.at) : active ? formatDuration(now - step.at) : '';
     const time = new Date(step.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    return `<li data-id="${escape(step.key)}"${active ? ' data-active aria-current="step"' : ''}><time datetime="${new Date(step.at).toISOString()}">${time}</time><div>`
+    return `<li data-id="${escape(step.key)}"${active ? ' data-active aria-current="step"' : ''}><time datetime="${new Date(step.at).toISOString()}">${time}${active ? '<span>Now</span>' : ''}</time><div>`
       + `<div class="turn-step-text">${step.text ? await format(shortText(step.text)) : '<p>Started</p>'}</div>`
       + `<small>${work ? `<span>${escape(work)}</span>` : ''}${spent ? `<span${active ? ` data-step-since="${step.at}"` : ''}>${spent}</span>` : ''}</small></div></li>`;
   }));

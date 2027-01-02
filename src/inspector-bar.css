@@ -147,6 +147,7 @@ html[data-theme] .workspace>.inspector .inspector-tabs:has(>.inspector-tab:not([
 .turn-steps li:last-child{border-bottom:0}
 .turn-steps time{color:var(--muted);font-variant-numeric:tabular-nums}
 .turn-steps li[data-active] time{color:var(--ds-info)}
+.turn-steps time span{display:block}
 .turn-step-text{overflow-wrap:anywhere}
 .turn-step-text>:first-child{margin-top:0}
 .turn-step-text>:last-child{margin-bottom:0}
