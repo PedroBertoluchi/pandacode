@@ -11,6 +11,7 @@ import { RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useHostAllows, useHostSupports } from '../connect/api/capabilities.ts';
 import { listRooms, postToRoom, roomMessages, type Room, type RoomMessage } from '../connect/api/rooms.ts';
 import { outdated } from '../connect/rpc.ts';
+import { clearMatchingDraft, roomDraftKey, setDraft as saveDraft, useDrafts } from '../store/draft.ts';
 import { useConnect } from '../store/index.ts';
 import { AccessNote } from '../ui/AccessNote.tsx';
 import { BotAvatar } from '../ui/BotRow.tsx';
@@ -94,19 +95,22 @@ function MessageRow({ device, message, now, names }: { device: string; message: 
  * reloads the timeline (`reload`), so it shows without a pull-to-refresh. */
 function Composer({ device, room, canPost, reload }: { device: string; room: Room; canPost: boolean; reload: Reload }) {
   const colors = useColors();
-  const [draft, setDraft] = useState('');
+  const key = roomDraftKey(device, room.id);
+  const draft = useDrafts(s => s.text[key] ?? '');
+  const setDraft = useCallback((value: string) => saveDraft(key, value), [key]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   if (!canPost) return <AccessNote device={device} methods={['rooms.post']} style={styles.notePads} />;
   const send = async () => {
-    const value = draft.trim();
+    const raw = draft;
+    const value = raw.trim();
     if (!value || busy) return;
     setBusy(true);
     setError('');
     haptic('light');
     try {
       await postThenReload(() => postToRoom(device, room.id, value), reload);
-      setDraft('');
+      clearMatchingDraft(key, raw);
       haptic('success');
     } catch (e) {
       haptic('error');

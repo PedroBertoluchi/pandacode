@@ -2,6 +2,7 @@ import './bots.css';
 import './bots-settings.css';
 import { escape, icon, isImeKey, morph } from './dom';
 import { errorText } from './error-text';
+import { UI_DRAFT, readFieldDraft, restoredDraftNotice, writeFieldDraft } from './launch-restore';
 import { providerLogo } from './provider-logos';
 import { infoMark } from './tooltip';
 import type { Provider, ProviderId, ProviderModel, ReasoningEffort } from './types';
@@ -69,6 +70,8 @@ export interface BotsOptions {
   initialTab?: Section;
   /** Settings layout: the bot was deleted, so the modal should close. */
   onDeleted?(): void;
+  /** Optional persistent draft store for bot creation and failed profile saves. */
+  drafts?: { get(key: string): string | undefined; set(key: string, value: string): void; delete(key: string): boolean };
 }
 export interface BotsView { dispose(): void; refresh(): void; agent(sessionId: string, kind: string): void; }
 export type Section = Tab | 'profile';
@@ -115,6 +118,10 @@ export const SUGGESTIONS: { id: string; avatar: string; name: string; role: stri
   { id: 'writer', avatar: 'panda:3', name: 'Writer', role: 'Drafts and edits in my voice', purpose: 'Help me draft and edit posts, emails and docs. Match my tone, keep it tight, and offer one alternative for any line you change a lot.', heartbeatMinutes: 0 },
 ];
 interface Draft { name: string; purpose: string; role: string; avatar: string; color: string; heartbeatMinutes: number; suggestion: string; provider: ProviderId | ''; model: string; reasoningEffort: string; }
+const CREATE_DRAFT_KEY = `${UI_DRAFT}bot-new`;
+const profileDraftKey = (botId: string): string => `${UI_DRAFT}bot-profile:${botId}`;
+const FIELD_LABELS: Record<string, string> = { name: 'name', role: 'title', instructions: 'instructions', goals: 'standing goals', soul: 'soul', provider: 'harness', model: 'model', mode: 'rules', heartbeatMinutes: 'check-ins', reasoningEffort: 'reasoning effort' };
+const withoutMode = ({ mode: _mode, ...input }: BotInput) => input;
 const newDraft = (): Draft => ({ name: '', purpose: '', role: '', avatar: 'panda:0', color: '', heartbeatMinutes: 0, suggestion: '', provider: '', model: '', reasoningEffort: '' });
 /** A soul.md is copied into the bot once; the file is never read again. */
 const MAX_SOUL = 64 * 1024;
@@ -133,10 +140,40 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
   let selected = options.initialBot ?? '';
   let section: Nav = navFor(options.initialTab ?? 'profile');
   let editing: 'new' | null = options.startNew ? 'new' : null;
-  let draft = newDraft();
+  const readCreateDraft = (): Draft | null => {
+    const raw = options.drafts?.get(CREATE_DRAFT_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<Draft>;
+      if (!parsed || typeof parsed !== 'object') return null;
+      return {
+        ...newDraft(),
+        name: typeof parsed.name === 'string' ? parsed.name : '',
+        purpose: typeof parsed.purpose === 'string' ? parsed.purpose : '',
+        role: typeof parsed.role === 'string' ? parsed.role : '',
+        avatar: typeof parsed.avatar === 'string' ? parsed.avatar : 'panda:0',
+        color: typeof parsed.color === 'string' ? parsed.color : '',
+        heartbeatMinutes: typeof parsed.heartbeatMinutes === 'number' ? parsed.heartbeatMinutes : 0,
+        suggestion: typeof parsed.suggestion === 'string' ? parsed.suggestion : '',
+        provider: typeof parsed.provider === 'string' ? parsed.provider as ProviderId | '' : '',
+        model: typeof parsed.model === 'string' ? parsed.model : '',
+        reasoningEffort: typeof parsed.reasoningEffort === 'string' ? parsed.reasoningEffort : '',
+      };
+    } catch { options.drafts?.delete(CREATE_DRAFT_KEY); return null; }
+  };
+  const saveCreateDraft = (): void => {
+    if (!options.drafts) return;
+    const empty = !draft.name && !draft.purpose && !draft.role && !draft.color && !draft.suggestion && draft.avatar === 'panda:0' && draft.heartbeatMinutes === 0 && !draft.reasoningEffort;
+    if (empty) options.drafts.delete(CREATE_DRAFT_KEY);
+    else options.drafts.set(CREATE_DRAFT_KEY, JSON.stringify(draft));
+  };
+  let draft = readCreateDraft() ?? newDraft();
   let nameError = '', creating = false, avatarOpen = false, advancedOpen = false;
   let saveTimer = 0, saving = false;
-  let pendingSave: { botId: string; input: BotInput } | null = null;
+  let pendingSave: { botId: string; input: BotInput; base: BotInput; draft: string | undefined } | null = null;
+  let serverBot: Bot | null = null;
+  let restored: { botId: string; text: string } | null = null;
+  const loadedBots = new Set<string>();
   let saveState: keyof typeof SAVE_TEXT = '';
   let confirming: { title: string; text: string; button: string; action: () => Promise<void> } | null = null;
   let loading = true, busy = false, disposed = false, request = 0, moreOpen = false;
@@ -200,7 +237,19 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
       }
       const nextDetail = selected ? await options.call<BotDetail>('bot_detail', { botId: selected }) : null;
       if (disposed || id !== request) return;
-      detail = nextDetail;
+      if (nextDetail) {
+        const botId = nextDetail.bot.id;
+        const unsaved = options.drafts && readFieldDraft(options.drafts, profileDraftKey(botId), withoutMode(formInput(nextDetail.bot)));
+        serverBot = nextDetail.bot;
+        detail = { ...nextDetail, bot: { ...nextDetail.bot, ...unsaved?.values } };
+        if (unsaved && !loadedBots.has(botId) && pendingSave?.botId !== botId && !saving) {
+          restored = { botId, text: restoredDraftNotice(unsaved.stale.map(field => FIELD_LABELS[field] ?? field)) };
+          saveState = 'error';
+        }
+        loadedBots.add(botId);
+      } else {
+        detail = null;
+      }
       if (!bots.length && !single) editing ??= 'new';
       // A background refresh keeps a message the user has not acted on yet; the next action clears it.
     } catch (cause) {
@@ -408,6 +457,21 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
     };
   }
 
+  const formInput = (bot: Bot): BotInput => {
+    const box = document.createElement('div');
+    box.innerHTML = renderProfile(bot);
+    return readForm(box.querySelector('form')!);
+  };
+  function discardDraft(): void {
+    if (!detail || !serverBot) return;
+    window.clearTimeout(saveTimer);
+    pendingSave = null;
+    options.drafts?.delete(profileDraftKey(detail.bot.id));
+    restored = null; saveState = ''; error = '';
+    detail = { ...detail, bot: serverBot };
+    render();
+    pane.querySelector<HTMLInputElement>('.bots-profile input[name=name]')?.focus();
+  }
   function setSaved(state: keyof typeof SAVE_TEXT): void {
     saveState = state;
     const status = pane.querySelector<HTMLElement>('.bs-saved');
@@ -418,13 +482,16 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
     const form = pane.querySelector<HTMLFormElement>('.bots-profile');
     if (!form || !detail) return;
     const input = readForm(form);
+    const base = formInput(serverBot?.id === detail.bot.id ? serverBot : detail.bot);
+    const draftKey = profileDraftKey(detail.bot.id);
+    if (options.drafts) writeFieldDraft(options.drafts, draftKey, withoutMode(base), withoutMode(input));
     const nameField = form.querySelector<HTMLInputElement>('input[name=name]')!;
     const nameNote = form.querySelector<HTMLElement>('#bp-name-error')!;
     nameNote.hidden = Boolean(input.name);
     nameNote.textContent = input.name ? '' : 'Give the bot a name.';
     if (input.name) { nameField.removeAttribute('aria-invalid'); nameField.removeAttribute('aria-describedby'); }
     else { nameField.setAttribute('aria-invalid', 'true'); nameField.setAttribute('aria-describedby', 'bp-name-error'); return; }
-    pendingSave = { botId: detail.bot.id, input };
+    pendingSave = { botId: detail.bot.id, input, base, draft: options.drafts?.get(draftKey) };
     window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => void flushSave(), delay);
   }
@@ -432,19 +499,30 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
   async function flushSave(): Promise<void> {
     window.clearTimeout(saveTimer);
     if (!pendingSave || saving) return;
-    const { botId, input } = pendingSave;
+    const { botId, input, base, draft } = pendingSave;
+    const draftKey = profileDraftKey(botId);
     pendingSave = null;
     saving = true;
     if (!disposed) setSaved('saving');
     try {
       const saved = await options.call<Bot>('bot_update', { botId, input });
+      const latestPending = pendingSave as { botId: string } | null;
+      const saveCovers = (!latestPending || latestPending.botId !== botId) && options.drafts?.get(draftKey) === draft;
+      if (saveCovers) options.drafts?.delete(draftKey);
       if (disposed) return;
+      if (serverBot?.id === saved.id) serverBot = { ...serverBot, ...saved };
+      if (saveCovers && restored?.botId === botId) { restored = null; pane.querySelector('.bs-draft')?.remove(); }
       if (detail?.bot.id === saved.id) detail = { ...detail, bot: { ...detail.bot, ...saved } };
       bots = bots.map(item => item.id === saved.id ? { ...item, ...saved } : item);
       setSaved('saved');
       refreshHeader();
     } catch (cause) {
-      if (disposed) (options.notifyError ?? options.notify)(message(cause)); else { setSaved('error'); error = message(cause); render(); }
+      if (options.drafts && !pendingSave && options.drafts.get(draftKey) === draft) writeFieldDraft(options.drafts, draftKey, withoutMode(serverBot?.id === botId ? formInput(serverBot) : base), withoutMode(input));
+      if (disposed) (options.notifyError ?? options.notify)(options.drafts?.get(draftKey) ? `${message(cause)} Changes were kept as a draft.` : message(cause));
+      else {
+        if (detail?.bot.id === botId) detail = { ...detail, bot: { ...detail.bot, ...input } };
+        setSaved('error'); error = message(cause); render();
+      }
     } finally {
       saving = false;
       if (pendingSave) void flushSave();
@@ -543,7 +621,8 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
         : section === 'activity' ? `${heading('Conversations')}${renderPanel('conversations', detail, context)}${heading('Rules', infoMark('Answer the bot\'s requests for you. Deny wins over allow, and * matches anything, as in npm test*. Risky actions such as sudo, force pushes, deleting files or anything about passwords always ask, whatever the rules say.', 'About rules'))}${renderPanel('rules', detail, context)}${heading('Activity log')}${renderPanel('activity', detail, context)}`
         : renderPanel(section, detail, context);
       const saved = section === 'profile' ? `<span class="bs-saved" role="status" aria-live="polite" data-state="${saveState}"></span>` : '';
-      morph(pane, `${renderHeader(detail.bot)}${confirm}${alert}<div class="bs-body">${nav}<div class="bots-panel" id="bs-panel" role="tabpanel" aria-labelledby="bs-tab-${section}"><div class="bs-panel-head"><h2>${current.label}${saved}</h2><p>${escape(current.text)}</p></div>${body}</div></div>`, 9);
+      const restoredNote = section === 'profile' && restored?.botId === detail.bot.id ? `<p class="field-help bs-draft"><span role="status">${escape(restored.text)}</span> <button type="button" class="secondary-button" data-bots-action="discard-draft">Discard draft</button></p>` : '';
+      morph(pane, `${renderHeader(detail.bot)}${confirm}${alert}<div class="bs-body">${nav}<div class="bots-panel" id="bs-panel" role="tabpanel" aria-labelledby="bs-tab-${section}"><div class="bs-panel-head"><h2>${current.label}${saved}</h2><p>${escape(current.text)}</p></div>${restoredNote}${body}</div></div>`, 9);
       resetFields(pane);
       setSaved(saveState);
     }
@@ -589,6 +668,7 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
     const next = { ...draft, name: text('name'), purpose: text('purpose'), avatar: text('avatar') || draft.avatar, color: text('color'), provider: text('provider') as ProviderId, model: text('model'), reasoningEffort: text('reasoningEffort') };
     const picked = SUGGESTIONS.find(item => item.id === next.suggestion);
     draft = picked && picked.name === next.name.trim() && picked.purpose === next.purpose.trim() ? next : { ...next, suggestion: '', role: '', heartbeatMinutes: 0 };
+    saveCreateDraft();
   }
   function previewDraft(form: HTMLFormElement): void {
     form.querySelector('.bc-preview')!.innerHTML = botAvatarHtml(draft.avatar, draft.name || 'Bot', 'bc-avatar', draft.color);
@@ -605,6 +685,7 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
     void work(async () => {
       try {
         const bot = await options.call<Bot>('bot_create', { input });
+        options.drafts?.delete(CREATE_DRAFT_KEY);
         selected = bot.id; editing = null; section = 'profile'; draft = newDraft();
         await load();
         options.openChat(bot.id);
@@ -627,6 +708,7 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
       const form = pane.querySelector<HTMLFormElement>('.bc-form');
       if (form) readDraft(form);
       draft = { ...draft, name: picked.name, purpose: picked.purpose, role: picked.role, avatar: picked.avatar, color: '', heartbeatMinutes: picked.heartbeatMinutes, suggestion: picked.id };
+      saveCreateDraft();
       nameError = ''; render(); pane.querySelector<HTMLElement>(`[data-suggestion="${picked.id}"]`)?.focus(); return;
     }
     const bot = detail?.bot;
@@ -648,7 +730,7 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
     if (bot && target.dataset.backupRemove) { patchBot({ backupModels: (bot.backupModels ?? []).filter((_, index) => index !== Number(target.dataset.backupRemove)) }); return; }
     const action = target.dataset.botsAction;
     if (moreOpen && action !== 'more') moreOpen = false;
-    if (action === 'new') { editing = 'new'; draft = newDraft(); nameError = ''; confirming = null; render(); pane.querySelector<HTMLInputElement>('input[name=name]')?.focus(); }
+    if (action === 'new') { editing = 'new'; draft = readCreateDraft() ?? newDraft(); nameError = ''; confirming = null; render(); pane.querySelector<HTMLInputElement>('input[name=name]')?.focus(); }
     else if (action === 'detail-retry') {
       if (!single || !selected || detail || loading) return;
       loading = true;
@@ -656,6 +738,7 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
       render();
       void load();
     }
+    else if (action === 'discard-draft') discardDraft();
     else if (action === 'dismiss-error') {
       error = ''; render();
       const focus = pane.querySelector<HTMLElement>('[role=tab][aria-selected=true],.bots-form input[name=name],button')
@@ -677,7 +760,7 @@ export function mountBots(host: HTMLElement, options: BotsOptions): BotsView {
     else if (action === 'open-chat' && bot) options.openChat(bot.id);
     else if (action === 'pause' && bot) void work(async () => { await options.call('bot_set_paused', { botId: bot.id, paused: !bot.paused }); options.notify(bot.paused ? `${bot.name} resumed` : `${bot.name} paused`); await load(); });
     else if (action === 'reset' && bot) context.confirm(`Reset ${bot.name}?`, 'This deletes its conversations, memories, schedules and activity. Its instructions, channels and rules stay.', 'Reset', async () => { await options.call('bot_reset', { botId: bot.id }); options.notify(`${bot.name} was reset`); await load(); });
-    else if (action === 'delete' && bot) context.confirm(`Delete ${bot.name}?`, 'This removes the bot, its conversations and its channel connections. Its workspace folder stays on disk.', 'Delete', async () => { await options.call('bot_delete', { botId: bot.id }); selected = ''; options.notify(`${bot.name} was deleted`); if (single) { options.onDeleted?.(); return; } await load(); });
+    else if (action === 'delete' && bot) context.confirm(`Delete ${bot.name}?`, 'This removes the bot, its conversations and its channel connections. Its workspace folder stays on disk.', 'Delete', async () => { await options.call('bot_delete', { botId: bot.id }); if (pendingSave?.botId === bot.id) pendingSave = null; options.drafts?.delete(profileDraftKey(bot.id)); selected = ''; options.notify(`${bot.name} was deleted`); if (single) { options.onDeleted?.(); return; } await load(); });
     else if (action === 'confirm-cancel') { confirming = null; render(); }
     else if (action === 'confirm-run' && confirming) { const run = confirming.action; confirming = null; render(); void work(run); }
     else if (section !== 'profile') panelClick(target, section, context);

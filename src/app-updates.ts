@@ -1,6 +1,6 @@
 /* Automatic updates from GitHub Releases. The app checks the latest release's
- * latest.json (tauri.conf.json `plugins.updater`) shortly after its first usable frame and every six
- * hours, downloads a newer version in the background, and installs it with a restart
+ * latest.json (tauri.conf.json `plugins.updater`) shortly after its first usable frame and every 15
+ * minutes, downloads a newer version in the background, and installs it with a restart
  * once no agent is working and the window has been idle for a while. Agents that keep it
  * waiting for hours are restarted over only while the user is away from the computer, and resume. Every download is verified against the public key built into the
  * app before it installs. Settings → About → Updates picks Automatic, Notify me (checks,

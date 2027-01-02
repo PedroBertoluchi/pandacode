@@ -4,7 +4,7 @@
 //!
 //! The update state is shared with the webview's updater (`src/app-updates.ts`, which runs the real
 //! automatic check) through `crate::app_updates`: whichever side checked last wins, deliberately, so
-//! `host.updateStatus` never needs its own request to GitHub and the desktop's six-hourly check keeps
+//! `host.updateStatus` never needs its own request to GitHub and the desktop's 15 minute check keeps
 //! working unchanged. Only `host.checkUpdate` and `host.updateAndRestart` — both Full and both behind
 //! the host's "Full access for remote tasks" switch — reach the network or change the machine.
 //!

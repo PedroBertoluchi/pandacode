@@ -3,6 +3,7 @@ import { escape, icon } from './dom';
 import { projectTitle } from './project-title';
 import { TASK_DESCRIPTION_PREVIEW_LENGTH, type FileEntry, type GithubIssue, type GithubItem, type GithubReference, type GithubStatus, type Project, type Session, type TaskLink } from './types';
 import { errorText } from './error-text';
+import { UI_DRAFT } from './launch-restore';
 import { GITHUB_STORAGE_KEY as STORAGE_KEY, MAX_REFERENCES, githubEnabled, referenceNumbers } from './github-links';
 import { autoSettleEnabled, autoSettleRemoveEnabled, setAutoSettleEnabled, setAutoSettleRemoveEnabled } from './auto-settle';
 
@@ -26,6 +27,8 @@ export type GithubHost = {
   project(id: string): Project | undefined;
   /** Full task description if already hydrated for this task. */
   fullDescription?(sessionId: string): string | undefined;
+  /** Optional persistent draft store for pull request forms. */
+  drafts?: { get(key: string): string | undefined; set(key: string, value: string): void; delete(key: string): boolean };
   /** Harness and model for tasks created by an import. */
   defaultHarness(): { provider: string; model: string };
   upsert(session: Session): void;
@@ -288,17 +291,54 @@ export function createGithub(host: GithubHost) {
   /* Pull requests: push the branch, open the PR, link it to the task. */
   type PrBodyHydration = { dirty: boolean; failed: boolean; pending?: Promise<void>; cancelSubmit?: () => void; retry(): void };
   const prHydrations = new WeakMap<HTMLFormElement, PrBodyHydration>();
+  const prDraftKey = (sessionId: string): string => `${UI_DRAFT}github-pr:${sessionId}`;
+  function readPrDraft(sessionId: string): { title?: string; body?: string; base?: string } | undefined {
+    const raw = host.drafts?.get(prDraftKey(sessionId));
+    if (!raw) return undefined;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      return parsed && typeof parsed === 'object' ? {
+        title: typeof parsed.title === 'string' ? parsed.title : undefined,
+        body: typeof parsed.body === 'string' ? parsed.body : undefined,
+        base: typeof parsed.base === 'string' ? parsed.base : undefined,
+      } : undefined;
+    } catch { host.drafts?.delete(prDraftKey(sessionId)); return undefined; }
+  }
   function showPullRequest(session: Session): void {
     const value = cached(session.projectId);
     if (!value?.repo) { host.notify('Connect GitHub in Settings to open pull requests.'); return; }
     const closes = session.issue ? `\n\nCloses #${session.issue.number}` : '';
     const formatBody = (description?: string) => `${description?.trim() ?? ''}${closes}`.trim();
     const cachedDescription = host.fullDescription?.(session.id);
-    const body = formatBody(cachedDescription ?? session.taskDescription);
-    const dialog = host.modal('Push & open pull request', `<form id="github-pr-form" data-session-id="${escape(session.id)}"><p class="dialog-description">Pushes <code>${escape(session.worktreeBranch || 'the current branch')}</code> to its remote and opens a pull request in <strong>${escape(value.repo.nameWithOwner)}</strong>. Uncommitted changes stop it; commit them in the Changes tab first.</p><label class="field-label" for="pr-title">Title</label><input id="pr-title" name="title" value="${escape(session.title === 'New conversation' ? '' : session.title)}" maxlength="256" required autocomplete="off"><label class="field-label" for="pr-body">Description</label><textarea id="pr-body" name="body" rows="6" maxlength="65536" placeholder="What changed and why.">${escape(body)}</textarea><label class="field-label" for="pr-base">Base branch</label><select id="pr-base" name="base"><option value="${escape(value.repo.defaultBranch)}">${escape(value.repo.defaultBranch)}</option></select><p class="github-pr-error field-help" role="alert" hidden></p><div class="dialog-footer"><button type="button" class="secondary-button" data-action="close-dialog">Cancel</button><button class="primary-button">${icon('upload')}Push & open pull request</button></div></form>`, 'settings-dialog github-pr-dialog');
+    const defaultTitle = session.title === 'New conversation' ? '' : session.title;
+    const defaultBody = formatBody(cachedDescription ?? session.taskDescription);
+    const defaultBase = value.repo.defaultBranch;
+    const savedDraft = readPrDraft(session.id);
+    const initialTitle = savedDraft?.title ?? defaultTitle;
+    const initialBody = savedDraft?.body ?? defaultBody;
+    const initialBase = savedDraft?.base ?? defaultBase;
+    const dialog = host.modal('Push & open pull request', `<form id="github-pr-form" data-session-id="${escape(session.id)}"><p class="dialog-description">Pushes <code>${escape(session.worktreeBranch || 'the current branch')}</code> to its remote and opens a pull request in <strong>${escape(value.repo.nameWithOwner)}</strong>. Uncommitted changes stop it; commit them in the Changes tab first.</p><label class="field-label" for="pr-title">Title</label><input id="pr-title" name="title" value="${escape(initialTitle)}" maxlength="256" required autocomplete="off"><label class="field-label" for="pr-body">Description</label><textarea id="pr-body" name="body" rows="6" maxlength="65536" placeholder="What changed and why.">${escape(initialBody)}</textarea><label class="field-label" for="pr-base">Base branch</label><select id="pr-base" name="base">${[...new Set([defaultBase, initialBase])].map(name => `<option value="${escape(name)}" ${name === initialBase ? 'selected' : ''}>${escape(name)}</option>`).join('')}</select><p class="github-pr-error field-help" role="alert" hidden></p><div class="dialog-footer"><button type="button" class="secondary-button" data-action="close-dialog">Cancel</button><button class="primary-button">${icon('upload')}Push & open pull request</button></div></form>`, 'settings-dialog github-pr-dialog');
     const form = dialog.querySelector<HTMLFormElement>('#github-pr-form')!;
+    const titleField = form.querySelector<HTMLInputElement>('#pr-title')!;
     const bodyField = form.querySelector<HTMLTextAreaElement>('#pr-body')!;
-    if (cachedDescription === undefined && (session.taskDescription?.length ?? 0) >= TASK_DESCRIPTION_PREVIEW_LENGTH) {
+    const select = dialog.querySelector<HTMLSelectElement>('#pr-base')!;
+    let bodyDirty = savedDraft?.body !== undefined;
+    const needsHydration = cachedDescription === undefined && (session.taskDescription?.length ?? 0) >= TASK_DESCRIPTION_PREVIEW_LENGTH && savedDraft?.body === undefined;
+    const syncDraft = () => {
+      if (!host.drafts) return;
+      const nextTitle = titleField.value;
+      const nextBase = select.value;
+      const includeBody = bodyDirty || (!needsHydration && bodyField.value !== defaultBody);
+      const draft: { title?: string; body?: string; base?: string } = {};
+      if (nextTitle !== defaultTitle) draft.title = nextTitle;
+      if (includeBody && bodyField.value !== defaultBody) draft.body = bodyField.value;
+      if (nextBase !== defaultBase) draft.base = nextBase;
+      if (!Object.keys(draft).length) host.drafts.delete(prDraftKey(session.id));
+      else host.drafts.set(prDraftKey(session.id), JSON.stringify(draft));
+    };
+    form.addEventListener('input', event => { if (event.target === bodyField) bodyDirty = true; syncDraft(); });
+    form.addEventListener('change', event => { if (event.target === bodyField) bodyDirty = true; syncDraft(); });
+    if (needsHydration) {
       const error = form.querySelector<HTMLElement>('.github-pr-error')!;
       const hydration: PrBodyHydration = { dirty: false, failed: false, retry };
       const onEdit = (event: Event) => {
@@ -331,12 +371,11 @@ export function createGithub(host: GithubHost) {
       prHydrations.set(form, hydration);
       hydration.retry();
     }
-    const select = dialog.querySelector<HTMLSelectElement>('#pr-base')!;
     void host.call<{ current: string; branches: string[] }>('git_branches', { projectId: session.projectId, sessionId: session.id, attended: true }).then(list => {
       if (!select.isConnected) return;
-      for (const name of list.branches) if (name !== value.repo!.defaultBranch && name !== list.current) { const option = document.createElement('option'); option.value = name; option.textContent = name; select.append(option); }
-    }).catch(() => { /* The default branch stays selected. */ });
-    dialog.querySelector<HTMLInputElement>('#pr-title')?.focus();
+      for (const name of list.branches) if (name !== list.current && ![...select.options].some(option => option.value === name)) { const option = document.createElement('option'); option.value = name; option.textContent = name; select.append(option); }
+    }).catch(cause => { console.warn('Could not list branches:', cause); });
+    titleField.focus();
   }
   async function submitPullRequest(form: HTMLFormElement): Promise<void> {
     const error = form.querySelector<HTMLElement>('.github-pr-error')!;
@@ -363,6 +402,7 @@ export function createGithub(host: GithubHost) {
     const base = form.querySelector<HTMLSelectElement>('#pr-base')!.value;
     try {
       const saved = await host.call<Session>('github_create_pull_request', { sessionId: form.dataset.sessionId, title, body, base, attended: true });
+      if (form.dataset.sessionId) host.drafts?.delete(prDraftKey(form.dataset.sessionId));
       host.upsert(saved); host.closeModal(); host.changed();
       host.notify(saved.pullRequest ? `Pull request #${saved.pullRequest.number} opened` : 'Pull request opened');
       if (saved.pullRequest) host.showPull(saved);

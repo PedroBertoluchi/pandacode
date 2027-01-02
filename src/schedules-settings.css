@@ -70,6 +70,10 @@
 .schedules-preview{margin:2px 0 0;padding:10px 12px;border-radius:var(--ds-inner-radius);background:var(--ds-card-inset);color:var(--text);font-size:var(--type-meta)}
 .schedules-form-error,.schedules-error{margin:0;font-size:var(--type-meta);color:var(--ds-danger)}
 .schedules-error{margin:8px var(--ds-row-pad-x)}
+.schedules-discard{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding:8px 12px;border-radius:var(--ds-inner-radius);background:var(--ds-card-inset);border:1px solid var(--ds-border);color:var(--text);font-size:var(--type-meta)}
+.schedules-discard[hidden]{display:none}
+.schedules-discard>span{margin-right:auto}
+.schedules-discard .secondary-button[data-discard-yes]{color:var(--ds-danger)}
 .schedules-actions{display:flex;justify-content:flex-end;gap:8px}
 .schedules-empty{align-items:flex-start;padding:18px var(--ds-row-pad-x)}
 .schedules-empty p{margin:0;font-size:var(--type-meta);color:var(--muted)}
@@ -134,6 +138,7 @@ span.schedule-run-chip .schedule-chip-title{color:inherit}
 .schedule-row .schedule-confirm~.secondary-button{min-height:28px;padding:0 10px;font-size:var(--type-body)}
 .schedule-confirm-yes{color:var(--ds-danger)}
 .schedules-preview.is-hint{color:var(--muted)}
+.schedules-restored{margin:0;font-size:var(--type-meta);font-weight:var(--type-meta-weight);line-height:var(--type-meta-leading);color:var(--muted)}
 
 /* Workflow steps */
 .workflow-steps{display:flex;flex-direction:column;gap:10px;margin:0;padding:0;list-style:none;counter-reset:step}

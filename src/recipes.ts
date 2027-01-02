@@ -5,6 +5,7 @@
 import './recipes.css';
 import { escape } from './dom';
 import { errorText } from './error-text';
+import { UI_DRAFT } from './launch-restore';
 
 export interface RecipeStep { kind: 'prompt' | 'slash' | 'check' | 'approval'; text?: string; command?: string; requires?: string[] }
 export interface Recipe { name: string; description: string; steps: RecipeStep[]; scope?: 'project' | 'global' }
@@ -21,6 +22,8 @@ export interface RecipesHost {
   enqueue(text: string): Promise<void>;
   /** Called after a run is queued. */
   done?(count: number): void;
+  /** Optional persistent draft store for unsaved recipe JSON. */
+  drafts?: { get(key: string): string | undefined; set(key: string, value: string): void; delete(key: string): boolean };
 }
 
 const LABEL: Record<StepReport['status'], string> = { supported: 'Supported', fallback: 'Fallback', manual: 'Manual', blocked: 'Blocked' };
@@ -28,12 +31,30 @@ const summary = (step: RecipeStep) => (step.kind === 'slash' ? step.command : st
 const NEW_RECIPE: Recipe = { name: 'my-recipe', description: '', steps: [{ kind: 'prompt', text: 'Review the changed files.' }, { kind: 'check', text: 'npm test' }, { kind: 'approval', text: 'Ready to commit?' }] };
 
 export function mountRecipes(root: HTMLElement, host: RecipesHost): void {
+  const draftKey = `${UI_DRAFT}recipe:${host.projectId}`;
+  const loadDraft = (): { text: string; scope: 'project' | 'global' } | null => {
+    const raw = host.drafts?.get(draftKey);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as { text?: unknown; scope?: unknown };
+      if (typeof parsed.text === 'string') return { text: parsed.text, scope: parsed.scope === 'global' ? 'global' : 'project' };
+    } catch { host.drafts?.delete(draftKey); }
+    return null;
+  };
+  const savedDraft = loadDraft();
   let recipes: Recipe[] = [];
   let selected: Recipe | null = null;
   let plan: RecipePlan | null = null;
-  let editing: string | null = null;
-  let message = '';
+  let editing: string | null = savedDraft?.text ?? null;
+  let editingScope: 'project' | 'global' = savedDraft?.scope ?? 'project';
+  let editingInitial: string | null = savedDraft ? '' : null;
+  let message = savedDraft ? 'Restored unsaved draft.' : '';
   let busy = false;
+  const saveDraft = (): void => {
+    if (!host.drafts) return;
+    if (editing === null || (editingInitial !== null && editing === editingInitial)) host.drafts.delete(draftKey);
+    else host.drafts.set(draftKey, JSON.stringify({ text: editing, scope: editingScope }));
+  };
 
   const rowFor = (recipe: Recipe) => `<li><button type="button" class="recipe-pick" data-recipe="${escape(recipe.name)}" aria-pressed="${recipe.name === selected?.name}"><b>${escape(recipe.name)}</b><span>${escape(recipe.description)}</span><i>${recipe.scope === 'global' ? 'Global' : 'Project'}</i></button></li>`;
 
@@ -58,8 +79,17 @@ export function mountRecipes(root: HTMLElement, host: RecipesHost): void {
       <div class="recipe-detail">${detail()}<p class="recipe-message" role="status">${escape(message)}</p></div></section>`;
   }
 
-  async function dryRun(recipe: Recipe): Promise<void> {
-    selected = recipe; plan = null; editing = null; message = ''; draw();
+  function holdsDraft(): boolean {
+    if (editing === null || editing === editingInitial) return false;
+    message = 'Save or cancel your recipe draft before switching.';
+    draw();
+    root.querySelector<HTMLTextAreaElement>('.recipe-json')?.focus();
+    return true;
+  }
+
+  async function dryRun(recipe: Recipe, force = false): Promise<void> {
+    if (!force && holdsDraft()) return;
+    selected = recipe; plan = null; editing = null; editingInitial = null; host.drafts?.delete(draftKey); message = ''; draw();
     try {
       plan = await host.call<RecipePlan>('recipes_dry_run', { recipe, provider: host.provider, slash: await host.slashCommands() });
     } catch (error) { message = errorText(error); }
@@ -68,9 +98,17 @@ export function mountRecipes(root: HTMLElement, host: RecipesHost): void {
 
   async function reload(pick?: string): Promise<void> {
     recipes = await host.call<Recipe[]>('recipes_list', { projectId: host.projectId });
+    if (editing !== null && !pick) { draw(); return; }
     const next = recipes.find(r => r.name === (pick ?? selected?.name));
-    if (next) await dryRun(next); else { selected = null; plan = null; draw(); }
+    if (next) await dryRun(next, true); else { selected = null; plan = null; draw(); }
   }
+
+  root.addEventListener('input', event => {
+    const target = event.target as HTMLElement;
+    if (!target.matches('.recipe-json')) return;
+    editing = (target as HTMLTextAreaElement).value;
+    saveDraft();
+  });
 
   root.addEventListener('click', async event => {
     const target = event.target as HTMLElement;
@@ -79,13 +117,15 @@ export function mountRecipes(root: HTMLElement, host: RecipesHost): void {
     const action = target.closest<HTMLElement>('[data-action]')?.dataset.action;
     if (!action) return;
     try {
-      if (action === 'recipe-new') { editing = JSON.stringify(NEW_RECIPE, null, 2); selected = null; message = ''; draw(); }
-      else if (action === 'recipe-edit' && selected) { editing = JSON.stringify({ name: selected.name, description: selected.description, steps: selected.steps }, null, 2); message = ''; draw(); }
-      else if (action === 'recipe-cancel') { editing = null; draw(); }
+      if (action === 'recipe-new') { if (holdsDraft()) return; editing = JSON.stringify(NEW_RECIPE, null, 2); editingInitial = editing; editingScope = 'project'; selected = null; message = ''; saveDraft(); draw(); }
+      else if (action === 'recipe-edit' && selected) { editing = JSON.stringify({ name: selected.name, description: selected.description, steps: selected.steps }, null, 2); editingInitial = editing; editingScope = selected.scope ?? 'project'; message = ''; saveDraft(); draw(); }
+      else if (action === 'recipe-cancel') { editing = null; editingInitial = null; host.drafts?.delete(draftKey); message = ''; draw(); }
       else if (action === 'recipe-save') {
-        const recipe = JSON.parse(root.querySelector<HTMLTextAreaElement>('.recipe-json')!.value) as Recipe;
-        await host.call('recipes_save', { projectId: host.projectId, scope: selected?.scope ?? 'project', recipe });
-        editing = null; await reload(recipe.name); message = 'Saved.'; draw();
+        const raw = root.querySelector<HTMLTextAreaElement>('.recipe-json')!.value;
+        editing = raw; saveDraft();
+        const recipe = JSON.parse(raw) as Recipe;
+        await host.call('recipes_save', { projectId: host.projectId, scope: editingScope, recipe });
+        editing = null; editingInitial = null; host.drafts?.delete(draftKey); await reload(recipe.name); message = 'Saved.'; draw();
       } else if (action === 'recipe-delete' && selected) {
         await host.call('recipes_delete', { projectId: host.projectId, scope: selected.scope ?? 'project', name: selected.name });
         selected = null; message = 'Deleted.'; await reload(); message = 'Deleted.'; draw();

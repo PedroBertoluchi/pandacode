@@ -144,7 +144,7 @@ const socket = new RelaySocket({
   },
   onText: frame,
   onRefused: (used, revoked) => {
-    if (revoked || auth.expired(used)) return signOutIf(used);
+    if (revoked || auth.expired(used)) return signOutIf(used, revoked);
     // A WebSocket upgrade hides its HTTP status; ask the API whether the token still works.
     if (Date.now() - probedAt < PROBE_MS) return;
     probedAt = Date.now();
@@ -262,12 +262,12 @@ async function enterDemo(): Promise<void> {
 
 /** What this phone keeps for an account: drafts, older-page errors, snoozes, pins and the outbox.
  * Imported on call: store/local.ts imports this module. */
-const forgetLocal = () => forgetPhoneState({
+const forgetLocal = (keepDrafts = false) => forgetPhoneState({
   clearDrafts: () => {
-    useDrafts.setState({ text: {}, focus: {} });
+    if (!keepDrafts) useDrafts.setState({ text: {}, focus: {} });
     useOlderFailed.setState({}, true);
   },
-  clearLocal: () => import('../store/local.ts').then(local => local.clearLocal()),
+  clearLocal: () => import('../store/local.ts').then(local => (keepDrafts ? local.clearExpiredLocal() : local.clearLocal())),
 });
 
 /** Back to sign-in with nothing of the demo left. */
@@ -287,7 +287,7 @@ async function leaveDemo(): Promise<void> {
 
 const demoHost: DemoHost = { get: () => state(), set: patch, later: (run, ms) => { setTimeout(run, ms); }, now: Date.now };
 
-async function signOut(): Promise<void> {
+async function signOut(keepDrafts = false): Promise<void> {
   if (state().demo) return leaveDemo();
   await signOutSteps({
     stop: () => {
@@ -301,7 +301,7 @@ async function signOut(): Promise<void> {
       forgetThreads();
       presence = false;
     },
-    forgetLocal,
+    forgetLocal: () => forgetLocal(keepDrafts),
     clearSession: secrets.clearSession,
     reset: () => {
       const { deviceId, ready } = state();
@@ -311,9 +311,9 @@ async function signOut(): Promise<void> {
 }
 
 /** A refusal signs out only if it refused the token that is still current. */
-function signOutIf(used: string) {
+function signOutIf(used: string, revoked = false) {
   if (token !== used) return;
-  void signOut().then(() => patch({ error: auth.SIGNED_OUT }));
+  void signOut(!revoked && auth.expired(used)).then(() => patch({ error: auth.SIGNED_OUT }));
 }
 
 async function refreshIfDue() {

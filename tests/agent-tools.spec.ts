@@ -55,10 +55,12 @@ test('agent tools open browser and return screenshot paths without sending image
 test('agent tools cannot redirect the browser from a hidden task or execute an expired request', async ({ page }) => {
   await page.evaluate(() => (window as any).__toolEmit({ requestId: 'other', sessionId: 'session-2', action: 'open_browser', args: { url: 'https://example.com' } }));
   await expect.poll(() => page.evaluate(() => (window as any).__toolReplies.length)).toBe(1);
-  expect(await page.evaluate(() => (window as any).__toolReplies[0].error)).toContain('Open this task');
+  expect(await page.evaluate(() => (window as any).__toolReplies[0].error)).toContain('TASK_NOT_VISIBLE');
+  expect(await page.evaluate(() => (window as any).__toolActiveChecks ?? 0)).toBe(0);
   expect(await page.evaluate(() => (window as any).__toolCalls.some((c: any) => c.command === 'browser_open'))).toBe(false);
   await page.evaluate(() => { (window as any).__toolExpired = true; (window as any).__toolEmit({ requestId: 'old', sessionId: 'session-1', action: 'open_browser', args: { url: 'https://example.com' } }); });
-  await expect.poll(() => page.evaluate(() => (window as any).__toolCalls.filter((c: any) => c.command === 'agent_ui_request_active').length)).toBe(2);
+  await expect.poll(() => page.evaluate(() => (window as any).__toolActiveChecks)).toBe(1);
+  expect(await page.evaluate(() => (window as any).__toolReplies)).toHaveLength(1);
   expect(await page.evaluate(() => (window as any).__toolCalls.some((c: any) => c.command === 'browser_open'))).toBe(false);
 });
 
@@ -96,7 +98,7 @@ test('agent tools recheck the visible task after awaiting native approval state'
   await page.locator('.task-item[data-id="session-2"]').click();
   await page.evaluate(() => (window as any).__toolRelease());
   await expect.poll(() => page.evaluate(() => (window as any).__toolReplies.length)).toBe(1);
-  expect(await page.evaluate(() => (window as any).__toolReplies[0].error)).toContain('visible task');
+  expect(await page.evaluate(() => (window as any).__toolReplies[0].error)).toContain('TASK_NOT_VISIBLE');
   expect(await page.evaluate(() => (window as any).__toolCalls.some((c: any) => c.command === 'browser_open'))).toBe(false);
 });
 
