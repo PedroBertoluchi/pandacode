@@ -73,7 +73,7 @@
 .schedules-discard{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding:8px 12px;border-radius:var(--ds-inner-radius);background:var(--ds-card-inset);border:1px solid var(--ds-border);color:var(--text);font-size:var(--type-meta)}
 .schedules-discard[hidden]{display:none}
 .schedules-discard>span{margin-right:auto}
-.schedules-discard [data-discard-yes]{color:var(--ds-danger)}
+.schedules-discard .secondary-button[data-discard-yes]{color:var(--ds-danger)}
 .schedules-actions{display:flex;justify-content:flex-end;gap:8px}
 .schedules-empty{align-items:flex-start;padding:18px var(--ds-row-pad-x)}
 .schedules-empty p{margin:0;font-size:var(--type-meta);color:var(--muted)}

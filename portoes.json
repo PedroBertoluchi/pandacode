@@ -382,10 +382,39 @@
       "teste": "scripts/release/verify-publish.test.mjs::an unsigned fork release publishes without updater files and warns about a missing SBOM"
     },
     {
+      "nome": "tarefa-fora-de-foco-avisa-o-agente",
+      "arquivos": [
+        "src/agent-ui-actions.ts"
+      ],
+      "comando": "node --test tests/agent-ui-actions.test.mjs",
+      "teste": "tests/agent-ui-actions.test.mjs::background browser, preview and run calls report focus once per request without probing readiness"
+    },
+    {
+      "nome": "nota-da-atualizacao-diz-o-intervalo-certo",
+      "arquivos": [
+        "src/app-updates.ts",
+        "src-tauri/src/app_updates.rs",
+        "src-tauri/src/remote/methods/host_methods.rs"
+      ],
+      "comando": "node --test tests/privacy-page.test.mjs",
+      "teste": "tests/privacy-page.test.mjs::every note about the automatic update check gives the interval the app uses"
+    },
+    {
+      "nome": "total-do-tempo-na-escala-de-letra",
+      "arquivos": [
+        "src/inspector-bar.css",
+        "src/run-timing-view.ts"
+      ],
+      "comando": "node --test tests/design-tokens.test.mjs",
+      "teste": "tests/design-tokens.test.mjs::design tokens stay on the canonical scale"
+    },
+    {
       "nome": "texto-nao-se-perde",
       "arquivos": [
+        "playwright.fork.config.ts",
         "mobile/src/app/_layout.tsx",
         "mobile/src/app/rooms.tsx",
+        "mobile/src/connect/client.ts",
         "mobile/src/store/draft-persist.ts",
         "mobile/src/store/draft.ts",
         "mobile/src/store/local.ts",
@@ -399,7 +428,7 @@
         "src/schedules-settings.ts",
         "src/settings.ts"
       ],
-      "comando": "node --test mobile/tests/draft-persist.test.ts && npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/texto-nao-se-perde.spec.ts -g \"P0-3\" --workers=1 --retries=0",
+      "comando": "node --test mobile/tests/draft-persist.test.ts mobile/tests/draft-session.test.ts && npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/texto-nao-se-perde.spec.ts -g \"P0-3\" --workers=1 --retries=0",
       "teste": "tests/texto-nao-se-perde.spec.ts::P0-3: Schedules editor e workflow confirmam descarte em Escape, Cancel, trocar e sair de Settings"
     }
   ],
