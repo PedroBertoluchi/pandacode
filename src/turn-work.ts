@@ -5,7 +5,7 @@ export type Work = { id: string; name: string; state: WorkState; startedAt: numb
 
 const TEXT_LIMIT = 180;
 const READ_LIMIT = 2000;
-const LABEL = /^[\s#>*_-]*(?:veredito|verdict|resultado|result)(?:\s+final)?\b[\s:*_]*/i;
+const LABEL = /^[\s#>*_-]*(?:final\s+)?(?:veredito|verdict|resultado|result)(?:\s+final)?\b[\s:*_—–-]*/i;
 const VERDICT = /^[\s#>*_-]*((?:N[ÃA]O|NOT)\s+AP(?:PROV|RO?[VP])\w*|APROVADO|APROVADA|APPROVED|REPROVADO|REPROVADA|REPROVA|REJECTED)\b/i;
 const TURN_LIMIT = /\bstopped at its \d+-turn limit before finishing\b/;
 const STEPS: readonly [RegExp, string][] = [
@@ -34,7 +34,7 @@ export function plainLine(text: string): string {
     .replace(/[,(]?[ \t]*(?:\b(?:(?:no|on|at|in|em) )?(?:commit|sha(?: final)?):?[ \t]+)?`?\b(?=[0-9a-f]{0,39}\d)(?=[0-9a-f]{0,39}[a-f])[0-9a-f]{7,40}\b`?\)?/gi, '')
     .replace(/^\s*(?:#{1,6}|[-*+>]|\d+\.)\s+/gm, '').replace(/[`*]/g, '').replace(/\|?\s*\bCOMMIT:\s*(?=\||$|\n)/g, '')
     .replace(/\s+/g, ' ').replace(/\s+([.,;:])/g, '$1').replace(/;,/g, ',')
-    .replace(/^(?:[\s.,:;|)-]+|P\d \d+\b|(?:IMPORTANTES?|CRITICOS?|IMPORTANT|CRITICAL):(?:\s*\d+\.)?|\p{L}+ \((?:(?:confiança|confidence) \d+|n[ãa]o|no)\):)+/iu, '').trim().replace(/^\p{Ll}/u, letter => letter.toUpperCase());
+    .replace(/^(?:[\s.,:;|)-]+|P\d \d+\b|(?:IMPORTANTES?|CRITICOS?|IMPORTANT|CRITICAL):(?!\s*\d+(?:\s|$))(?:\s*\d+\.)?|\p{L}+ \((?:(?:confiança|confidence) \d+|n[ãa]o|no)\):)+/iu, '').trim().replace(/^\p{Ll}/u, letter => letter.toUpperCase());
   if (flat.length <= TEXT_LIMIT) return flat;
   const cut = flat.slice(0, TEXT_LIMIT), end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('; '));
   return end > TEXT_LIMIT / 3 ? cut.slice(0, end + 1).replace(/;$/, '.') : cut.replace(/\s+\S*$/, '') + '…';
@@ -45,7 +45,7 @@ const ruled = (part: string): RegExpExecArray | null => {
   if (!found) return null;
   return text !== part || found[1] === found[1].toUpperCase() || /^[\s*_]*(?:[.:!,]|$)/.test(text.slice(found[0].length)) ? found : null;
 };
-const paragraphs = (text: string): string[] => text.split(/\n{2,}|\n(?=#)|(?<=(?:^|\n)#[^\n]*)\n/).map(part => part.trim()).filter(part => part && (!/^#{1,6}\s/.test(part) || ruled(part)));
+const paragraphs = (text: string): string[] => text.split(/\n{2,}|\n(?=#|[*_]*(?:final\s+)?(?:veredito|verdict)\b)|(?<=(?:^|\n)#[^\n]*)\n/i).map(part => part.trim()).filter(part => part && (!/^#{1,6}\s/.test(part) || ruled(part)));
 
 function stepOf({ name, input }: ToolActivity): string {
   const path = /"(?:file_path|path)"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(input)?.[1]?.split(/[\\/]/).filter(Boolean).pop();

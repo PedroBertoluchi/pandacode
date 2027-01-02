@@ -42,7 +42,7 @@ test('a reviewer verdict is read only where a paragraph opens with it', () => {
   assert.equal(state('## Veredito: REPROVADO\n\n- total errado'), 'rejected');
   assert.equal(state('## Rejected alternatives\n\nNone was worth it.'), 'done');
   assert.equal(state('Approved.'), 'approved');
-  for (const text of ['NOT APPROVED', 'Verdict: NOT APPROVED', 'Veredito final: REPROVADO']) assert.equal(state(text), 'rejected');
+  for (const text of ['NOT APPROVED', 'Verdict: NOT APPROVED', 'Veredito final: REPROVADO', 'Final verdict: REJECTED', 'Veredito — REPROVADO', 'COMMIT: abc\nVEREDITO: REPROVADO\nTotals are wrong.']) assert.equal(state(text), 'rejected');
   assert.equal(state('Veredito: NÃO APROVADO'), 'rejected');
   assert.equal(state('Fixed what the reviewer had REPROVADO.'), 'done');
 });
@@ -108,4 +108,11 @@ test('an agent that does not describe its step shows the kind of work or the fil
   assert.equal(doing('Bash', { command: 'cd /work && npm test\nnpm run build' }), 'Running tests');
   assert.equal(doing('Bash', { command: "python - <<'EOF'" }), '');
   assert.equal(doing('Read', { file_path: '/work/src/app.ts' }), 'Reading app.ts');
+});
+
+test('a count is never read as a heading, and an order is not repeated beside the current step', () => {
+  assert.match(plainLine('IMPORTANTES: 0 neste commit, mais 1 antigo'), /^IMPORTANTES: 0 neste/);
+  const row = { id: 'r:t', name: 'Build', state: 'running', startedAt: 0, updatedAt: 1, text: 'Good work. Two things', asked: true };
+  assert.doesNotMatch(view([{ ...row, doing: 'Running tests' }]), /Two things/);
+  assert.match(view([{ ...row, doing: '' }]), /Asked:.*Two things/);
 });

@@ -22,7 +22,7 @@ function toneOf(work: Work, now: number): Tone {
 function rowHtml(work: Work, tone: Tone, view: WorkView): string {
   const active = tone === 'waiting' || tone === 'live' || tone === 'quiet', label = SETTLED[work.state];
   const meta = tone === 'quiet' ? `No news for ${minutes(view.now - work.updatedAt)}` : active ? minutes(view.now - work.startedAt) : clock(work.updatedAt);
-  const note = work.text ? `<span class="turn-work-text">${label ? `<b>${label}.</b> ` : active && work.asked ? '<b>Asked:</b> ' : ''}${escape(work.text)}</span>` : label ? `<span class="turn-work-text"><b>${label}</b></span>` : '';
+  const note = active && work.asked && work.doing ? '' : work.text ? `<span class="turn-work-text">${label ? `<b>${label}.</b> ` : active && work.asked ? '<b>Asked:</b> ' : ''}${escape(work.text)}</span>` : label ? `<span class="turn-work-text"><b>${label}</b></span>` : '';
   return `<li data-id="${escape(work.id)}" data-tone="${tone}"><button type="button" data-action="open-lead-child" data-task="${escape(view.sessionId)}" data-child="${escape(work.id)}" title="Open everything this agent did">`
     + `<span class="turn-work-name"><strong>${escape(work.name)}</strong><span>${meta}</span></span>${active && work.doing ? `<span class="turn-work-doing"><b>Now:</b> ${escape(work.doing)}</span>` : ''}${note}</button></li>`;
 }
@@ -35,7 +35,7 @@ export function workHtml(works: readonly Work[], view: WorkView): string {
   const list = (items: typeof rows) => `<ol>${items.map(row => rowHtml(row.work, row.tone, view)).join('')}</ol>`;
   const group = (title: string, items: typeof rows) => items.length ? `<h3>${title}</h3>${list(items)}` : '';
   const waiting = Math.max(view.needsYou, pick('waiting').length), quiet = pick('quiet').length;
-  const counts = [active.length > quiet && `${active.length - quiet} working`, quiet && `${quiet} quiet`, stopped.length && `${stopped.length} stopped`, fixes.length && `${fixes.length} asked for fixes`, done.length && `${done.length} done`].filter(Boolean).join(' · ');
+  const counts = [active.length > quiet && `${active.length - quiet} ${active.length - quiet === 1 ? 'agent' : 'agents'} working`, quiet && `${quiet} quiet`, stopped.length && `${stopped.length} stopped`, fixes.length && `${fixes.length} asked for fixes`, done.length && `${done.length} done`].filter(Boolean).join(' · ');
   const headline = waiting ? `${waiting} waiting for you` : view.running ? 'Working. Nothing needs you.' : active.length ? `${active.length} still working` : view.ending || (stopped.length ? `Finished, ${stopped.length} stopped early` : 'Finished');
   const request = plainLine(view.request), latest = view.latest && plainLine(view.latest.text);
   return (request ? `<p class="turn-work-request" title="${escape(request)}"><b>You asked:</b> ${escape(request)}</p>` : '')

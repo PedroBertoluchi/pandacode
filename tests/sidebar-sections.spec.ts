@@ -923,7 +923,7 @@ test('the Progress view shows what each agent does, what it found and where to l
   await expect(agentRow('Totals reviewer')).toHaveAttribute('data-tone', 'fixes');
   await expect(agentRow('Totals reviewer')).toContainText('The discount is applied twice.');
   await expect(agentRow('Copy editor')).toContainText('Rewrote the empty cart message.');
-  await expect(page.locator('#inspector .turn-work')).toContainText('1 working · 1 quiet · 1 asked for fixes · 1 done');
+  await expect(page.locator('#inspector .turn-work')).toContainText('1 agent working · 1 quiet · 1 asked for fixes · 1 done');
   expect(await page.locator('#inspector-content').evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
   await page.getByRole('button', { name: /^New task/ }).first().click();
   await expect(page.locator('#inspector .turn-work')).toHaveText('Progress shows here once the agent starts.');
