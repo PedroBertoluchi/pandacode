@@ -1228,3 +1228,36 @@ fn worker_assignments_never_run_as_commands() {
         assert!(prepared.restore_stage.is_none(), "{text}");
     }
 }
+
+#[test]
+fn commentary_keeps_the_time_it_was_written_not_the_time_of_the_next_tool() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    let project = store.add_project(&std::env::temp_dir()).unwrap();
+    let session = store.create_session(&project.id, "claude", "default", "ask").unwrap();
+    let sid = &session.id;
+    let tail = Mutex::new(LiveAssistant::default());
+    LiveCursor::default().append(&mut tail.lock().unwrap(), "checking the totals");
+    let written = storage::now();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let mut tool = event(sid, "tool", "");
+    tool.tool = Some(providers::ToolActivity {
+        id: "read-1".into(),
+        name: "Read".into(),
+        status: "running".into(),
+        input: String::new(),
+        output: String::new(),
+        write_paths: None,
+    });
+    save_agent_activity(&store, &tail, &mut tool, None).unwrap();
+    let rows = store.messages(sid, None).unwrap();
+    assert_eq!(rows.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(), ["assistant", "tool"]);
+    assert!(rows[0].created_at <= written, "{} > {written}", rows[0].created_at);
+    assert!(rows[1].created_at >= written + 400);
+
+    LiveCursor::default().append(&mut tail.lock().unwrap(), "before the follow-up");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    store.message(sid, "user", "a follow-up sent meanwhile").unwrap();
+    flush_assistant(&store, sid, &tail).unwrap();
+    let rows = store.messages(sid, None).unwrap();
+    assert!(rows.windows(2).all(|pair| pair[0].created_at <= pair[1].created_at));
+}
