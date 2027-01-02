@@ -14375,6 +14375,7 @@ test.describe('Studio desktop review regressions', { tag: '@Design canvas' }, ()
   test('keeps the first Design tab dismissal through an ownership read failure', async ({ page }) => {
     await page.addInitScript(() => {
       localStorage.setItem('pandacode.inspector.tabs', JSON.stringify({ open: ['changes', 'design'], selected: 'changes' }));
+      localStorage.setItem('pandacode.inspector.progress-offered', '1');
       localStorage.setItem('test.failOwnership', '1');
     });
     await page.route('**/src/preview.ts*', async route => {

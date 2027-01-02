@@ -7533,6 +7533,7 @@ async function webResync(event?: CustomEvent<{ viewerId: string | null }>): Prom
   await reloadSessions({ reconcileStreams: true });
   const id = state.sessionId;
   turnAgents.stale(id);
+  turnStepsView.changed(id);
   const queue = Promise.all([refreshQueueHolds().catch(report), refreshQueueList().catch(report)]);
   await Promise.all([queue.then(renderComposer), id && state.sessions.some(task => task.id === id) ? mirrorMessages({ sessionId: id }) : undefined]);
 }

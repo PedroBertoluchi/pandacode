@@ -42,6 +42,7 @@ test('a reviewer verdict is read only where a paragraph opens with it', () => {
   assert.equal(state('## Veredito: REPROVADO\n\n- total errado'), 'rejected');
   assert.equal(state('## Rejected alternatives\n\nNone was worth it.'), 'done');
   assert.equal(state('Approved.'), 'approved');
+  for (const text of ['NOT APPROVED', 'Verdict: NOT APPROVED', 'Veredito final: REPROVADO']) assert.equal(state(text), 'rejected');
   assert.equal(state('Veredito: NÃO APROVADO'), 'rejected');
   assert.equal(state('Fixed what the reviewer had REPROVADO.'), 'done');
 });

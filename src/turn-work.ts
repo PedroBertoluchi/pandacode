@@ -5,8 +5,8 @@ export type Work = { id: string; name: string; state: WorkState; startedAt: numb
 
 const TEXT_LIMIT = 180;
 const READ_LIMIT = 2000;
-const LABEL = /^[\s#>*_-]*(?:veredito|verdict|resultado|result)\b[\s:*_]*/i;
-const VERDICT = /^[\s#>*_-]*((?:N[ÃA]O|NOT)\s+APRO?[VP]\w*|APROVADO|APROVADA|APPROVED|REPROVADO|REPROVADA|REPROVA|REJECTED)\b/i;
+const LABEL = /^[\s#>*_-]*(?:veredito|verdict|resultado|result)(?:\s+final)?\b[\s:*_]*/i;
+const VERDICT = /^[\s#>*_-]*((?:N[ÃA]O|NOT)\s+AP(?:PROV|RO?[VP])\w*|APROVADO|APROVADA|APPROVED|REPROVADO|REPROVADA|REPROVA|REJECTED)\b/i;
 const TURN_LIMIT = /\bstopped at its \d+-turn limit before finishing\b/;
 const STEPS: readonly [RegExp, string][] = [
   [/\bgit push\b|\bgh pr create\b/, 'Sending the code'], [/\bgit commit\b/, 'Saving the code'],
@@ -50,7 +50,7 @@ const paragraphs = (text: string): string[] => text.split(/\n{2,}|\n(?=#)|(?<=(?
 function stepOf({ name, input }: ToolActivity): string {
   const path = /"(?:file_path|path)"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(input)?.[1]?.split(/[\\/]/).filter(Boolean).pop();
   if (path) return `${/^(?:edit|multiedit|write)$/i.test(name) ? 'Editing' : 'Reading'} ${path}`;
-  const command = /"command"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(input)?.[1] ?? '';
+  const command = (/"command"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(input.slice(0, READ_LIMIT))?.[1] ?? '');
   return STEPS.find(([pattern]) => pattern.test(command))?.[1] ?? '';
 }
 
