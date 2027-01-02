@@ -1,0 +1,93 @@
+{
+ "tipo": "funcional",
+ "quando": "2027-01-02T01:11:27.940Z",
+ "arquivos": {
+  "src-tauri/src/lib.rs": "git:4b4c54e64a2d02c187c26a02507bb79593fb5944",
+  "src-tauri/src/live_checkpoint.rs": "git:3af4ce536e5fd28df910b51a6938eda56796a8b3",
+  "src-tauri/src/storage/messages.rs": "git:f1cced0ff0ab5a541513fae5f643851762f0adc2",
+  "src/inspector-bar.css": "git:8d5d39575934bbaba214fd6f4b9f43d085f735b7",
+  "src/main.ts": "git:9a66edc7e1e8b8ec01bbb19b2d1c3734a622124f",
+  "src/preview.ts": "git:96feb94beab18f7cae452f21cc66daadd3434ead",
+  "src/turn-steps.ts": "git:92f32d58b4bff649a624ed6115865b29616b1f87"
+ },
+ "commit": "30e4a2747c24dc584f10ac5fc041b1dc6d2c8009",
+ "jornadas": [
+  {
+   "nome": "pendencias-no-computador-offline",
+   "comando": "node --test tests/central-board.test.mjs",
+   "saida": 0,
+   "sha256": "3788472db28f21a52a8ef3fa42a6d96176f2ad57ea9f6358664b16b488a2025e",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "cancelar-envio-remoto-antes-do-despacho",
+   "comando": "npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/central.spec.ts --grep \"Stop restores the remote draft before dispatch\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "7750566cf8035430ae5313a43d1896edaacc85887559e9b52a2fa34c56dac411",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "retomada-segura-apos-queda",
+   "comando": "sh scripts/testes-ligados",
+   "saida": 0,
+   "sha256": "11f328bca57bae82bc793cfc93fc69d5c68ff6087a7fe2552ad913585b117090",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "parar-a-espera-da-retomada",
+   "comando": "npx playwright test --max-failures=1 tests/turn-card/recovery-wait.spec.ts",
+   "saida": 0,
+   "sha256": "ca6b69c866b1385b9b2be46a7598dbc3c0d26e8e81df51861784ce56663e2074",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "tempos-na-barra-lateral",
+   "comando": "node --test tests/sidebar-sort.test.mjs && npx playwright test --max-failures=1 tests/sidebar-sections.spec.ts --grep \"group by project|New task reads in full|shows the live phase\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "155bcea19ce51ff731154529757de4cc15cd2c0283805496aec14ae8aac2d395",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "passos-da-conversa",
+   "comando": "node --test tests/turn-steps.test.mjs && npx playwright test --max-failures=1 tests/sidebar-sections.spec.ts --grep \"the Time view tells\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "353146eb7040f2c92d854d65ce1b2eb344b313302bb2c6312ddaada7e33cf1b0",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "hora-certa-da-fala-do-agente",
+   "comando": "cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- commentary_keeps_the_time",
+   "saida": 0,
+   "sha256": "79306d008e4cde245ca02d9bb8ab5f3557c4873f2696bc41cb8e46aa8c96ed5e",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "recuperar-resposta-e-rascunho",
+   "comando": "npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test --max-failures=1 tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "f338e0769afd3f1be3fbfd586bb7fac60c6d312f5e0d7fa9ff78f24aace8a007",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "read-more-fica-aberto",
+   "comando": "npx playwright test --max-failures=1 tests/turn-card/reply-stays-open.spec.ts",
+   "saida": 0,
+   "sha256": "af5b6333f060733f88ec8a4dab0ee2f4e8f8e813dfb1b120f8e6a0c0ca7edb17",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "rolagem-e-barra-lateral",
+   "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test --max-failures=1 tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
+   "saida": 0,
+   "sha256": "b332c8b58c0db6e437e5e29bffdceb644c804a041aec4afadbe761a8ab475ca6",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "encerrar-tarefa-com-worktree",
+   "comando": "npx playwright test --max-failures=1 tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "ed33f8baae8f86f6f66f0797e7fc91dbe040e61949cff7817105d02c19454684",
+   "reprovaSemMudanca": true
+  }
+ ]
+}

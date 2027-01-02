@@ -73,7 +73,7 @@ export function paintRunTimingPanel(target: HTMLElement, id: string, now: number
   let panel = target.querySelector<HTMLElement>('.run-timing-panel');
   if (panel?.dataset.sessionId !== id) {
     target.innerHTML = `<section class="run-timing-panel" aria-label="Turn time" data-session-id="${escape(id)}">
-      <div class="run-timing-total"><span>Total</span><span class="run-timing-sum" data-time-value="totalMs"></span></div>
+      <div class="run-timing-total"><span>Total</span><strong data-time-value="totalMs"></strong></div>
       <div class="run-timing-meter" aria-hidden="true">${parts.map(part => `<span data-time-part="${part.key}" data-timing-phase="${part.phase}"></span>`).join('')}</div>
       <dl>${parts.map(part => `<div><dt data-timing-phase="${part.phase}">${icon(phaseIcons[part.phase])}${part.label}</dt><dd data-time-value="${part.key}"></dd></div>`).join('')}</dl>
       <small class="run-timing-offline" hidden>Offline · last reported times</small>

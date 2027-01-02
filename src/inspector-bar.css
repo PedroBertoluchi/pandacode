@@ -123,7 +123,7 @@ html[data-theme] .workspace>.inspector .inspector-tabs:has(>.inspector-tab:not([
 .run-timing-panel{--timing-tool:var(--ds-warn);--timing-agent:var(--ds-info);--timing-decision:var(--ds-tone-team,var(--text));--timing-other:var(--muted);padding:16px;color:var(--text)}
 .run-timing-total{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
 .run-timing-total span{color:var(--muted)}
-.run-timing-total .run-timing-sum{color:var(--text);font-size:var(--type-title);font-weight:var(--type-title-weight);line-height:var(--type-title-leading);letter-spacing:var(--tracking-tight);font-variant-numeric:tabular-nums}
+.run-timing-total strong{font-size:var(--type-title);font-weight:var(--type-title-weight);letter-spacing:var(--tracking-tight);line-height:var(--type-title-leading);font-variant-numeric:tabular-nums}
 .run-timing-meter{display:flex;height:6px;margin:12px 0;overflow:hidden;border-radius:var(--radius-full);background:var(--ds-card-inner);color:var(--timing-other)}
 .run-timing-meter span{min-width:0;flex-basis:0;background:currentColor}
 .run-timing-panel [data-timing-phase="tool"]{color:var(--timing-tool)}
@@ -137,3 +137,19 @@ html[data-theme] .workspace>.inspector .inspector-tabs:has(>.inspector-tab:not([
 .run-timing-panel dd{margin:0;white-space:nowrap;font-variant-numeric:tabular-nums}
 .run-timing-offline{margin-top:10px;color:var(--muted)}
 .run-timing-offline:not([hidden]){display:block}
+.time-breakdown>.inspector-empty{padding:16px}
+.time-breakdown:has(>.run-timing-empty):has(+.turn-steps li){display:none}
+.time-breakdown:has(>.run-timing-empty)+.turn-steps{padding-top:16px}
+.turn-steps{padding:0 16px 16px;color:var(--text)}
+.turn-steps h3{margin:0 0 8px;font-size:var(--type-subheading);font-weight:var(--type-subheading-weight);line-height:var(--type-subheading-leading)}
+.turn-steps ol{margin:0;padding:0;list-style:none}
+.turn-steps li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;padding:10px 0;border-bottom:1px solid var(--border)}
+.turn-steps li:last-child{border-bottom:0}
+.turn-steps time{color:var(--muted);font-variant-numeric:tabular-nums}
+.turn-steps li[data-active] time{color:var(--ds-info)}
+.turn-steps time span{display:block}
+.turn-step-text{overflow-wrap:anywhere}
+.turn-step-text>:first-child{margin-top:0}
+.turn-step-text>:last-child{margin-bottom:0}
+.turn-steps small{display:grid;justify-items:start;gap:2px;margin-top:4px;color:var(--muted);font-variant-numeric:tabular-nums}
+.turn-steps-note{margin:0;color:var(--muted)}

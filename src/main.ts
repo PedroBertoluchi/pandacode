@@ -227,6 +227,7 @@ import type { LocalMonitorPreferences } from './local-models-types';
 import type { ChangesView } from './changes-view';
 import { COMMIT_PROVIDERS, includeUnstaged, readChoice, supportsCommitMessages } from './commit-message';
 import { INSPECTOR_VIEWS, closeTab, closedViews, loadTabs, openTab, sameTabs, saveTabs, threadDefault, type InspectorView } from './inspector-tabs';
+import { createTurnSteps } from './turn-steps';
 import { paintRunTimingPanel, receiveRunTiming, runTiming, taskRunClock, updateTaskRunClock } from './run-timing-view';
 import { TailText } from './tail-text';
 import { noteChangedPaths, noteDiffThread, preloadDiffsAfterPaint, preloadDiffsWhenWanted } from './diff-prefetch';
@@ -5522,8 +5523,30 @@ function timeInspectorCounting(): boolean {
   return Boolean(timing && timing.phase !== 'finished');
 }
 function refreshTimeInspector(now = Date.now()): void {
-  if (timeInspectorVisible() && !document.hidden) paintRunTimingPanel($('#inspector-content'), state.sessionId, now, !remoteUnavailable(session()), isRunning());
+  if (timeInspectorVisible() && !document.hidden) paintTimeInspector(now);
 }
+function paintTimeInspector(now: number): void {
+  const target = $('#inspector-content');
+  let times = target.querySelector<HTMLElement>(':scope>.time-breakdown');
+  if (!times) {
+    target.innerHTML = '<div class="time-breakdown"></div><section class="turn-steps" aria-label="Steps"></section>';
+    times = target.querySelector<HTMLElement>(':scope>.time-breakdown')!;
+    turnStepsView.reopened();
+  }
+  paintRunTimingPanel(times, state.sessionId, now, !remoteUnavailable(session()), isRunning());
+  turnStepsView.shown(state.sessionId);
+  turnStepsView.tick(now);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshTimeInspector(); });
+const turnStepsView = createTurnSteps({
+  page: (sessionId, beforeId) => call<MessagePage>('get_messages', { sessionId, beforeId }),
+  live: sessionId => { const current = state.streams.get(sessionId); return current?.text ? { text: current.text, at: current.lastResponseAt ?? current.startedAt } : undefined; },
+  running: sessionId => isRunning(sessionId),
+  target: () => {
+    const element = timeInspectorVisible() && !document.hidden ? document.querySelector<HTMLElement>('#inspector-content>.turn-steps') : null;
+    return element && state.sessionId ? { element, sessionId: state.sessionId } : undefined;
+  },
+});
 function unparkWorkTimer(): void {
   if (!workTimerParked) return;
   workTimerParked = false;
@@ -9166,6 +9189,7 @@ function onAgent(event: AgentEvent): void {
     return;
   }
   remoteStartAttached(sessionId);
+  turnStepsView.changed(sessionId);
   // A thread on no surface (not open, not the side thread, no Bots page) only records its state below; its rows draw
   // when it is shown. The side thread and the Bots page are checked here rather than in a queued task per token; tiles
   // check their own (a dragged tile's ghost is drawn without being listed).
@@ -9997,7 +10021,7 @@ function drawInspector(): void {
   if (state.inspectorTab === 'pull' && pullTask && visible) { pullView.show(target, pullTask); return; }
   pullView.dispose();
   if (state.inspectorTab === 'time') {
-    if (visible) paintRunTimingPanel(target, state.sessionId, Date.now(), !remoteUnavailable(session()), isRunning());
+    if (visible) paintTimeInspector(Date.now());
     updateWorkTimer();
     return;
   }

@@ -1,0 +1,147 @@
+{
+ "tipo": "visual",
+ "quando": "2027-01-02T00:42:45.367Z",
+ "arquivos": {
+  "src/inspector-bar.css": "git:8d5d39575934bbaba214fd6f4b9f43d085f735b7"
+ },
+ "commit": "57e6c24b8a567e588ee4bbb86789c66b53f19871",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "revisao-visual.md",
+  "sha256": "1f57eaeaad5f6dae79142076da06bb873ac052810ab407218d691a9f6fce4cc0"
+ },
+ "referencia": {
+  "arquivo": "antes-aba-time-1440.png",
+  "sha256": "642a9839502d0fcf0d32507d837075b080c58d51c6e995d856678d08f8519bec"
+ },
+ "abertos": {
+  "P0": 0,
+  "P1": 0
+ },
+ "itens": {
+  "hierarquia": "ok",
+  "espacamento": "ok",
+  "alinhamento": "ok",
+  "tipografia": "ok",
+  "cor-e-contraste": "ok",
+  "carregamento": "ok",
+  "textos": "ok",
+  "igual-a-referencia": "ok"
+ },
+ "aprovacao": {
+  "veredito": "APROVADO",
+  "sha256": "bb2b46c8d3c9abea183d0185c1ea7f9fbebca62959717a89c1d49ac2084b3441",
+  "perguntas": {
+   "pedido": "ok",
+   "visitante": "ok",
+   "comparacao": "ok",
+   "condicao": "ok",
+   "lugar": "ok",
+   "sobra": "ok",
+   "verdade": "ok",
+   "aparencia": "ok"
+  }
+ },
+ "fotos": [
+  {
+   "tela": "tempos-no-pc",
+   "estado": "carregando",
+   "largura": "1024x900",
+   "sha256": "a42990667ceb59ece848578c2fbc951e9d95a8b3d89881b6742c81a59f64faa8"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "carregando",
+   "largura": "1280x800",
+   "sha256": "5d452548b535f7bf19c7496bbf5147759d21ba6a679c63c9239381fb9dcd4df2"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "carregando",
+   "largura": "1440x900",
+   "sha256": "67ee9263772a65f6660ce83dbdb9f54d24a3bedc5f02f5df10ac725ebfc29733"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "carregando",
+   "largura": "1920x1080",
+   "sha256": "a036df28e96df884ca36431dc87dd87f0530d01a4271700e53f625f519aece65"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "erro",
+   "largura": "1024x900",
+   "sha256": "464f94edeae240372cf53f6e674dafda598393eb2f76459091ee1fe93437dd71"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "erro",
+   "largura": "1280x800",
+   "sha256": "b7cd28ed92da11a8a7a2f10d1a35cbe65e23094860d0add445b502d654665be8"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "erro",
+   "largura": "1440x900",
+   "sha256": "d7b1a39d06316ae518fb39bd6fc3e11c75e38f64d7aff252aceeccdc67a17d4c"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "erro",
+   "largura": "1920x1080",
+   "sha256": "e2fa12c199b459382336d0e120c95c5a3fbe5fb7668c3ddabf6acd64b58adaf6"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "sucesso",
+   "largura": "1024x900",
+   "sha256": "c2c05a1624d8c7b3fe8813e0f8b0c84d58e1048d1c28cc23b184198d2fb94d8f"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "sucesso",
+   "largura": "1280x800",
+   "sha256": "cd2073b9f0b6d30764b4ecab03152cff106a65b6b0ffad501d5cacc6b0f4c456"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "sucesso",
+   "largura": "1440x900",
+   "sha256": "281399c766793df243d4b5e71c59b05b6ae14795182f37ebf86a316e93bda7c2"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "sucesso",
+   "largura": "1920x1080",
+   "sha256": "59ff2f52896397229a392fbfbe3416324d5d372d638035ff354565009ba6d498"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "vazio",
+   "largura": "1024x900",
+   "sha256": "ac15e96461e1b1699e3f5d3f87629c4f5fb395b5b675916e4e8e581fd168af6b"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "vazio",
+   "largura": "1280x800",
+   "sha256": "6861d28a22f76716b2068795b12db47007cecadc6fe82b6a3ac769eb3e53e262"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "vazio",
+   "largura": "1440x900",
+   "sha256": "d34eb99bd48631dca70140d3068b473bde70e4cce4e194f607a709e1fb6d0279"
+  },
+  {
+   "tela": "tempos-no-pc",
+   "estado": "vazio",
+   "largura": "1920x1080",
+   "sha256": "892a267b474dd3e77a86f7dab20d9c03b3468c3c95b8e034f284588b14e73c47"
+  }
+ ],
+ "telas": [
+  "tempos-no-pc"
+ ],
+ "estouros": 0
+}
