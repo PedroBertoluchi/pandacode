@@ -226,8 +226,10 @@ import { CONTEXT_LIMIT, mainContext, parseBtw, readLinks, sideTitle, writeLink, 
 import type { LocalMonitorPreferences } from './local-models-types';
 import type { ChangesView } from './changes-view';
 import { COMMIT_PROVIDERS, includeUnstaged, readChoice, supportsCommitMessages } from './commit-message';
-import { INSPECTOR_VIEWS, closeTab, closedViews, loadTabs, openTab, sameTabs, saveTabs, threadDefault, type InspectorView } from './inspector-tabs';
-import { createTurnSteps } from './turn-steps';
+import { INSPECTOR_VIEWS, closeTab, closedViews, loadTabs, offerProgress, openTab, sameTabs, saveTabs, threadDefault, type InspectorView } from './inspector-tabs';
+import { createTurnSteps, NOTHING_YET } from './turn-steps';
+import { createTurnAgents } from './turn-agents';
+import type { SubagentActivity } from './types';
 import { paintRunTimingPanel, receiveRunTiming, runTiming, taskRunClock, updateTaskRunClock } from './run-timing-view';
 import { TailText } from './tail-text';
 import { noteChangedPaths, noteDiffThread, preloadDiffsAfterPaint, preloadDiffsWhenWanted } from './diff-prefetch';
@@ -257,10 +259,10 @@ type Stream = { body: TailText; bodyWritten: number; bodyEpoch?: object; liveMsg
 type LiveEarlier = { turn: TranscriptTurn; tools: ToolActivity[] };
 /** Views this platform can show; the inspector's open tabs and selection persist across launches. */
 const INSPECTOR_AVAILABLE = INSPECTOR_VIEWS.filter(view => view !== 'vm' || isMac);
-let inspectorTabs = loadTabs(localStorage, INSPECTOR_AVAILABLE);
+let inspectorTabs = offerProgress(localStorage, loadTabs(localStorage, INSPECTOR_AVAILABLE));
 /** Inspector tabs only. Open files live in the floating editor, not in this strip. */
 type PanelView = InspectorView;
-const INSPECTOR_TITLES: Record<InspectorView, string> = { files: 'Files', search: 'Search', changes: 'Changes', browser: 'Browser', pull: 'Pull request', simulator: 'Simulators', vm: 'Virtual machines', design: 'Design', btw: 'By the way', time: 'Time' };
+const INSPECTOR_TITLES: Record<InspectorView, string> = { files: 'Files', search: 'Search', changes: 'Changes', browser: 'Browser', pull: 'Pull request', simulator: 'Simulators', vm: 'Virtual machines', design: 'Design', btw: 'By the way', time: 'Progress' };
 const INSPECTOR_TIPS: Partial<Record<InspectorView, string>> = { simulator: 'iOS & Android simulators', btw: 'By the way: a side thread' };
 const INSPECTOR_ICONS: Record<InspectorView, string> = { files: 'file', search: 'search', changes: 'branch', browser: 'globe', pull: 'pull', simulator: 'phone', vm: 'monitor', design: 'sketch', btw: 'chat', time: 'clock' };
 const INSPECTOR_ACTIONS: Record<InspectorView, string> = { files: 'tab-files', search: 'tab-search', changes: 'tab-changes', browser: 'browser', pull: 'tab-pull', simulator: 'tab-simulator', vm: 'tab-vm', design: 'tab-design', btw: 'tab-btw', time: 'tab-time' };
@@ -5527,22 +5529,38 @@ function paintTimeInspector(now: number): void {
   const target = $('#inspector-content');
   let times = target.querySelector<HTMLElement>(':scope>.time-breakdown');
   if (!times) {
-    target.innerHTML = '<div class="time-breakdown"></div><section class="turn-steps" aria-label="Steps"></section>';
+    target.innerHTML = '<section class="turn-work" aria-label="Agents"></section><div class="time-breakdown"></div><section class="turn-steps" aria-label="Steps"></section>';
     times = target.querySelector<HTMLElement>(':scope>.time-breakdown')!;
     turnStepsView.reopened();
   }
   paintRunTimingPanel(times, state.sessionId, now, !remoteUnavailable(session()), isRunning());
   turnStepsView.shown(state.sessionId);
+  if (!state.sessionId) {
+    morph(target.querySelector<HTMLElement>(':scope>.turn-work')!, NOTHING_YET);
+    target.querySelector(':scope>.turn-steps')!.replaceChildren();
+  }
   turnStepsView.tick(now);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshTimeInspector(); });
+const turnAgents = createTurnAgents({
+  list: sessionId => call<SubagentActivity[]>('list_subagents', { sessionId }),
+  full: (sessionId, agentId) => call<SubagentActivity | null>('get_subagent', { sessionId, agentId }),
+});
 const turnStepsView = createTurnSteps({
+  agents: (sessionId, since) => turnAgents.load(sessionId, since),
+  ending: sessionId => {
+    const task = state.sessions.find(item => item.id === sessionId);
+    if (task?.limitedAt) return 'Stopped at a usage limit';
+    return task?.status === 'error' ? 'Failed' : task?.status === 'interrupted' || task?.status === 'stopped' ? 'Stopped' : undefined;
+  },
+  needsYou: sessionId => { const current = state.streams.get(sessionId); return current ? current.approvals.size + current.inputs.size : 0; },
   page: (sessionId, beforeId) => call<MessagePage>('get_messages', { sessionId, beforeId }),
   live: sessionId => { const current = state.streams.get(sessionId); return current?.text ? { text: current.text, at: current.lastResponseAt ?? current.startedAt } : undefined; },
   running: sessionId => isRunning(sessionId),
   target: () => {
     const element = timeInspectorVisible() && !document.hidden ? document.querySelector<HTMLElement>('#inspector-content>.turn-steps') : null;
-    return element && state.sessionId ? { element, sessionId: state.sessionId } : undefined;
+    const work = element?.parentElement?.querySelector<HTMLElement>(':scope>.turn-work');
+    return element && work && state.sessionId ? { element, work, sessionId: state.sessionId } : undefined;
   },
 });
 function unparkWorkTimer(): void {
@@ -7518,6 +7536,8 @@ async function webResync(event?: CustomEvent<{ viewerId: string | null }>): Prom
   reportVisibleSessions(true);
   await reloadSessions({ reconcileStreams: true });
   const id = state.sessionId;
+  turnAgents.stale(id);
+  turnStepsView.changed(id);
   const queue = Promise.all([refreshQueueHolds().catch(report), refreshQueueList().catch(report)]);
   await Promise.all([queue.then(renderComposer), id && state.sessions.some(task => task.id === id) ? mirrorMessages({ sessionId: id }) : undefined]);
 }
@@ -9220,7 +9240,7 @@ function onAgent(event: AgentEvent): void {
   if (kind === 'turn_changes') { if (sessionId === state.sessionId) void projectRunner.refresh(); completeTurnChanges(event); return; }
   if (kind === 'turn_start') { pendingTeamEnds.delete(sessionId); return; }
   if (kind === 'commands_changed') { if (sessionId === state.sessionId) slashPicker?.refresh(true); return; }
-  if (kind === 'subagent') { subagents.receive(sessionId, event.data); noteLeadAgent(sessionId, event.data); return; }
+  if (kind === 'subagent') { subagents.receive(sessionId, event.data); noteLeadAgent(sessionId, event.data); turnAgents.receive(sessionId, event.data); turnStepsView.changed(sessionId); return; }
   if (kind === 'usage' && workerSessionIds.has(sessionId)) { const use = parseContextUsage(event.data); if (use) workerContexts.set(sessionId, use); }
   // Hosts send `team` (a changed worker row) only for mirrors; it is not a local event kind.
   const workerRow = (kind as string) === 'team';
@@ -9244,6 +9264,7 @@ function onAgent(event: AgentEvent): void {
   }
   if (kind === 'done') {
     contextControl.refresh();
+    turnAgents.stale(sessionId);
     subagents.runEnded(sessionId);
     if (s && (s.id === state.sessionId || (state.inspector && s.projectId === state.projectId))) refreshFileLinks(workspaceContext(s));
     void detectPullRequest(sessionId);

@@ -36,6 +36,7 @@ declare global { interface Window { __diffBench: any; __benchDiffs?: Record<stri
 function installProbes(): void {
   // Open the inspector on Files, so every measured open of Changes is a click.
   localStorage.setItem('pandacode.inspector.tabs', JSON.stringify({ open: ['changes', 'files'], selected: 'files' }));
+  localStorage.setItem('pandacode.inspector.progress-offered', '1');
   const longtasks: { start: number; duration: number }[] = [];
   const supported = typeof PerformanceObserver !== 'undefined' && PerformanceObserver.supportedEntryTypes?.includes('longtask');
   if (supported) new PerformanceObserver(list => { for (const e of list.getEntries()) longtasks.push({ start: e.startTime, duration: e.duration }); }).observe({ type: 'longtask', buffered: true });

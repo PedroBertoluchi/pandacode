@@ -1,0 +1,80 @@
+{
+ "tipo": "funcional",
+ "quando": "2027-01-02T03:09:50.713Z",
+ "arquivos": {
+  "src/inspector-bar.css": "git:c3552a5a4818d5aa7668095cd27a53cf033ed901",
+  "src/inspector-tabs.ts": "git:4b5429c4f0e5b4cc00f789a5d1f5acf7aaf348a8",
+  "src/main.ts": "git:020ee48fb46b0d349e89ca6d43c485e0a1137edb",
+  "src/preview.ts": "git:ea483da5d7743b98209ee37bf16beefcf7db3332",
+  "src/turn-agents.ts": "git:c128f9c83dfbf712305101d200e6d475a86cfd17",
+  "src/turn-steps.ts": "git:b226683f74cffc43ecefb488a8b4849ed1bf1679",
+  "src/turn-work-view.ts": "git:886b1085487be7535ed0637f8e84c7c9ab62ae3e",
+  "src/turn-work.ts": "git:1f32c61aa8c1e054cc56ec44e5ad2362b9946c26"
+ },
+ "commit": "d40569a8662e6fa9afec39108f527d1e3f8d0edd",
+ "jornadas": [
+  {
+   "nome": "pendencias-no-computador-offline",
+   "comando": "node --test tests/central-board.test.mjs",
+   "saida": 0,
+   "sha256": "171c43626aa02e4b6222e5ef7be4716e241188983cede72227c13f9469b77be6",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "cancelar-envio-remoto-antes-do-despacho",
+   "comando": "npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/central.spec.ts --grep \"Stop restores the remote draft before dispatch\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "7c62524dcaf923df9d9fff1cd84b86a5d25b5854df5f072dfe4e7ae3ccceaa7a",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "parar-a-espera-da-retomada",
+   "comando": "npx playwright test --max-failures=1 tests/turn-card/recovery-wait.spec.ts",
+   "saida": 0,
+   "sha256": "00348dcd9025696de4f649e504dedcbfddc8f0135a37332009b2cb0cd17f06a4",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "tempos-na-barra-lateral",
+   "comando": "node --test tests/sidebar-sort.test.mjs && npx playwright test --max-failures=1 tests/sidebar-sections.spec.ts --grep \"group by project|New task reads in full|shows the live phase\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "e033c8560332854ef061559c951f072c2e9185b5d7cf73f826ec13f833cd9485",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "passos-da-conversa",
+   "comando": "node --test tests/turn-steps.test.mjs tests/turn-work.test.mjs && npx playwright test --max-failures=1 tests/sidebar-sections.spec.ts --grep \"the Progress view\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "be1297afd486d7e1192aa9f2af28ea01373102c7e320a6b4e7275db7bfdbf1a5",
+   "reprovaSemMudanca": true
+  },
+  {
+   "nome": "recuperar-resposta-e-rascunho",
+   "comando": "npx playwright test --max-failures=1 --config playwright.fork.config.ts tests/clear-limited.spec.ts --grep \"limited bars fit\" --workers=1 --retries=0 && npx playwright test --max-failures=1 tests/live-rehydrate.spec.ts tests/streaming.spec.ts tests/web-bridge.spec.ts tests/btw-handoff.spec.ts tests/boot-speed/draft-voice.spec.ts --grep \"a gap in the live stream|a running thread shown again|the running prompt fits its hint|final tool-only handoff keeps the reply|a draft lookup failure on reconnect|main Send queues during response|dismissing voice-compact mode\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "12108089e0c1afa3177a28bcfe5df6bc1eb167744fe851624cfc83eae5f22004",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "read-more-fica-aberto",
+   "comando": "npx playwright test --max-failures=1 tests/turn-card/reply-stays-open.spec.ts",
+   "saida": 0,
+   "sha256": "578d75f1bd377648f0b6d5658d71c0765fb861dc73a1df28f38c8d3869b533af",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "rolagem-e-barra-lateral",
+   "comando": "node --test tests/transcript-scroll/rows.test.mjs && npx playwright test --max-failures=1 tests/brand-mark-idle.spec.ts tests/transcript-perf.spec.ts -g \"macOS initially|hidden at launch|loading older turns leaves\"",
+   "saida": 0,
+   "sha256": "2207d115dbd14f533908228fe6c0728b8881c0634146517fd67ea0e074f3dec9",
+   "reprovaSemMudanca": false
+  },
+  {
+   "nome": "encerrar-tarefa-com-worktree",
+   "comando": "npx playwright test --max-failures=1 tests/worktrees.spec.ts tests/auto-settle.spec.ts --grep \"settl|never removed|cannot be removed|offers to remove\" --workers=1 --retries=0",
+   "saida": 0,
+   "sha256": "7686d848946c1fd3052b56f9f90032b6fa55b64d1e2cd33c675e97cfc8d9bc33",
+   "reprovaSemMudanca": false
+  }
+ ]
+}
