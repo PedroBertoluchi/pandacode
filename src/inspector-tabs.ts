@@ -7,6 +7,7 @@ export type InspectorTabs = { open: InspectorView[]; selected: InspectorView };
 /** Every view in the order the "+" menu lists them. */
 export const INSPECTOR_VIEWS: readonly InspectorView[] = ['files', 'search', 'changes', 'browser', 'pull', 'simulator', 'vm', 'design', 'btw', 'time'];
 export const INSPECTOR_TABS_KEY = 'pandacode.inspector.tabs';
+export const PROGRESS_TAB_KEY = 'pandacode.inspector.progress-offered';
 export const DEFAULT_INSPECTOR_TABS: InspectorTabs = { open: ['changes'], selected: 'changes' };
 
 /** Drops unknown, unavailable and repeated views; an empty list falls back to Changes. */
@@ -53,4 +54,15 @@ export function loadTabs(storage: Pick<Storage, 'getItem'>, available?: readonly
 
 export function saveTabs(storage: Pick<Storage, 'setItem'>, tabs: InspectorTabs): void {
   try { storage.setItem(INSPECTOR_TABS_KEY, JSON.stringify(tabs)); } catch { /* the strip still works for this launch */ }
+}
+
+export function offerProgress(storage: Pick<Storage, 'getItem' | 'setItem'>, tabs: InspectorTabs): InspectorTabs {
+  try {
+    if (storage.getItem(PROGRESS_TAB_KEY)) return tabs;
+    storage.setItem(PROGRESS_TAB_KEY, '1');
+    if (!storage.getItem(INSPECTOR_TABS_KEY)) return tabs;
+  } catch { return tabs; }
+  const next = openTab(tabs, 'time');
+  saveTabs(storage, next);
+  return next;
 }

@@ -234,6 +234,7 @@ test('visible session generations increase through same-millisecond switches and
 test('web mode reports the visible main and side threads again on resync', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('pandacode.inspector.tabs', JSON.stringify({ open: ['changes', 'btw'], selected: 'btw' }));
+    localStorage.setItem('pandacode.inspector.progress-offered', '1');
     localStorage.setItem('pandacode.btw', JSON.stringify({ 'session-1': { sideId: 'session-2', seenId: 0 } }));
     sessionStorage.setItem('pandacode.visibleViewerId', 'fallback-tab');
   });

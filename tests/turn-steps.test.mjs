@@ -44,8 +44,8 @@ test('newest first, each with what it ran and how long it took', async () => {
 const settle = async () => { for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve)); };
 function panel(page) {
   const state = { open: true, id: 'a', html: '', reads: 0 };
-  const view = createTurnSteps({ page: (...args) => { state.reads++; return page(...args); }, live: () => undefined, running: () => false, format: plain,
-    target: () => state.open ? { element: {}, sessionId: state.id } : undefined, paint: (_element, html) => { state.html = html; } });
+  const view = createTurnSteps({ page: (...args) => { state.reads++; return page(...args); }, live: () => undefined, needsYou: () => 0, ending: () => undefined, agents: async () => [], running: () => false, format: plain,
+    target: () => state.open ? { element: { querySelector: () => null }, work: { querySelector: () => null, work: true }, sessionId: state.id } : undefined, paint: (element, html) => { if (element.work) state.work = html; else state.html = state.work + html; } });
   return { state, view };
 }
 
@@ -101,4 +101,15 @@ test('a pending update that fires, or a read that ends, while hidden is made up 
   assert.doesNotMatch(state.html, /Published/);
   state.open = true; view.shown('a'); await settle();
   assert.match(state.html, /Published/);
+});
+
+test('a conversation with nothing yet says so instead of a blank panel', async () => {
+  let release;
+  const { state, view } = panel(() => new Promise(resolve => { release = resolve; }));
+  view.shown('a'); await settle();
+  assert.match(state.html, /Loading steps/);
+  state.html = ''; view.reopened(); await settle();
+  assert.match(state.html, /Loading steps/);
+  release({ messages: [], hasOlder: false }); await settle();
+  assert.match(state.html, /Progress shows here once the agent starts/);
 });

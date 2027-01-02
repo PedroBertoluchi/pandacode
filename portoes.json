@@ -133,7 +133,7 @@
     },
     {
       "nome": "tempos-no-pc",
-      "arquivos": ["src/inspector-bar.css", "src/turn-steps.ts"],
+      "arquivos": ["src/inspector-bar.css", "src/turn-steps.ts", "src/turn-work-view.ts"],
       "estados": {
         "sucesso": true,
         "vazio": true,
@@ -235,9 +235,9 @@
     },
     {
       "nome": "passos-da-conversa",
-      "arquivos": ["src/main.ts", "src/inspector-bar.css", "src/preview.ts", "src/turn-steps.ts"],
-      "comando": "node --test tests/turn-steps.test.mjs && npx playwright test --max-failures=1 tests/sidebar-sections.spec.ts --grep \"the Time view tells\" --workers=1 --retries=0",
-      "teste": "tests/sidebar-sections.spec.ts::the Time view tells what the agent said, did and is doing, newest first"
+      "arquivos": ["src/main.ts", "src/inspector-bar.css", "src/inspector-tabs.ts", "src/preview.ts", "src/turn-steps.ts", "src/turn-work.ts", "src/turn-work-view.ts", "src/turn-agents.ts"],
+      "comando": "node --test tests/turn-steps.test.mjs tests/turn-work.test.mjs && npx playwright test --max-failures=1 tests/sidebar-sections.spec.ts --grep \"the Progress view\" --workers=1 --retries=0",
+      "teste": "tests/sidebar-sections.spec.ts::the Progress view tells what the agent said, did and is doing, newest first"
     },
     {
       "nome": "hora-certa-da-fala-do-agente",

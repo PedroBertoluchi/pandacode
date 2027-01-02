@@ -1,0 +1,33 @@
+{
+ "tipo": "seguranca",
+ "quando": "2027-01-02T03:14:03.557Z",
+ "arquivos": {
+  "src/inspector-tabs.ts": "git:4b5429c4f0e5b4cc00f789a5d1f5acf7aaf348a8",
+  "src/main.ts": "git:020ee48fb46b0d349e89ca6d43c485e0a1137edb",
+  "src/preview.ts": "git:ea483da5d7743b98209ee37bf16beefcf7db3332",
+  "src/turn-agents.ts": "git:c128f9c83dfbf712305101d200e6d475a86cfd17",
+  "src/turn-steps.ts": "git:b226683f74cffc43ecefb488a8b4849ed1bf1679",
+  "src/turn-work-view.ts": "git:886b1085487be7535ed0637f8e84c7c9ab62ae3e",
+  "src/turn-work.ts": "git:1f32c61aa8c1e054cc56ec44e5ad2362b9946c26"
+ },
+ "commit": "d40569a8662e6fa9afec39108f527d1e3f8d0edd",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "revisao-codigo-portao.md",
+  "sha256": "f34cff5b05b62c759f358dd2be6baf4743a698a9e2e8d4963d268b5dc327a861"
+ },
+ "abertos": {
+  "critico": 0,
+  "alto": 0
+ },
+ "controles": {
+  "autenticacao": "nao-se-aplica",
+  "autorizacao-por-dono": "nao-se-aplica",
+  "regra-no-servidor": "nao-se-aplica",
+  "limite": "conferido",
+  "entrada": "conferido",
+  "segredos": "conferido",
+  "exposicao": "conferido",
+  "backup": "nao-se-aplica"
+ }
+}
