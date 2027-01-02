@@ -113,16 +113,12 @@
     },
     {
       "nome": "tempos-no-pc",
-      "arquivos": ["src/inspector-bar.css"],
+      "arquivos": ["src/inspector-bar.css", "src/turn-steps.ts"],
       "estados": {
         "sucesso": true,
         "vazio": true,
-        "carregando": {
-          "naoSeAplica": "A aba usa os tempos já recebidos pelo aplicativo e abre sem carregar dados próprios."
-        },
-        "erro": {
-          "naoSeAplica": "A aba não consulta a rede. A perda de conexão preserva a última amostra e mostra o estado offline."
-        }
+        "carregando": true,
+        "erro": true
       }
     },
     {
@@ -216,6 +212,18 @@
       "arquivos": ["src/main.ts", "src/inspector-bar.css", "src/inspector-tabs.ts", "src/redesign/sidebar.css", "src/sidebar-tree.css", "src/run-timing-view.ts", "src/sidebar-sort.ts", "src/types.ts"],
       "comando": "node --test tests/sidebar-sort.test.mjs && npx playwright test --max-failures=1 tests/sidebar-sections.spec.ts --grep \"group by project|New task reads in full|shows the live phase\" --workers=1 --retries=0",
       "teste": "tests/sidebar-sections.spec.ts::shows the live phase and breaks down the same turn in the inspector"
+    },
+    {
+      "nome": "passos-da-conversa",
+      "arquivos": ["src/main.ts", "src/inspector-bar.css", "src/preview.ts", "src/turn-steps.ts"],
+      "comando": "node --test tests/turn-steps.test.mjs && npx playwright test --max-failures=1 tests/sidebar-sections.spec.ts --grep \"the Time view tells\" --workers=1 --retries=0",
+      "teste": "tests/sidebar-sections.spec.ts::the Time view tells what the agent said, did and is doing, newest first"
+    },
+    {
+      "nome": "hora-certa-da-fala-do-agente",
+      "arquivos": ["src-tauri/src/lib.rs", "src-tauri/src/live_checkpoint.rs", "src-tauri/src/storage/messages.rs"],
+      "comando": "cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- commentary_keeps_the_time",
+      "teste": "src-tauri/src/concurrent_task_tests.rs::commentary_keeps_the_time_it_was_written_not_the_time_of_the_next_tool"
     },
     {
       "nome": "atualizar-so-com-o-pedro-longe",

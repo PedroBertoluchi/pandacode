@@ -5926,7 +5926,7 @@ impl DeferredRecord {
 
     fn save(&self, db: &Store, sid: &str) -> Result<Option<i64>> {
         match self {
-            Self::Assistant(generation, text) => live_checkpoint::save_reply(db, sid, *generation, text).map(|_| None),
+            Self::Assistant(generation, text) => live_checkpoint::save_reply(db, sid, *generation, text, storage::now()).map(|_| None),
             Self::Tool { tool_id, content } => db.tool_message(sid, tool_id, content).map(|_| None),
             Self::Message { role, content } => db.insert_message(sid, role, content).map(Some),
             Self::Changes(changes) => changes.save(db, sid).map(Some),
@@ -5946,6 +5946,7 @@ struct LiveAssistant {
     // Bytes of the open reply received, and how many of them a checkpoint already saved.
     streamed: usize,
     checkpointed: usize,
+    last_text_at: i64,
     // On page denial, copy into one dense ring if the governor admits it.
     // The ring is the only copy of pending SQLite input, capped at 512 KiB.
     pending: VecDeque<u8>,
@@ -5979,6 +5980,7 @@ impl LiveAssistant {
             generation: 0,
             streamed: 0,
             checkpointed: 0,
+            last_text_at: 0,
             pending: Default::default(),
             pending_end: 0,
             pending_charge: 0,
@@ -6069,6 +6071,7 @@ impl LiveAssistant {
             return false;
         }
         self.streamed += delta.len();
+        self.last_text_at = storage::now();
         self.generation = generation;
         self.state = next;
         true
@@ -6342,10 +6345,10 @@ impl AssistantBuffer for LiveAssistant {
         if !seal_reply || self.is_empty() { return Ok(()); }
         let next = self.sealed_state()?;
         if self.pending.is_empty() {
-            live_checkpoint::save_reply(db, sid, self.generation, &self.pages.flatten(loom::state_machine::LIVETAIL_MAX_BYTES))?;
+            live_checkpoint::save_reply(db, sid, self.generation, &self.pages.flatten(loom::state_machine::LIVETAIL_MAX_BYTES), self.last_text_at)?;
         } else {
             let text = std::str::from_utf8(self.pending.make_contiguous()).map_err(|e| e.to_string())?;
-            live_checkpoint::save_reply(db, sid, self.generation, text)?;
+            live_checkpoint::save_reply(db, sid, self.generation, text, self.last_text_at)?;
         }
         // A plain flush can retry in place. Only a provider boundary detaches a failed reply.
         self.state = next;

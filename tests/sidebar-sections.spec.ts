@@ -868,6 +868,35 @@ test('New task reads in full at the default sidebar width', async ({ page }) => 
   }
 });
 
+test('the Time view tells what the agent said, did and is doing, newest first', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    const at = Date.now() - 600_000, tool = (id: number, command: string) => ({ id, sessionId: 'sections-running', role: 'tool', createdAt: at + id,
+      content: JSON.stringify({ type: 'tool_activity', version: 1, id: 'step-' + id, name: 'Bash', status: 'completed', input: JSON.stringify({ command }), output: '' }) });
+    (window as any).__previewSaveMessages('sections-running', [
+      { id: 900001, sessionId: 'sections-running', role: 'user', content: 'Check the totals', createdAt: at },
+      { id: 900002, sessionId: 'sections-running', role: 'assistant', content: 'The total is off by R$ 59,80.', createdAt: at + 60_000 },
+      ...Array.from({ length: 130 }, (_, index) => tool(900003 + index, 'ls')),
+      { id: 900200, sessionId: 'sections-running', role: 'assistant', content: 'Fixed the `total`. Publishing.', createdAt: at + 300_000 },
+    ]);
+  });
+  await row(page, 'sections-running').click();
+  const add = page.locator('#inspector [data-action="inspector-add-tab"]');
+  if (!await add.isVisible()) await page.locator('#inspector-toggle').click();
+  await add.click();
+  await page.getByRole('menu', { name: 'Open view' }).getByRole('menuitem', { name: 'Time', exact: true }).press('Enter');
+  const steps = page.getByRole('region', { name: 'Steps' }).getByRole('listitem');
+  await expect(steps).toHaveCount(2);
+  await expect(steps.nth(0)).toContainText('Fixed the total. Publishing.');
+  await expect(steps.nth(0)).toHaveAttribute('aria-current', 'step');
+  await expect(steps.nth(1)).toContainText('The total is off by R$ 59,80.');
+  await expect(steps.nth(1)).toContainText('Ran 130 commands');
+  await expect(steps.nth(1)).toContainText('4m 0s');
+  await page.evaluate(() => (window as any).__previewEmit('agent-event', { sessionId: 'sections-running', kind: 'text', text: 'Live on the site now.' }));
+  await expect(steps.nth(0)).toContainText('Live on the site now.', { timeout: 10_000 });
+  await expect(steps).toHaveCount(3);
+});
+
 test('shows the live phase and breaks down the same turn in the inspector', async ({ page }) => {
   await open(page);
   const task = row(page, 'sections-running');

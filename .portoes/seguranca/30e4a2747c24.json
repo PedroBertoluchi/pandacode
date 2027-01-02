@@ -1,0 +1,29 @@
+{
+ "tipo": "seguranca",
+ "quando": "2027-01-02T01:11:13.301Z",
+ "arquivos": {
+  "src/main.ts": "git:9a66edc7e1e8b8ec01bbb19b2d1c3734a622124f",
+  "src/preview.ts": "git:96feb94beab18f7cae452f21cc66daadd3434ead",
+  "src/turn-steps.ts": "git:92f32d58b4bff649a624ed6115865b29616b1f87"
+ },
+ "commit": "30e4a2747c24dc584f10ac5fc041b1dc6d2c8009",
+ "veredito": "APROVADO",
+ "revisao": {
+  "arquivo": "revisao-codigo.md",
+  "sha256": "b14fec3576fda105af185a180f93ff87801422efb46ccdff7a0845a1b51f271c"
+ },
+ "abertos": {
+  "critico": 0,
+  "alto": 0
+ },
+ "controles": {
+  "autenticacao": "nao-se-aplica",
+  "autorizacao-por-dono": "nao-se-aplica",
+  "regra-no-servidor": "conferido",
+  "limite": "conferido",
+  "entrada": "conferido",
+  "segredos": "conferido",
+  "exposicao": "conferido",
+  "backup": "nao-se-aplica"
+ }
+}
