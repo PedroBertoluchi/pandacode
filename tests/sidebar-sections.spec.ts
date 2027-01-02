@@ -868,7 +868,7 @@ test('New task reads in full at the default sidebar width', async ({ page }) => 
   }
 });
 
-test('the Time view tells what the agent said, did and is doing, newest first', async ({ page }) => {
+test('the Progress view tells what the agent said, did and is doing, newest first', async ({ page }) => {
   await open(page);
   await page.evaluate(() => {
     const at = Date.now() - 600_000, tool = (id: number, command: string) => ({ id, sessionId: 'sections-running', role: 'tool', createdAt: at + id,
@@ -884,17 +884,47 @@ test('the Time view tells what the agent said, did and is doing, newest first', 
   const add = page.locator('#inspector [data-action="inspector-add-tab"]');
   if (!await add.isVisible()) await page.locator('#inspector-toggle').click();
   await add.click();
-  await page.getByRole('menu', { name: 'Open view' }).getByRole('menuitem', { name: 'Time', exact: true }).press('Enter');
-  const steps = page.getByRole('region', { name: 'Steps' }).getByRole('listitem');
-  await expect(steps).toHaveCount(2);
-  await expect(steps.nth(0)).toContainText('Fixed the total. Publishing.');
-  await expect(steps.nth(0)).toHaveAttribute('aria-current', 'step');
-  await expect(steps.nth(1)).toContainText('The total is off by R$ 59,80.');
-  await expect(steps.nth(1)).toContainText('Ran 130 commands');
-  await expect(steps.nth(1)).toContainText('4m 0s');
+  await page.getByRole('menu', { name: 'Open view' }).getByRole('menuitem', { name: 'Progress', exact: true }).press('Enter');
+  const work = page.locator('#inspector .turn-work');
+  await expect(work.locator('.turn-work-request')).toContainText('Check the totals');
+  await expect(work.locator('.turn-work-latest')).toHaveText('Fixed the total. Publishing.');
+  const steps = page.locator('#inspector .turn-steps').getByRole('listitem');
+  await expect(steps).toHaveCount(1);
+  await expect(steps.nth(0)).toContainText('The total is off by R$ 59,80.');
+  await expect(steps.nth(0)).toContainText('Ran 130 commands');
+  await expect(steps.nth(0)).toContainText('4m 0s');
   await page.evaluate(() => (window as any).__previewEmit('agent-event', { sessionId: 'sections-running', kind: 'text', text: 'Live on the site now.' }));
-  await expect(steps.nth(0)).toContainText('Live on the site now.', { timeout: 10_000 });
-  await expect(steps).toHaveCount(3);
+  await expect(work.locator('.turn-work-latest')).toHaveText('Live on the site now.', { timeout: 10_000 });
+  await expect(steps).toHaveCount(2);
+});
+
+test('the Progress view shows what each agent does, what it found and where to look', async ({ page }) => {
+  await page.addInitScript(() => { if (!localStorage.getItem('pandacode.inspector.tabs')) localStorage.setItem('pandacode.inspector.tabs', JSON.stringify({ open: ['changes'], selected: 'changes' })); });
+  await open(page);
+  await page.evaluate(() => {
+    const at = Date.now() - 30 * 60_000, agent = (id: string, name: string, status: string, response: string, quiet = 0, tools: unknown[] = []) => ({
+      id: 'run:' + id, name, model: '', status, prompt: 'Do the ' + name, response, error: '', tools, startedAt: at + 1000, updatedAt: Date.now() - quiet });
+    (window as any).__previewSaveMessages('sections-running', [{ id: 900301, sessionId: 'sections-running', role: 'user', content: 'Fix the checkout', createdAt: at }]);
+    (window as any).__previewSaveSubagents('sections-running', [
+      agent('a', 'Totals builder', 'running', 'Moving the total to the server.', 0, [{ id: 't', name: 'Bash', status: 'running', input: JSON.stringify({ command: 'npm test', description: 'Run the checkout tests' }), output: '' }]),
+      agent('b', 'Slow builder', 'running', 'Waiting for the build.', 12 * 60_000),
+      agent('c', 'Totals reviewer', 'completed', '**REPROVADO**\n\nThe discount is applied twice.'),
+      agent('d', 'Copy editor', 'completed', 'Rewrote the empty cart message.'),
+    ]);
+  });
+  await row(page, 'sections-running').click();
+  const tab = page.locator('#inspector .inspector-tab[data-view="time"]');
+  if (!await tab.isVisible()) await page.locator('#inspector-toggle').click();
+  await expect(tab).toContainText('Progress');
+  const agentRow = (name: string) => page.locator('#inspector .turn-work li').filter({ hasText: name });
+  await expect(agentRow('Totals builder')).toHaveAttribute('data-tone', 'live');
+  await expect(agentRow('Totals builder')).toContainText('Now: Run the checkout tests');
+  await expect(agentRow('Slow builder')).toContainText('No news for 12m');
+  await expect(agentRow('Totals reviewer')).toHaveAttribute('data-tone', 'fixes');
+  await expect(agentRow('Totals reviewer')).toContainText('The discount is applied twice.');
+  await expect(agentRow('Copy editor')).toContainText('Rewrote the empty cart message.');
+  await expect(page.locator('#inspector .turn-work')).toContainText('1 working · 1 quiet · 1 asked for fixes · 1 done');
+  expect(await page.locator('#inspector-content').evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
 });
 
 test('shows the live phase and breaks down the same turn in the inspector', async ({ page }) => {
@@ -920,7 +950,7 @@ test('shows the live phase and breaks down the same turn in the inspector', asyn
   const add = page.locator('#inspector [data-action="inspector-add-tab"]');
   if (!await add.isVisible()) await page.locator('#inspector-toggle').click();
   await add.click();
-  const timeView = page.getByRole('menu', { name: 'Open view' }).getByRole('menuitem', { name: 'Time', exact: true });
+  const timeView = page.getByRole('menu', { name: 'Open view' }).getByRole('menuitem', { name: 'Progress', exact: true });
   await timeView.press('Enter');
   const timing = page.locator('#inspector .run-timing-panel');
   await expect(timing.getByText('Agent (est.)', { exact: true })).toBeVisible();

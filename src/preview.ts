@@ -943,6 +943,7 @@ installPandaOsHooks();
 // `__previewSetStatus(id, status)` changes one and announces it, as the native app does.
 for (const id of (window as any).__previewInterrupted ?? []) sessions = sessions.map(task => task.id === id ? { ...task, status: 'interrupted' } : task);
 (window as any).__previewSaveMessages = (id: string, rows: Message[]) => { messages[id] = [...(messages[id] ?? []), ...rows]; };
+(window as any).__previewSaveSubagents = (id: string, rows: { id: string }[]) => { mirrorSubagents.set(id, new Map(rows.map(row => [row.id, row]))); };
 (window as any).__previewSetStatus = (id: string, status: Session['status']) => { sessions = sessions.map(task => task.id === id ? { ...task, status } : task); emit('sessions-changed', null); };
 if (new URLSearchParams(location.search).has('offline-mirror')) {
   (window as any).__previewOfflineDecisions = () => {
