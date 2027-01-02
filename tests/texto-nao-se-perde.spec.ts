@@ -744,6 +744,7 @@ test.describe('texto digitado nunca se perde', () => {
     await openSchedules(page);
     await schedules(page).newSchedule();
     await scheduleFields(page).message.fill('text of a removed thread');
+    await expect.poll(() => draftKeys(page)).toContain('pandacode.draft:ui:schedule:new');
     await page.evaluate(() => {
       const key = 'pandacode.draft:ui:schedule:new';
       const stored = JSON.parse(localStorage.getItem(key)!);
